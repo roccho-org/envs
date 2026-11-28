@@ -534,15 +534,16 @@ The disposable R2 state proof (`dev.rent-state-proof`, its manual workflow, buck
 ## Dev versa Cloudflare root (roccho-dev/mono#495)
 
 `providers/dev-versa-cloudflare/main.tf` declares versa's public paths: one named Tunnel (`config_src = "cloudflare"`)
-with ingress `versa-ssh.roccho.com` → `ssh://127.0.0.1:22` and `versa.roccho.com` → `http://127.0.0.1:7824` (whose
+with ingress `versa-ssh.roccho.com` → `ssh://127.0.0.1:22` and `versa-base.roccho.com` → `http://127.0.0.1:7824` (whose
 `origin_request.access` requires the `roccho` team's JWT for that application's `aud`) and a 404 catch-all; a proxied
 CNAME for each name; a self-hosted Access application for each; a Service Auth (`non_identity`) policy for exactly the
-one `muse` service token on `versa-ssh`; and an `allow` policy on `versa` with one email include rule per entry of the
-`access_emails` list (the owner and the people they invite, each admitted through SSO for read/write; Access ORs the
-rules). Names, origins and the team are source literals; the account, zone, email list and token lifetime are inputs.
-The root pins the same provider (5.21.1) and is checked like the rent root: partial `backend "http" {}`, enforced state
-and plan encryption, a sensitive `credentials` output and a token lifetime that is an input; `access_emails` is a
-sensitive `list(string)` that refuses an empty list or entry.
+one `muse` service token on `versa-ssh`; and an `allow` policy on `versa-base` (the HTTP Access application and its
+policy are both named `versa-base`) with one email include rule per entry of the `access_emails` list (the owner and
+the people they invite, each admitted through SSO for read/write; Access ORs the rules). Names, origins and the team
+are source literals; the account, zone, email list and token lifetime are inputs. The root pins the same provider
+(5.21.1) and is checked like the rent root: partial `backend "http" {}`, enforced state and plan encryption, a
+sensitive `credentials` output and a token lifetime that is an input; `access_emails` is a sensitive `list(string)`
+that refuses an empty list or entry.
 
 The same Tunnel also carries rent's two SSH paths, with no connector on rent: `rent-oci.roccho.com` →
 `ssh://rent.home.arpa:2224` and `rent-sandbox.roccho.com` → `ssh://rent.home.arpa:2223` (no `origin_request`),
@@ -550,6 +551,10 @@ each with a proxied CNAME and its own self-hosted Access application (`rent-oci`
 shares the reusable `ssh` Service Auth policy, so the one `muse` token admits all three SSH names. `rent.home.arpa` is
 declared in `/etc/hosts` by mono's `versapro.nix`, so no LAN address is in this repository. The seven `dev-projection`
 inputs below and the three-key handoff envelope are unchanged.
+
+All four public names are one label directly under `roccho.com` of the form `<端末名>-<論理名>.roccho.com` (host, then
+the entry's logical name; http or ssh is declared by the ingress, not the name): `versa-base` (http), `versa-ssh`,
+`rent-oci` and `rent-sandbox` (ssh). No bare host name is published; the Tunnel itself keeps the connector name `versa`.
 
 ```text
 dev-projection/VERSA_CLOUDFLARE_API_TOKEN, VERSA_STATE_PASSPHRASE, VERSA_ACCESS_EMAILS, VERSA_CLOUDFLARE_ACCOUNT_ID,

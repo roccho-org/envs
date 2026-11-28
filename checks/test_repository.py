@@ -1360,6 +1360,16 @@ def main() -> None:
     expect_red(replace_text(versa_root, '  for_each   = local.rent\n', '  for_each   = { oci = local.rent.oci }\n'))
     expect_red(replace_text(versa_root, 'policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"',
                             'policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"'))
+    # versa's HTTP entry keeps the <host>-<logical name> form: no bare versa.roccho.com, no Access name back to versa.
+    expect_red(replace_text(versa_root, '  http = "versa-base.roccho.com"\n', '  http = "versa.roccho.com"\n'))
+    expect_red(replace_text(versa_root, 'precedence = 1 }]\n}\n\ndata ', 'precedence = 1 }]\n}\n\n'
+                            'locals {\n  legacy = "versa.roccho.com"\n}\n\ndata '))
+    expect_red(replace_text(versa_root, 'resource "cloudflare_zero_trust_access_policy" "http" {\n  account_id = var.account_id\n'
+                            '  name       = "versa-base"\n', 'resource "cloudflare_zero_trust_access_policy" "http" {\n'
+                            '  account_id = var.account_id\n  name       = "versa"\n'))
+    expect_red(replace_text(versa_root, 'resource "cloudflare_zero_trust_access_application" "http" {\n  account_id = var.account_id\n'
+                            '  name       = "versa-base"\n', 'resource "cloudflare_zero_trust_access_application" "http" {\n'
+                            '  account_id = var.account_id\n  name       = "versa"\n'))
     expect_red(replace_text(".github/workflows/check.yml", "run: python3 checks/test_versa_root.py\n", "run: 'true'\n"))
     expect_red(replace_text(".github/workflows/check.yml", ' checks/test_versa_root.py --tools "$tool"', ' checks/test_versa_root.py'))
     expect_red(mutate_plane("dev.versa-root", lambda row: row["state_backend"].update(

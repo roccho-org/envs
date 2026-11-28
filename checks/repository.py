@@ -445,6 +445,13 @@ VERSA_RENT_APP = ('resource "cloudflare_zero_trust_access_application" "rent" {\
                   '  account_id = var.account_id\n  name       = "rent-${each.key}"\n  domain     = each.value\n'
                   '  type       = "self_hosted"\n'
                   '  policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n}\n')
+# versa's HTTP entry is <host>-<logical name>.roccho.com like the other three; the bare host name is never published,
+# and its Access application and policy carry the same versa-base name.
+VERSA_HTTP_NAME = '  http = "versa-base.roccho.com"\n'
+VERSA_HTTP_POLICY = ('resource "cloudflare_zero_trust_access_policy" "http" {\n  account_id = var.account_id\n'
+                     '  name       = "versa-base"\n')
+VERSA_HTTP_APP = ('resource "cloudflare_zero_trust_access_application" "http" {\n  account_id = var.account_id\n'
+                  '  name       = "versa-base"\n  domain     = local.http\n')
 
 
 def check_versa_routes(source: str) -> None:
@@ -460,6 +467,9 @@ def check_versa_routes(source: str) -> None:
     require(VERSA_RENT_APP in text and text.count("resource \"cloudflare_zero_trust_access_policy\"") == 2
             and text.count("resource \"cloudflare_zero_trust_access_service_token\"") == 1,
             "the rent Access applications must share the one muse-only ssh policy")
+    require(VERSA_HTTP_NAME in text and VERSA_HTTP_POLICY in text and VERSA_HTTP_APP in text
+            and '"versa.roccho.com"' not in text,
+            "versa's HTTP entry must be versa-base.roccho.com with its Access application and policy named versa-base")
 
 
 def check_text(root: Path) -> None:
