@@ -1,6 +1,6 @@
 # The versa Cloudflare root: one named Tunnel for versa with its four public names, their DNS records, a self-hosted
 # Access application for each name, and the one service token for muse. versa-ssh and the two rent SSH names
-# (rent-oci, rent-sandbox) share one reusable Service Auth policy that admits only that token; versa admits
+# (rent-oci, rent-sandbox) share one reusable Service Auth policy that admits only that token; versa-base admits
 # only the bound email list, and cloudflared also requires that application's Access JWT. The rent names reach rent's two
 # LAN relays through versa; rent itself runs no connector.
 #
@@ -58,7 +58,7 @@ variable "service_token_duration" {
 
 locals {
   ssh  = "versa-ssh.roccho.com"
-  http = "versa.roccho.com"
+  http = "versa-base.roccho.com"
   rent = {
     oci     = "rent-oci.roccho.com"
     sandbox = "rent-sandbox.roccho.com"
@@ -125,7 +125,7 @@ resource "cloudflare_zero_trust_access_policy" "ssh" {
 # domain or everyone rule.
 resource "cloudflare_zero_trust_access_policy" "http" {
   account_id = var.account_id
-  name       = "versa"
+  name       = "versa-base"
   decision   = "allow"
   include    = [for e in var.access_emails : { email = { email = e } }]
 }
@@ -150,7 +150,7 @@ resource "cloudflare_zero_trust_access_application" "rent" {
 
 resource "cloudflare_zero_trust_access_application" "http" {
   account_id = var.account_id
-  name       = "versa"
+  name       = "versa-base"
   domain     = local.http
   type       = "self_hosted"
   policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]
