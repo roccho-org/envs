@@ -211,7 +211,7 @@ THIRD_PARTY_NOTICES.md
 | `dev-projection/VERSA_STATE_PASSPHRASE` | secret | opaque | persistent |
 | `dev-projection/VERSA_ACCESS_EMAILS` | secret | opaque | persistent |
 | `dev-projection/CLOUDFLARE_ZONE_ID` | variable | cloudflare_zone_id | persistent |
-| `dev-projection/CLOUDFLARE_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |
+| `dev-projection/VERSA_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |
 | `dev-projection/VERSA_HANDOFF_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-projection/LINODE_API_TOKEN` | secret | opaque | persistent |
 | `stg-projection/JEV_API_KEY` | secret | opaque | persistent |
@@ -223,7 +223,7 @@ THIRD_PARTY_NOTICES.md
 
 A host is not a GitHub Environment. The dev stage keeps two functional Environments, `dev-authoring` and `dev-projection`; rent's stage ingress lives in `dev-projection` beside Pages, Mail and Linode, and no host-specific `dev-rent-tunnel`, `dev-rent-client` or `dev-rent-access-probe` Environment is selected or declared. Rent never reads the Pages/Mail `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` slots: its Cloudflare inputs are the distinct `RENT_CLOUDFLARE_API_TOKEN`, `RENT_CLOUDFLARE_ACCOUNT_ID` and `RENT_CLOUDFLARE_ZONE_ID` slots, which the adapter hands to its OpenTofu/API children only under the provider-native names. No equality of value or scope between the two token slots is assumed, and no combined token exists. Sharing one Environment is the chosen stage trust boundary: each job maps only its own inputs, which limits exposure but is not job-level secret isolation.
 
-The versa root takes the opposite choice for its non-secret identifiers only: it reads the Environment's shared Variables `CLOUDFLARE_ACCOUNT_ID` (the one already declared for Pages, Mail and the OpenCode Worker, not a second copy), `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_SERVICE_TOKEN_DURATION`. Its credential and storage boundary stays its own: the Secrets `VERSA_CLOUDFLARE_API_TOKEN`, `VERSA_STATE_PASSPHRASE` and `VERSA_ACCESS_EMAILS` and the Variable `VERSA_HANDOFF_AGE_RECIPIENT`. Every one of these is a single declared name with no fallback to another slot; an unset one is RED at `gate` before any child.
+The versa root takes the opposite choice for its two environment coordinates only: it reads the Environment's shared Variables `CLOUDFLARE_ACCOUNT_ID` (the one already declared for Pages, Mail and the OpenCode Worker, not a second copy) and `CLOUDFLARE_ZONE_ID`. Everything else stays its own: the Secrets `VERSA_CLOUDFLARE_API_TOKEN`, `VERSA_STATE_PASSPHRASE` and `VERSA_ACCESS_EMAILS`, the Variable `VERSA_SERVICE_TOKEN_DURATION` (a service token lifetime is a per-token security policy, not an environment coordinate) and the Variable `VERSA_HANDOFF_AGE_RECIPIENT` (its storage boundary). Every one of these is a single declared name with no fallback to another slot; an unset one is RED at `gate` before any child.
 
 `dev-projection` carries the rent planes: the standalone tunnel token GET (`dev.rent-tunnel`, no workflow) and the persistent root (`dev.rent-root`), which the hard-inactive workflow would run and which reads every rent input above except `RENT_TUNNEL_ID`. `RENT_TUNNEL_ID` stays declared for that standalone entry only; nothing creates or invents its value. `opaque` inputs are checked only for presence and for not appearing in the repository; OpenTofu and the provider decide whether a hostname, origin service or duration is valid, so this document names inputs and never their values.
 
@@ -558,12 +558,12 @@ the entry's logical name; http or ssh is declared by the ingress, not the name):
 `rent-oci` and `rent-sandbox` (ssh). No bare host name is published; the Tunnel itself keeps the connector name `versa`.
 
 ```text
-dev-projection shared non-secret Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID, CLOUDFLARE_SERVICE_TOKEN_DURATION
+dev-projection shared coordinate Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID
 + dev-projection versa-only boundary: Secrets VERSA_CLOUDFLARE_API_TOKEN, VERSA_STATE_PASSPHRASE, VERSA_ACCESS_EMAILS;
-  Variable VERSA_HANDOFF_AGE_RECIPIENT + the job's GITHUB_TOKEN
+  Variables VERSA_SERVICE_TOKEN_DURATION, VERSA_HANDOFF_AGE_RECIPIENT + the job's GITHUB_TOKEN
 → project-dev-versa-tunnel (manual; one dispatch by roccho-dev on the accepted proposals SHA) → envs-effect versa-root
 → gate: each of the seven declared names must be set and well-formed (no fallback name); CLOUDFLARE_ACCOUNT_ID,
-   CLOUDFLARE_ZONE_ID, CLOUDFLARE_SERVICE_TOKEN_DURATION → TF_VAR_account_id, TF_VAR_zone_id, TF_VAR_service_token_duration;
+   CLOUDFLARE_ZONE_ID, VERSA_SERVICE_TOKEN_DURATION → TF_VAR_account_id, TF_VAR_zone_id, TF_VAR_service_token_duration;
    VERSA_ACCESS_EMAILS (one email, or a comma/newline list) → TF_VAR_access_emails (JSON list, environment only)
 → refs/heads/tofu-state created once if missing (one empty orphan commit, create-only push)
 → loopback terraform-backend-git (only it gets GITHUB_TOKEN) → tofu init -lock=true → tofu apply
@@ -574,9 +574,10 @@ dev-projection shared non-secret Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZO
 → ciphertext handoff PR
 ```
 
-- Inputs: the account, zone and token lifetime are non-secret identifiers, so the root reads the Environment's
-  shared `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_SERVICE_TOKEN_DURATION` Variables; there are no
-  `VERSA_`-prefixed copies of them. The Cloudflare token, the state passphrase and the email list are versa's own
+- Inputs: the account and zone are the environment's coordinates, so the root reads the Environment's shared
+  `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID` Variables; there are no `VERSA_`-prefixed copies of them. The service
+  token lifetime is a per-token security policy, so it stays versa's own `VERSA_SERVICE_TOKEN_DURATION` Variable and is
+  not promoted to a shared slot. The Cloudflare token, the state passphrase and the email list are versa's own
   Secrets, and the handoff recipient its own Variable, so the versa credential and storage boundary is not shared with
   Pages, Mail, the OpenCode Worker or rent. The workflow maps each name to itself only (`NAME: ${{ vars.NAME }}` or
   `${{ secrets.NAME }}`), never `A || B`, and the adapter reads only those names: an unset one is RED at `gate`.

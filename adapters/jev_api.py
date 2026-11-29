@@ -721,16 +721,17 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
                 (CLIENT_RECIPIENT, "age_recipient", "persistent"),
             ),
         },
-        # The versa root reads the dev-projection environment's shared non-secret Cloudflare Variables (the account
-        # is the one CLOUDFLARE_ACCOUNT_ID already declared above); its token, state passphrase and email list stay
-        # its own VERSA_* Secrets (the email is a Secret so the public run log masks it) and its handoff recipient
-        # its own Variable. Each is one declared name: no fallback to another slot.
+        # The versa root reads the dev-projection environment's two shared Cloudflare coordinates (the account is the
+        # one CLOUDFLARE_ACCOUNT_ID already declared above, and the zone); its token, state passphrase and email list
+        # stay its own VERSA_* Secrets (the email is a Secret so the public run log masks it), and its service token
+        # lifetime (a per-token security policy) and handoff recipient (its storage boundary) its own Variables. Each
+        # is one declared name: no fallback to another slot.
         VERSA_PLANE: {
             "required_secrets": entries(*((name, "opaque", "persistent") for name in VERSA_SECRETS)),
             "required_variables": entries(
                 ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
                 ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
-                ("CLOUDFLARE_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
+                ("VERSA_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
                 (VERSA_RECIPIENT, "age_recipient", "persistent"),
             ),
         },
@@ -2061,7 +2062,7 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
         "TF_ENCRYPTION": encryption_config(ROOT_KEY_NAME, inputs["VERSA_STATE_PASSPHRASE"]),
         "TF_VAR_account_id": inputs["CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
         "TF_VAR_access_emails": json.dumps(emails),
-        "TF_VAR_service_token_duration": inputs["CLOUDFLARE_SERVICE_TOKEN_DURATION"],
+        "TF_VAR_service_token_duration": inputs["VERSA_SERVICE_TOKEN_DURATION"],
         "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
     })
     progress["stage"] = "state_ref"

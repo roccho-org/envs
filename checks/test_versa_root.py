@@ -51,7 +51,7 @@ VALUES = {
     "VERSA_ACCESS_EMAILS": OWNER,
     "CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
     "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
-    "CLOUDFLARE_SERVICE_TOKEN_DURATION": f"{secrets.randbelow(90000) + 10000}h",
+    "VERSA_SERVICE_TOKEN_DURATION": f"{secrets.randbelow(90000) + 10000}h",
     "VERSA_HANDOFF_AGE_RECIPIENT": RECIPIENT,
     jev.ROOT_STATE_GIT_TOKEN: REF_TOKEN,
 }
@@ -199,9 +199,9 @@ def test_apply() -> None:
                 "TF_VAR_access_emails", "TF_VAR_service_token_duration", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
             assert env["TF_ENCRYPTION"] == jev.encryption_config("k0", VALUES["VERSA_STATE_PASSPHRASE"])
             assert env["TF_VAR_access_emails"] == json.dumps([OWNER])
-            # The shared non-secret Variables reach OpenTofu under their provider-native names, from their one name.
+            # The shared coordinates and the own token lifetime reach OpenTofu under their native names, from one name.
             assert (env["TF_VAR_account_id"], env["TF_VAR_zone_id"], env["TF_VAR_service_token_duration"]) == (
-                VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"], VALUES["CLOUDFLARE_SERVICE_TOKEN_DURATION"])
+                VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"], VALUES["VERSA_SERVICE_TOKEN_DURATION"])
         (_, stdin, env), = [call for call in children.calls if call[0][0] == TOOLS["sops"]]
         assert set(env) <= {"HOME", "TMPDIR", "LANG", "LC_ALL", "CI", "PATH", "SOPS_AGE_RECIPIENTS"}
         assert env["SOPS_AGE_RECIPIENTS"] == RECIPIENT
@@ -307,7 +307,7 @@ def test_contract() -> None:
         red(lambda root, data=data: ((root / jev.VERSA_CIPHERTEXT).write_bytes(data),
                                      jev.set_dev_active(root, True, (jev.VERSA_PLANE,))))
     root = fresh_root()
-    (root / "contracts/note.txt").write_text(VALUES["CLOUDFLARE_SERVICE_TOKEN_DURATION"])
+    (root / "contracts/note.txt").write_text(VALUES["VERSA_SERVICE_TOKEN_DURATION"])
     children, backend = Children(), Backend()
     assert operate(root, children, backend, VALUES) == (None, "gate") and not children.calls and not backend.spawned
     # The versa account may be the Workers target's public account, which source already names.
@@ -315,39 +315,42 @@ def test_contract() -> None:
         jev.gate(fresh_root(), jev.validate_contracts(fresh_root()), jev.VERSA_PLANE)
 
 
-# R1-min: the versa root reads the shared dev-projection Variables under their one name; their retired VERSA_ copies.
-SHARED = {"CLOUDFLARE_ACCOUNT_ID": "VERSA_CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID": "VERSA_CLOUDFLARE_ZONE_ID",
-          "CLOUDFLARE_SERVICE_TOKEN_DURATION": "VERSA_SERVICE_TOKEN_DURATION"}
+# R1-min: the versa root reads the two shared dev-projection coordinates under their one name; their retired VERSA_
+# copies must not be read.
+SHARED = {"CLOUDFLARE_ACCOUNT_ID": "VERSA_CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID": "VERSA_CLOUDFLARE_ZONE_ID"}
+# The service token lifetime is a per-token security policy and stays versa's own Variable; a would-be shared
+# CLOUDFLARE_ promotion of it must not be read.
+OWN = {"VERSA_SERVICE_TOKEN_DURATION": "CLOUDFLARE_SERVICE_TOKEN_DURATION"}
+NATIVE = {"CLOUDFLARE_ACCOUNT_ID": "TF_VAR_account_id", "CLOUDFLARE_ZONE_ID": "TF_VAR_zone_id",
+          "VERSA_SERVICE_TOKEN_DURATION": "TF_VAR_service_token_duration"}
 
 
 def test_shared_variables() -> None:
-    # The plane declares exactly the shared names and its own VERSA_ boundary, never a retired copy.
+    # The plane declares exactly the shared coordinates and its own VERSA_ boundary, never a retired or promoted copy.
     row = jev.validate_contracts(fresh_root())["environments"][jev.VERSA_PLANE]
-    assert [entry["name"] for entry in row["required_variables"]] == [*SHARED, jev.VERSA_RECIPIENT], row
+    assert [entry["name"] for entry in row["required_variables"]] == [*SHARED, *OWN, jev.VERSA_RECIPIENT], row
     assert [entry["name"] for entry in row["required_secrets"]] == list(jev.VERSA_SECRETS), row
-    for shared, retired in SHARED.items():
-        # Fail-closed with no fallback: a shared name unset (or empty) is RED at gate before any child, even when its
-        # retired VERSA_ copy holds a valid value.
+    for declared, other in (*SHARED.items(), *OWN.items()):
+        # Fail-closed with no fallback: a declared name unset (or empty) is RED at gate before any child, even when the
+        # other name (a retired VERSA_ copy, or the unpromoted shared slot) holds a valid value.
         for value in ("", None):
-            values = {key: item for key, item in VALUES.items() if key != shared}
+            values = {key: item for key, item in VALUES.items() if key != declared}
             if value is not None:
-                values[shared] = value
-            values[retired] = VALUES[shared]
-            assert value is not None or shared not in os.environ, "the unset case needs the name absent"
+                values[declared] = value
+            values[other] = VALUES[declared]
+            assert value is not None or declared not in os.environ, "the unset case needs the name absent"
             root, children, backend = fresh_root(), Children(), Backend()
             before = snapshot(root)
-            assert operate(root, children, backend, values) == (None, "gate"), (shared, value)
-            assert not children.calls and not backend.spawned and snapshot(root) == before, shared
-        # A retired copy set beside the shared name is never read: OpenTofu gets the shared name's value.
+            assert operate(root, children, backend, values) == (None, "gate"), (declared, value)
+            assert not children.calls and not backend.spawned and snapshot(root) == before, declared
+        # The other name set beside the declared one is never read: OpenTofu gets the declared name's value.
         root, children, backend = fresh_root(), Children(ref=0), Backend()
         decoy = {"CLOUDFLARE_ACCOUNT_ID": secrets.token_hex(16), "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
-                 "CLOUDFLARE_SERVICE_TOKEN_DURATION": "1h"}[shared]
-        result, stage = operate(root, children, backend, {**VALUES, retired: decoy})
-        assert result is not None and result["status"] == "PASS" and stage == "write", shared
-        native = {"CLOUDFLARE_ACCOUNT_ID": "TF_VAR_account_id", "CLOUDFLARE_ZONE_ID": "TF_VAR_zone_id",
-                  "CLOUDFLARE_SERVICE_TOKEN_DURATION": "TF_VAR_service_token_duration"}[shared]
+                 "VERSA_SERVICE_TOKEN_DURATION": "1h"}[declared]
+        result, stage = operate(root, children, backend, {**VALUES, other: decoy})
+        assert result is not None and result["status"] == "PASS" and stage == "write", declared
         tofu = [env for argv, _, env in children.calls if argv[0] == TOOLS["tofu"]]
-        assert tofu and all(env[native] == VALUES[shared] and retired not in env for env in tofu), shared
+        assert tofu and all(env[NATIVE[declared]] == VALUES[declared] and other not in env for env in tofu), declared
     # The shared account may be the OpenCode Worker's public account already in source, for versa as for that plane;
     # any other occurrence of the value in a tracked file stays RED.
     account = jev.WORKER_GO_TARGET["account_id"]
