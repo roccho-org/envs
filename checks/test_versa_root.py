@@ -49,8 +49,8 @@ VALUES = {
     "VERSA_CLOUDFLARE_API_TOKEN": "cf-" + secrets.token_urlsafe(24),
     "VERSA_STATE_PASSPHRASE": secrets.token_hex(32),
     "VERSA_ACCESS_EMAILS": OWNER,
-    "VERSA_CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
-    "VERSA_CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
+    "CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
+    "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
     "VERSA_SERVICE_TOKEN_DURATION": f"{secrets.randbelow(90000) + 10000}h",
     "VERSA_HANDOFF_AGE_RECIPIENT": RECIPIENT,
     jev.ROOT_STATE_GIT_TOKEN: REF_TOKEN,
@@ -199,6 +199,9 @@ def test_apply() -> None:
                 "TF_VAR_access_emails", "TF_VAR_service_token_duration", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
             assert env["TF_ENCRYPTION"] == jev.encryption_config("k0", VALUES["VERSA_STATE_PASSPHRASE"])
             assert env["TF_VAR_access_emails"] == json.dumps([OWNER])
+            # The shared coordinates and the own token lifetime reach OpenTofu under their native names, from one name.
+            assert (env["TF_VAR_account_id"], env["TF_VAR_zone_id"], env["TF_VAR_service_token_duration"]) == (
+                VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"], VALUES["VERSA_SERVICE_TOKEN_DURATION"])
         (_, stdin, env), = [call for call in children.calls if call[0][0] == TOOLS["sops"]]
         assert set(env) <= {"HOME", "TMPDIR", "LANG", "LC_ALL", "CI", "PATH", "SOPS_AGE_RECIPIENTS"}
         assert env["SOPS_AGE_RECIPIENTS"] == RECIPIENT
@@ -308,8 +311,60 @@ def test_contract() -> None:
     children, backend = Children(), Backend()
     assert operate(root, children, backend, VALUES) == (None, "gate") and not children.calls and not backend.spawned
     # The versa account may be the Workers target's public account, which source already names.
-    with fixtures.environment({**VALUES, "VERSA_CLOUDFLARE_ACCOUNT_ID": jev.WORKER_GO_TARGET["account_id"]}):
+    with fixtures.environment({**VALUES, "CLOUDFLARE_ACCOUNT_ID": jev.WORKER_GO_TARGET["account_id"]}):
         jev.gate(fresh_root(), jev.validate_contracts(fresh_root()), jev.VERSA_PLANE)
+
+
+# R1-min: the versa root reads the two shared dev-projection coordinates under their one name; their retired VERSA_
+# copies must not be read.
+SHARED = {"CLOUDFLARE_ACCOUNT_ID": "VERSA_CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID": "VERSA_CLOUDFLARE_ZONE_ID"}
+# The service token lifetime is a per-token security policy and stays versa's own Variable; a would-be shared
+# CLOUDFLARE_ promotion of it must not be read.
+OWN = {"VERSA_SERVICE_TOKEN_DURATION": "CLOUDFLARE_SERVICE_TOKEN_DURATION"}
+NATIVE = {"CLOUDFLARE_ACCOUNT_ID": "TF_VAR_account_id", "CLOUDFLARE_ZONE_ID": "TF_VAR_zone_id",
+          "VERSA_SERVICE_TOKEN_DURATION": "TF_VAR_service_token_duration"}
+
+
+def test_shared_variables() -> None:
+    # The plane declares exactly the shared coordinates and its own VERSA_ boundary, never a retired or promoted copy.
+    row = jev.validate_contracts(fresh_root())["environments"][jev.VERSA_PLANE]
+    assert [entry["name"] for entry in row["required_variables"]] == [*SHARED, *OWN, jev.VERSA_RECIPIENT], row
+    assert [entry["name"] for entry in row["required_secrets"]] == list(jev.VERSA_SECRETS), row
+    for declared, other in (*SHARED.items(), *OWN.items()):
+        # Fail-closed with no fallback: a declared name unset (or empty) is RED at gate before any child, even when the
+        # other name (a retired VERSA_ copy, or the unpromoted shared slot) holds a valid value.
+        for value in ("", None):
+            values = {key: item for key, item in VALUES.items() if key != declared}
+            if value is not None:
+                values[declared] = value
+            values[other] = VALUES[declared]
+            assert value is not None or declared not in os.environ, "the unset case needs the name absent"
+            root, children, backend = fresh_root(), Children(), Backend()
+            before = snapshot(root)
+            assert operate(root, children, backend, values) == (None, "gate"), (declared, value)
+            assert not children.calls and not backend.spawned and snapshot(root) == before, declared
+        # The other name set beside the declared one is never read: OpenTofu gets the declared name's value.
+        root, children, backend = fresh_root(), Children(ref=0), Backend()
+        decoy = {"CLOUDFLARE_ACCOUNT_ID": secrets.token_hex(16), "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
+                 "VERSA_SERVICE_TOKEN_DURATION": "1h"}[declared]
+        result, stage = operate(root, children, backend, {**VALUES, other: decoy})
+        assert result is not None and result["status"] == "PASS" and stage == "write", declared
+        tofu = [env for argv, _, env in children.calls if argv[0] == TOOLS["tofu"]]
+        assert tofu and all(env[NATIVE[declared]] == VALUES[declared] and other not in env for env in tofu), declared
+    # The shared account may be the OpenCode Worker's public account already in source, for versa as for that plane;
+    # any other occurrence of the value in a tracked file stays RED.
+    account = jev.WORKER_GO_TARGET["account_id"]
+    root = fresh_root()
+    with fixtures.environment({**VALUES, "CLOUDFLARE_ACCOUNT_ID": account}):
+        assert jev.gate(root, jev.validate_contracts(root), jev.VERSA_PLANE)["CLOUDFLARE_ACCOUNT_ID"] == account
+    (root / "contracts/note.txt").write_text(account)
+    with fixtures.environment({**VALUES, "CLOUDFLARE_ACCOUNT_ID": account}):
+        try:
+            jev.gate(root, jev.validate_contracts(root), jev.VERSA_PLANE)
+        except jev.EnvsError as exc:
+            assert "contracts/note.txt" in str(exc)
+        else:
+            raise AssertionError("the shared account stored outside its declared places was accepted")
 
 
 def test_main() -> None:
@@ -540,6 +595,7 @@ def main() -> None:
         test_emails()
         test_red()
         test_contract()
+        test_shared_variables()
         test_main()
         if args.tools is None:
             print("real versa roundtrip: NOT RUN (the check workflow runs it with --tools and --age-keygen)")

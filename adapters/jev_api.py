@@ -721,12 +721,16 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
                 (CLIENT_RECIPIENT, "age_recipient", "persistent"),
             ),
         },
-        # The versa root's own distinct slots: the email is a Secret so the public run log masks it.
+        # The versa root reads the dev-projection environment's two shared Cloudflare coordinates (the account is the
+        # one CLOUDFLARE_ACCOUNT_ID already declared above, and the zone); its token, state passphrase and email list
+        # stay its own VERSA_* Secrets (the email is a Secret so the public run log masks it), and its service token
+        # lifetime (a per-token security policy) and handoff recipient (its storage boundary) its own Variables. Each
+        # is one declared name: no fallback to another slot.
         VERSA_PLANE: {
             "required_secrets": entries(*((name, "opaque", "persistent") for name in VERSA_SECRETS)),
             "required_variables": entries(
-                ("VERSA_CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
-                ("VERSA_CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
+                ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
+                ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
                 ("VERSA_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
                 (VERSA_RECIPIENT, "age_recipient", "persistent"),
             ),
@@ -1093,12 +1097,10 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
                 # closed selected binding and its non-secret handoff receipt; every other
                 # repository occurrence remains rejected.
                 allowed_paths = (BINDINGS.as_posix(), HANDOFF.as_posix())
-        if plane == WORKER_GO_PLANE and entry["name"] == "CLOUDFLARE_ACCOUNT_ID":
-            require(value == WORKER_GO_TARGET["account_id"], "OpenCode Worker account differs")
-            # This fixed public account identifier is allowed only in the declared target, adapter and receipt.
-            allowed_paths = (BINDINGS.as_posix(), WORKER_GO_HANDOFF.as_posix(), "adapters/jev_api.py")
-        if entry["name"] == "VERSA_CLOUDFLARE_ACCOUNT_ID":
-            # The versa account may be that same public Workers account; it is allowed only where that one already is.
+        if plane in (WORKER_GO_PLANE, VERSA_PLANE) and entry["name"] == "CLOUDFLARE_ACCOUNT_ID":
+            require(plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"], "OpenCode Worker account differs")
+            # This fixed public account identifier is allowed only in the declared target, adapter and receipt. The
+            # versa root reads the same shared dev-projection Variable, so it may be that account too.
             allowed_paths = (BINDINGS.as_posix(), WORKER_GO_HANDOFF.as_posix(), "adapters/jev_api.py")
         reject_live_values(root, entry["name"], live or [], allowed_paths)
     return values
@@ -2058,7 +2060,7 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     env = clean_env(tools, {
         "CLOUDFLARE_API_TOKEN": inputs["VERSA_CLOUDFLARE_API_TOKEN"],
         "TF_ENCRYPTION": encryption_config(ROOT_KEY_NAME, inputs["VERSA_STATE_PASSPHRASE"]),
-        "TF_VAR_account_id": inputs["VERSA_CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["VERSA_CLOUDFLARE_ZONE_ID"],
+        "TF_VAR_account_id": inputs["CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
         "TF_VAR_access_emails": json.dumps(emails),
         "TF_VAR_service_token_duration": inputs["VERSA_SERVICE_TOKEN_DURATION"],
         "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),

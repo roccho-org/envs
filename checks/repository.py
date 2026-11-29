@@ -164,6 +164,14 @@ EFFECT_WORKFLOWS = {
 }
 RENT_CONFIG = "providers/dev-rent-cloudflare/main.tf"
 VERSA_CONFIG = "providers/dev-versa-cloudflare/main.tf"
+# R1-min: the versa root reads the dev-projection shared Cloudflare coordinates under their one name; the retired
+# VERSA_-prefixed copies of them must not come back, as a slot or as a fallback. The service token lifetime is a
+# per-token security policy: it stays versa's own VERSA_SERVICE_TOKEN_DURATION and must not be promoted to a shared
+# CLOUDFLARE_ slot, as a slot or as a fallback.
+VERSA_SHARED_VARIABLES = ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID")
+VERSA_RETIRED_VARIABLES = ("VERSA_CLOUDFLARE_ACCOUNT_ID", "VERSA_CLOUDFLARE_ZONE_ID")
+VERSA_OWN_VARIABLES = ("VERSA_SERVICE_TOKEN_DURATION",)
+VERSA_UNPROMOTED_VARIABLES = ("CLOUDFLARE_SERVICE_TOKEN_DURATION",)
 # Host-specific GitHub Environments are retired: rent stage ingress lives in dev-projection. No workflow may select
 # one of these names, and nothing may declare it as a plane's Environment.
 RETIRED_ENVIRONMENTS = ("dev-rent-tunnel", "dev-rent-client", "dev-rent-access-probe")
@@ -1030,6 +1038,17 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             and '"$tool/git" add ciphertexts/dev-versa-cloudflare.sops.yaml contracts/environments.jsonl\n' in versa
             and versa.count('"$tool/git" add ') == 1,
             "versa workflow must gate the native caller before its Environment, run only versa-root and hand off its envelope")
+    require(all(f"          {name}: ${{{{ vars.{name} }}}}\n" in versa
+                for name in (*VERSA_SHARED_VARIABLES, *VERSA_OWN_VARIABLES))
+            and "||" not in versa,
+            "versa must map the shared Cloudflare coordinates and its own Variables to themselves only, with no fallback")
+    for relative in (".github/workflows/project-dev-versa-tunnel.yml", "contracts/environments.jsonl",
+                     "adapters/jev_api.py", "README.md"):
+        source = (root / relative).read_text(encoding="utf-8")
+        require(not any(name in source for name in VERSA_RETIRED_VARIABLES),
+                f"{relative}: a retired VERSA_ copy of a shared Cloudflare Variable is referenced")
+        require(not any(name in source for name in VERSA_UNPROMOTED_VARIABLES),
+                f"{relative}: the per-token service token lifetime is promoted to a shared Cloudflare Variable")
     linode = texts["probe-dev-linode-read.yml"]
     require(f"run: '{EFFECT_ENTRY} linode-read-probe'" in linode and linode.count(" linode-read-probe'") == 1,
             "Linode read workflow entry call missing")

@@ -1377,6 +1377,35 @@ def main() -> None:
     expect_red(mutate_plane("dev.versa-root", lambda row: row.update(
         {"migration_state": "ACTIVE", "active_github_environment": "dev-projection"})))
     expect_red(mutate_plane("dev.versa-root", lambda row: row["required_secrets"].pop()))
+    # R1-min: the two shared Cloudflare coordinates are read under their one name. A retired VERSA_ copy (in the
+    # workflow, the contract, the adapter or the README), a fallback between the two, or a dropped mapping is RED.
+    for shared, retired in zip(repository.VERSA_SHARED_VARIABLES, repository.VERSA_RETIRED_VARIABLES):
+        mapping = f"          {shared}: ${{{{ vars.{shared} }}}}\n"
+        expect_red(replace_text(versa, mapping, f"          {retired}: ${{{{ vars.{retired} }}}}\n"))
+        expect_red(replace_text(versa, mapping, f"          {shared}: ${{{{ vars.{shared} || vars.{retired} }}}}\n"))
+        expect_red(replace_text(versa, mapping, f"          {shared}: ${{{{ vars.{retired} || vars.{shared} }}}}\n"))
+        expect_red(replace_text(versa, mapping, f"          {shared}: ${{{{ vars.{retired} }}}}\n"))
+        expect_red(replace_text(versa, mapping, mapping + f"          {retired}: ${{{{ vars.{retired} }}}}\n"))
+        expect_red(replace_text(versa, mapping, ""))
+        expect_red(mutate_plane("dev.versa-root", lambda row, shared=shared, retired=retired: [
+            entry.update({"name": retired}) for entry in row["required_variables"] if entry["name"] == shared]))
+        expect_red(replace_text("adapters/jev_api.py", f'inputs["{shared}"]', f'inputs.get("{shared}") or os.environ["{retired}"]'))
+        expect_red(replace_text("README.md", f"| `dev-projection/{shared}` |", f"| `dev-projection/{retired}` |"))
+    # The service token lifetime is a per-token security policy and stays versa's own Variable: promoting it to a
+    # shared CLOUDFLARE_ slot (anywhere), a fallback either way, or a dropped mapping is RED.
+    for own, unpromoted in zip(repository.VERSA_OWN_VARIABLES, repository.VERSA_UNPROMOTED_VARIABLES):
+        mapping = f"          {own}: ${{{{ vars.{own} }}}}\n"
+        expect_red(replace_text(versa, mapping, f"          {unpromoted}: ${{{{ vars.{unpromoted} }}}}\n"))
+        expect_red(replace_text(versa, mapping, f"          {own}: ${{{{ vars.{own} || vars.{unpromoted} }}}}\n"))
+        expect_red(replace_text(versa, mapping, f"          {own}: ${{{{ vars.{unpromoted} || vars.{own} }}}}\n"))
+        expect_red(replace_text(versa, mapping, f"          {own}: ${{{{ vars.{unpromoted} }}}}\n"))
+        expect_red(replace_text(versa, mapping, mapping + f"          {unpromoted}: ${{{{ vars.{unpromoted} }}}}\n"))
+        expect_red(replace_text(versa, mapping, ""))
+        expect_red(mutate_plane("dev.versa-root", lambda row, own=own, unpromoted=unpromoted: [
+            entry.update({"name": unpromoted}) for entry in row["required_variables"] if entry["name"] == own]))
+        expect_red(replace_text("adapters/jev_api.py", f'inputs["{own}"]', f'inputs["{unpromoted}"]'))
+        expect_red(replace_text("adapters/jev_api.py", f'inputs["{own}"]', f'inputs.get("{own}") or os.environ["{unpromoted}"]'))
+        expect_red(replace_text("README.md", f"| `dev-projection/{own}` |", f"| `dev-projection/{unpromoted}` |"))
     expect_red(lambda root: (root / "ciphertexts/dev-versa-cloudflare.sops.yaml").write_text("VERSA_TUNNEL_TOKEN: plain\n"))
     expect_red(lambda root: (root / "providers/dev-versa-cloudflare/terraform.tfstate").write_text("{}\n"))
     print("repository checker self-test: PASS")
