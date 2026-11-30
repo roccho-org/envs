@@ -183,6 +183,7 @@ THIRD_PARTY_NOTICES.md
 | `dev-authoring/OPENCODE_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/TYPELLM_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/COMMAND_CODE_API_KEY` | secret | opaque | one_shot_ingress |
+| `dev-authoring/OPENDESIGN_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/SOPS_AGE_RECIPIENTS` | variable | age_recipient_list | persistent |
 | `dev-authoring/OCI_DEV_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-authoring/VERSAPRO_OWN_OCI_AGE_RECIPIENT` | variable | age_recipient | persistent |
@@ -424,6 +425,24 @@ The selected literal workflow step receives only those two inputs. The envelope
 contains exactly `COMMAND_CODE_API_KEY` plus SOPS metadata for one recipient. The
 closed consumer target is
 `{"repository":"roccho-dev/resources","host":"versapro-own-oci","kind":"pi_auth_command"}`.
+Authoring records target application and application runtime as `NOT_RUN`.
+
+## OpenDesign pi pair (w) authoring
+
+`opendesign.versa-pi-w` selects its own source plane and the pi pair's existing w
+recipient. It is a second seat of the w role, beside `opencode-go.versa-pi-w`.
+
+```text
+dev-authoring/OPENDESIGN_API_KEY + dev-authoring/VERSA_PI_W_AGE_RECIPIENT
+→ author-dev-jev-api, `author --target opendesign.versa-pi-w`
+→ ciphertexts/dev-opendesign.versa-pi-w.sops.yaml
+→ ciphertext-only PR → accepted exact proposals revision
+```
+
+The selected literal workflow step receives only those two inputs. The envelope
+contains exactly `OPENDESIGN_API_KEY` plus SOPS metadata for one recipient. The
+closed consumer target is
+`{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
 Authoring records target application and application runtime as `NOT_RUN`.
 
 ## Jev VersaPro own OCI authoring
