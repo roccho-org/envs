@@ -527,6 +527,8 @@ def test_targets_are_separate() -> None:
         jev.COMMAND_CODE_BINDING: [jev.COMMAND_CODE_KEY, jev.COMMAND_CODE_RECIPIENT],
         jev.OPENDESIGN_BINDING: [jev.OPENDESIGN_KEY, jev.OPENDESIGN_RECIPIENT],
         jev.CC_PI_W_BINDING: [jev.CC_PI_W_KEY, jev.CC_PI_W_RECIPIENT],
+        jev.OPENDESIGN_SANDBOX_BINDING: [jev.OPENDESIGN_KEY, jev.RENT_SANDBOX_GO_RECIPIENT],
+        jev.CC_SANDBOX_BINDING: [jev.CC_PI_W_KEY, jev.RENT_SANDBOX_GO_RECIPIENT],
     }
     try:
         jev.authoring_inputs(contracts, "rent-tunnel")

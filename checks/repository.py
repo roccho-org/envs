@@ -262,6 +262,8 @@ CIPHERTEXTS = {
     "ciphertexts/dev-command-code-api.versapro-own-oci.sops.yaml",
     "ciphertexts/dev-opendesign.versa-pi-w.sops.yaml",
     "ciphertexts/dev-commandcode.versa-pi-w.sops.yaml",
+    "ciphertexts/dev-opendesign.rent-sandbox.sops.yaml",
+    "ciphertexts/dev-commandcode.rent-sandbox.sops.yaml",
 }
 # The real SOPS roundtrip runs the locked sops with a check-only age that never enters the effect toolchain; the
 # closure tofu joins it so a real root output reaches the production sealing path.
@@ -1597,6 +1599,10 @@ def check_readme(root: Path, environments: dict[str, dict[str, Any]]) -> None:
         "`author --target opendesign.versa-pi-w`",
         "ciphertexts/dev-commandcode.versa-pi-w.sops.yaml",
         "`author --target commandcode.versa-pi-w`",
+        "ciphertexts/dev-opendesign.rent-sandbox.sops.yaml",
+        "`author --target opendesign.rent-sandbox`",
+        "ciphertexts/dev-commandcode.rent-sandbox.sops.yaml",
+        "`author --target commandcode.rent-sandbox`",
         "dev-authoring/VERSAPRO_OWN_OCI_AGE_RECIPIENT",
         "dev-authoring/RENT_HOST_AGENTS_AGE_RECIPIENT",
         "ciphertexts/dev-opencode-go.rent.sops.yaml",

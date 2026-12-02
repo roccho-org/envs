@@ -377,6 +377,24 @@ dev-authoring/OPENCODE_API_KEY + dev-authoring/RENT_SANDBOX_AGENTS_AGE_RECIPIENT
 - Declared is not usable: this binding has no ciphertext until it is authored and accepted at an
   exact envs revision, and rent.sandbox's resolver then checks that ciphertext, its one recipient and
   this exact target before any key is released.
+## Dev OpenDesign and Command Code rent.sandbox authoring (roccho-dev/mono#548)
+
+`opendesign.rent-sandbox` and `commandcode.rent-sandbox` are the second and third seats of the agents base on
+rent.sandbox, beside `opencode-go.rent-sandbox`. Each selects its own source plane and the sandbox's one recipient:
+
+```text
+dev-authoring/OPENDESIGN_API_KEY + dev-authoring/RENT_SANDBOX_AGENTS_AGE_RECIPIENT
+→ author-dev-jev-api, `author --target opendesign.rent-sandbox`
+→ ciphertexts/dev-opendesign.rent-sandbox.sops.yaml
+
+dev-authoring/COMMAND_CODE_API_KEY + dev-authoring/RENT_SANDBOX_AGENTS_AGE_RECIPIENT
+→ author-dev-jev-api, `author --target commandcode.rent-sandbox`
+→ ciphertexts/dev-commandcode.rent-sandbox.sops.yaml
+```
+
+Both targets are exactly `{"repository":"roccho-dev/resources","host":"rent-sandbox","kind":"pi_auth_command"}`.
+Each ciphertext holds its one source field and SOPS metadata for the one recipient; no other recipient is a
+fallback, and declared is not usable until the ciphertext is authored and accepted at an exact envs revision.
 ## Dev OpenCode Go pi pair authoring
 
 `opencode-go.versa-pi-w` and `opencode-go.versa-pi-r` are the same Go source capability for a pi pair's two
