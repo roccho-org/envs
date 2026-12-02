@@ -72,6 +72,7 @@ def public_target(value):
         if value not in ({"repository": "roccho-dev/resources", "host": "versapro-own-oci", "kind": "pi_auth_command"},
                          {"repository": "roccho-dev/resources", "host": "rent", "kind": "pi_auth_command"},
                          {"repository": "roccho-dev/resources", "host": "rent-oci", "kind": "pi_auth_command"},
+                         {"repository": "roccho-dev/resources", "host": "rent-sandbox", "kind": "pi_auth_command"},
                          {"repository": "roccho-dev/resources", "host": "versa-pi-w", "kind": "pi_auth_command"},
                          {"repository": "roccho-dev/resources", "host": "versa-pi-r", "kind": "pi_auth_command"}):
             raise ValueError("Pi target identity differs")
