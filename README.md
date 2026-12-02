@@ -189,6 +189,7 @@ THIRD_PARTY_NOTICES.md
 | `dev-authoring/VERSAPRO_OWN_OCI_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-authoring/RENT_HOST_AGENTS_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-authoring/RENT_OCI_AGENTS_AGE_RECIPIENT` | variable | age_recipient | persistent |
+| `dev-authoring/RENT_SANDBOX_AGENTS_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-authoring/VERSA_PI_W_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-authoring/VERSA_PI_R_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-projection/SOPS_AGE_KEY` | secret | age_identity | persistent |
@@ -354,6 +355,28 @@ dev-authoring/OPENCODE_API_KEY + dev-authoring/RENT_OCI_AGENTS_AGE_RECIPIENT
   exact envs revision, and rent.oci's resolver then checks that ciphertext, its one recipient and
   this exact target before any key is released.
 
+## Dev OpenCode Go rent.sandbox authoring (roccho-dev/mono#548)
+
+`opencode-go.rent-sandbox` is the same Go source capability for the agents base on rent.sandbox (the Windows
+Sandbox on rent, whose key resolver is in mono's rent.sandbox declaration, which names the target
+`rent-sandbox`). It reads the same Go source plane but its own single recipient:
+
+```text
+dev-authoring/OPENCODE_API_KEY + dev-authoring/RENT_SANDBOX_AGENTS_AGE_RECIPIENT
+→ author-dev-jev-api, `author --target opencode-go.rent-sandbox` (manual dispatch on proposals only)
+→ ciphertexts/dev-opencode-go.rent-sandbox.sops.yaml (exactly OPENCODE_API_KEY + SOPS metadata; one recipient)
+→ ciphertext-only source PR → accepted canonical proposals revision
+```
+
+- The target is exactly `{"repository":"roccho-dev/resources","host":"rent-sandbox","kind":"pi_auth_command"}`,
+  the one rent.sandbox's resolver compares as a whole value.
+- The recipient is the public key of rent.sandbox's own age identity, made in the sandbox's kept state; no
+  private identity leaves it. It is not `dev-authoring/RENT_HOST_AGENTS_AGE_RECIPIENT` (rent's host place),
+  not `dev-authoring/RENT_OCI_AGENTS_AGE_RECIPIENT` (rent.oci's) and not `dev-projection/RENT_AGE_RECIPIENT`
+  (the rent tunnel token's recipient); no other recipient is a fallback for this target.
+- Declared is not usable: this binding has no ciphertext until it is authored and accepted at an
+  exact envs revision, and rent.sandbox's resolver then checks that ciphertext, its one recipient and
+  this exact target before any key is released.
 ## Dev OpenCode Go pi pair authoring
 
 `opencode-go.versa-pi-w` and `opencode-go.versa-pi-r` are the same Go source capability for a pi pair's two
