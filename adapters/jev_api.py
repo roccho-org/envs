@@ -243,8 +243,16 @@ OPENDESIGN_CIPHERTEXT = Path("ciphertexts/dev-opendesign.versa-pi-w.sops.yaml")
 OPENDESIGN_KEY = "OPENDESIGN_API_KEY"
 OPENDESIGN_RECIPIENT = PI_W_GO_RECIPIENT
 OPENDESIGN_CIPHERTEXTS = {OPENDESIGN_BINDING: OPENDESIGN_CIPHERTEXT}
+# Command Code for the pi pair's w role (versa-pi-w): its own source plane on dev-authoring that reads the same
+# COMMAND_CODE_API_KEY, one ciphertext and the pi pair's existing w recipient. A third seat of the same role.
+CC_PI_W_PLANE = "dev.commandcode-authoring"
+CC_PI_W_BINDING = "commandcode.versa-pi-w"
+CC_PI_W_CIPHERTEXT = Path("ciphertexts/dev-commandcode.versa-pi-w.sops.yaml")
+CC_PI_W_KEY = COMMAND_CODE_KEY
+CC_PI_W_RECIPIENT = PI_W_GO_RECIPIENT
+CC_PI_W_CIPHERTEXTS = {CC_PI_W_BINDING: CC_PI_W_CIPHERTEXT}
 JEV_CIPHERTEXTS = {OCI_BINDING: OCI_CIPHERTEXT, OWN_JEV_BINDING: OWN_JEV_CIPHERTEXT}
-OCI_CIPHERTEXTS = {**JEV_CIPHERTEXTS, **GO_CIPHERTEXTS, **TYPELLM_CIPHERTEXTS, **COMMAND_CODE_CIPHERTEXTS, **OPENDESIGN_CIPHERTEXTS}
+OCI_CIPHERTEXTS = {**JEV_CIPHERTEXTS, **GO_CIPHERTEXTS, **TYPELLM_CIPHERTEXTS, **COMMAND_CODE_CIPHERTEXTS, **OPENDESIGN_CIPHERTEXTS, **CC_PI_W_CIPHERTEXTS}
 # Every binding `author --target` can select; a dispatch names exactly one of them.
 AUTHOR_TARGETS = ("jev-api", *OCI_CIPHERTEXTS, "opencode-go.pi-worker")
 ORG_BINDING = "jev-api.github-actions"
@@ -503,6 +511,16 @@ def expected_bindings(jev_target: dict[str, Any] | None = None) -> dict[str, dic
             "required_variables": [{"name": OPENDESIGN_RECIPIENT, "type": "age_recipient", "lifecycle": "persistent"}],
             "target": {"repository": "roccho-dev/resources", "host": "versa-pi-w", "kind": "pi_auth_command"},
         },
+        CC_PI_W_BINDING: {
+            "id": CC_PI_W_BINDING,
+            "kind": "envs.authCapability.v1",
+            "capability": "commandcode",
+            "ciphertext": CC_PI_W_CIPHERTEXT.as_posix(),
+            "source_key": CC_PI_W_KEY,
+            "github_environment": "dev-authoring",
+            "required_variables": [{"name": CC_PI_W_RECIPIENT, "type": "age_recipient", "lifecycle": "persistent"}],
+            "target": {"repository": "roccho-dev/resources", "host": "versa-pi-w", "kind": "pi_auth_command"},
+        },
         ORG_BINDING: {
             "id": ORG_BINDING, "kind": "envs.authCapability.v1", "capability": "jev-api",
             "ciphertext": OCI_CIPHERTEXT.as_posix(), "source_key": "JEV_API_KEY",
@@ -670,6 +688,11 @@ def expected_opendesign_boundary() -> dict[str, Any]:
             "capability": "opendesign", "binding": OPENDESIGN_BINDING}
 
 
+def expected_cc_pi_w_boundary() -> dict[str, Any]:
+    return {**expected_own_go_boundary(), "id": "dev.commandcode-versa-pi-w.provider",
+            "capability": "commandcode", "binding": CC_PI_W_BINDING}
+
+
 def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
     def entries(*values: tuple[str, str, str]) -> list[dict[str, str]]:
         return [{"name": name, "type": kind, "lifecycle": lifecycle} for name, kind, lifecycle in values]
@@ -707,6 +730,10 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
         OPENDESIGN_PLANE: {
             "required_secrets": entries((OPENDESIGN_KEY, "opaque", "one_shot_ingress")),
             "required_variables": entries((OPENDESIGN_RECIPIENT, "age_recipient", "persistent")),
+        },
+        CC_PI_W_PLANE: {
+            "required_secrets": entries((CC_PI_W_KEY, "opaque", "one_shot_ingress")),
+            "required_variables": entries((CC_PI_W_RECIPIENT, "age_recipient", "persistent")),
         },
         WORKER_GO_PLANE: {
             "required_secrets": entries(("SOPS_AGE_KEY", "age_identity", "persistent"),
@@ -801,13 +828,13 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     boundary = index(root / BOUNDARY)
 
     require(set(envs) == {
-        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, LINODE_READ_PLANE,
+        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, CC_PI_W_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, LINODE_READ_PLANE,
         "stg.projection", "stg.runtime", "prd.projection", "prd.runtime",
         "voice-ui.dev", "voice-ui.stg", "voice-ui.prd",
     }, "environment set differs")
 
     require(envs["dev.authoring"]["github_environment"] == "dev-authoring", "dev authoring Environment differs")
-    for plane_id in (GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE):
+    for plane_id in (GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, CC_PI_W_PLANE):
         plane = envs[plane_id]
         require(plane["github_environment"] == "dev-authoring" and plane["owner"] == "envs"
                 and plane["source_kind"] == "ephemeral_ingress" and plane["target_kind"] == "public_sops"
@@ -944,6 +971,9 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     for path in OPENDESIGN_CIPHERTEXTS.values():
         if (root / path).is_file():
             validate_oci_ciphertext((root / path).read_bytes(), None, None, key=OPENDESIGN_KEY)
+    for path in CC_PI_W_CIPHERTEXTS.values():
+        if (root / path).is_file():
+            validate_oci_ciphertext((root / path).read_bytes(), None, None, key=CC_PI_W_KEY)
 
     jev_target = validate_jev_target(bindings.get("jev-api", {}).get("target"))
     require(bindings == expected_bindings(jev_target), "binding set differs")
@@ -956,6 +986,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
         "dev.typellm-api-versapro-own-oci.provider",
         "dev.jev-api-versapro-own-oci.provider", "dev.command-code-api-versapro-own-oci.provider",
         "dev.opendesign-versa-pi-w.provider",
+        "dev.commandcode-versa-pi-w.provider",
     } | set(expected_org_boundaries()), "provider-consumer boundary set differs")
     for identity, expected in expected_org_boundaries().items():
         require(boundary[identity] == expected, "Org provider-consumer boundary differs")
@@ -996,6 +1027,8 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
             "Command Code own OCI provider boundary differs")
     require(boundary["dev.opendesign-versa-pi-w.provider"] == expected_opendesign_boundary(),
             "OpenDesign pi pair provider boundary differs")
+    require(boundary["dev.commandcode-versa-pi-w.provider"] == expected_cc_pi_w_boundary(),
+            "Command Code pi pair provider boundary differs")
     require(boundary["repository.branch-policy"] == {
         "id": "repository.branch-policy", "kind": "envs.branchPolicy.v1",
         "canonical_branch": "proposals", "default_branch": "proposals",
@@ -1365,7 +1398,7 @@ def authoring_inputs(contracts: dict[str, dict[str, dict[str, Any]]], target: st
     # A selected author target reads only its own source plane and recipient. The GitHub Environment
     # can be shared without leaking one source key into another target's process environment.
     require(target in AUTHOR_TARGETS, f"unknown author target: {target}")
-    plane_id = OPENDESIGN_PLANE if target in OPENDESIGN_CIPHERTEXTS else COMMAND_CODE_PLANE if target in COMMAND_CODE_CIPHERTEXTS else TYPELLM_PLANE if target in TYPELLM_CIPHERTEXTS else GO_PLANE if target in GO_CIPHERTEXTS or target == WORKER_GO_BINDING else "dev.authoring"
+    plane_id = CC_PI_W_PLANE if target in CC_PI_W_CIPHERTEXTS else OPENDESIGN_PLANE if target in OPENDESIGN_CIPHERTEXTS else COMMAND_CODE_PLANE if target in COMMAND_CODE_CIPHERTEXTS else TYPELLM_PLANE if target in TYPELLM_CIPHERTEXTS else GO_PLANE if target in GO_CIPHERTEXTS or target == WORKER_GO_BINDING else "dev.authoring"
     plane = contracts["environments"][plane_id]
     if target == "jev-api":
         return plane["required_secrets"] + plane["required_variables"]

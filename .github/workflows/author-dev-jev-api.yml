@@ -19,6 +19,7 @@ on:
           - typellm-api.versapro-own-oci
           - command-code-api.versapro-own-oci
           - opendesign.versa-pi-w
+          - commandcode.versa-pi-w
           - opencode-go.pi-worker
 
 permissions:
@@ -158,6 +159,13 @@ jobs:
           OPENDESIGN_API_KEY: ${{ secrets.OPENDESIGN_API_KEY }}
           VERSA_PI_W_AGE_RECIPIENT: ${{ vars.VERSA_PI_W_AGE_RECIPIENT }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" author --target opendesign.versa-pi-w'
+
+      - name: Author Command Code pi pair (w) ciphertext
+        if: inputs.target == 'commandcode.versa-pi-w'
+        env:
+          COMMAND_CODE_API_KEY: ${{ secrets.COMMAND_CODE_API_KEY }}
+          VERSA_PI_W_AGE_RECIPIENT: ${{ vars.VERSA_PI_W_AGE_RECIPIENT }}
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" author --target commandcode.versa-pi-w'
 
       - name: Author OpenCode Go Worker ciphertext
         if: inputs.target == 'opencode-go.pi-worker'
