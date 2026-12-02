@@ -248,7 +248,10 @@ OPENDESIGN_BINDING = "opendesign.versa-pi-w"
 OPENDESIGN_CIPHERTEXT = Path("ciphertexts/dev-opendesign.versa-pi-w.sops.yaml")
 OPENDESIGN_KEY = "OPENDESIGN_API_KEY"
 OPENDESIGN_RECIPIENT = PI_W_GO_RECIPIENT
-OPENDESIGN_CIPHERTEXTS = {OPENDESIGN_BINDING: OPENDESIGN_CIPHERTEXT}
+# OpenDesign for the agents base on rent.sandbox (roccho-dev/mono#548): the same source plane, the sandbox's own recipient.
+OPENDESIGN_SANDBOX_BINDING = "opendesign.rent-sandbox"
+OPENDESIGN_SANDBOX_CIPHERTEXT = Path("ciphertexts/dev-opendesign.rent-sandbox.sops.yaml")
+OPENDESIGN_CIPHERTEXTS = {OPENDESIGN_BINDING: OPENDESIGN_CIPHERTEXT, OPENDESIGN_SANDBOX_BINDING: OPENDESIGN_SANDBOX_CIPHERTEXT}
 # Command Code for the pi pair's w role (versa-pi-w): its own source plane on dev-authoring that reads the same
 # COMMAND_CODE_API_KEY, one ciphertext and the pi pair's existing w recipient. A third seat of the same role.
 CC_PI_W_PLANE = "dev.commandcode-authoring"
@@ -256,7 +259,10 @@ CC_PI_W_BINDING = "commandcode.versa-pi-w"
 CC_PI_W_CIPHERTEXT = Path("ciphertexts/dev-commandcode.versa-pi-w.sops.yaml")
 CC_PI_W_KEY = COMMAND_CODE_KEY
 CC_PI_W_RECIPIENT = PI_W_GO_RECIPIENT
-CC_PI_W_CIPHERTEXTS = {CC_PI_W_BINDING: CC_PI_W_CIPHERTEXT}
+# Command Code for the agents base on rent.sandbox (roccho-dev/mono#548): the same source plane, the sandbox's own recipient.
+CC_SANDBOX_BINDING = "commandcode.rent-sandbox"
+CC_SANDBOX_CIPHERTEXT = Path("ciphertexts/dev-commandcode.rent-sandbox.sops.yaml")
+CC_PI_W_CIPHERTEXTS = {CC_PI_W_BINDING: CC_PI_W_CIPHERTEXT, CC_SANDBOX_BINDING: CC_SANDBOX_CIPHERTEXT}
 JEV_CIPHERTEXTS = {OCI_BINDING: OCI_CIPHERTEXT, OWN_JEV_BINDING: OWN_JEV_CIPHERTEXT}
 OCI_CIPHERTEXTS = {**JEV_CIPHERTEXTS, **GO_CIPHERTEXTS, **TYPELLM_CIPHERTEXTS, **COMMAND_CODE_CIPHERTEXTS, **OPENDESIGN_CIPHERTEXTS, **CC_PI_W_CIPHERTEXTS}
 # Every binding `author --target` can select; a dispatch names exactly one of them.
@@ -537,6 +543,18 @@ def expected_bindings(jev_target: dict[str, Any] | None = None) -> dict[str, dic
             "required_variables": [{"name": CC_PI_W_RECIPIENT, "type": "age_recipient", "lifecycle": "persistent"}],
             "target": {"repository": "roccho-dev/resources", "host": "versa-pi-w", "kind": "pi_auth_command"},
         },
+        **{binding: {
+            "id": binding,
+            "kind": "envs.authCapability.v1",
+            "capability": capability,
+            "ciphertext": ciphertext.as_posix(),
+            "source_key": key,
+            "github_environment": "dev-authoring",
+            "required_variables": [{"name": RENT_SANDBOX_GO_RECIPIENT, "type": "age_recipient", "lifecycle": "persistent"}],
+            "target": {"repository": "roccho-dev/resources", "host": "rent-sandbox", "kind": "pi_auth_command"},
+        } for binding, capability, ciphertext, key in (
+            (OPENDESIGN_SANDBOX_BINDING, "opendesign", OPENDESIGN_SANDBOX_CIPHERTEXT, OPENDESIGN_KEY),
+            (CC_SANDBOX_BINDING, "commandcode", CC_SANDBOX_CIPHERTEXT, CC_PI_W_KEY))},
         ORG_BINDING: {
             "id": ORG_BINDING, "kind": "envs.authCapability.v1", "capability": "jev-api",
             "ciphertext": OCI_CIPHERTEXT.as_posix(), "source_key": "JEV_API_KEY",
@@ -714,6 +732,11 @@ def expected_cc_pi_w_boundary() -> dict[str, Any]:
             "capability": "commandcode", "binding": CC_PI_W_BINDING}
 
 
+def expected_sandbox_seat_boundary(capability: str, binding: str) -> dict[str, Any]:
+    return {**expected_own_go_boundary(), "id": f"dev.{capability}-rent-sandbox.provider",
+            "capability": capability, "binding": binding}
+
+
 def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
     def entries(*values: tuple[str, str, str]) -> list[dict[str, str]]:
         return [{"name": name, "type": kind, "lifecycle": lifecycle} for name, kind, lifecycle in values]
@@ -751,11 +774,13 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
         },
         OPENDESIGN_PLANE: {
             "required_secrets": entries((OPENDESIGN_KEY, "opaque", "one_shot_ingress")),
-            "required_variables": entries((OPENDESIGN_RECIPIENT, "age_recipient", "persistent")),
+            "required_variables": entries((OPENDESIGN_RECIPIENT, "age_recipient", "persistent"),
+                                          (RENT_SANDBOX_GO_RECIPIENT, "age_recipient", "persistent")),
         },
         CC_PI_W_PLANE: {
             "required_secrets": entries((CC_PI_W_KEY, "opaque", "one_shot_ingress")),
-            "required_variables": entries((CC_PI_W_RECIPIENT, "age_recipient", "persistent")),
+            "required_variables": entries((CC_PI_W_RECIPIENT, "age_recipient", "persistent"),
+                                          (RENT_SANDBOX_GO_RECIPIENT, "age_recipient", "persistent")),
         },
         WORKER_GO_PLANE: {
             "required_secrets": entries(("SOPS_AGE_KEY", "age_identity", "persistent"),
@@ -1010,6 +1035,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
         "dev.jev-api-versapro-own-oci.provider", "dev.command-code-api-versapro-own-oci.provider",
         "dev.opendesign-versa-pi-w.provider",
         "dev.commandcode-versa-pi-w.provider",
+        "dev.opendesign-rent-sandbox.provider", "dev.commandcode-rent-sandbox.provider",
     } | set(expected_org_boundaries()), "provider-consumer boundary set differs")
     for identity, expected in expected_org_boundaries().items():
         require(boundary[identity] == expected, "Org provider-consumer boundary differs")
@@ -1054,6 +1080,9 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
             "OpenDesign pi pair provider boundary differs")
     require(boundary["dev.commandcode-versa-pi-w.provider"] == expected_cc_pi_w_boundary(),
             "Command Code pi pair provider boundary differs")
+    for capability, binding in (("opendesign", OPENDESIGN_SANDBOX_BINDING), ("commandcode", CC_SANDBOX_BINDING)):
+        expected = expected_sandbox_seat_boundary(capability, binding)
+        require(boundary[expected["id"]] == expected, f"{capability} rent.sandbox provider boundary differs")
     require(boundary["repository.branch-policy"] == {
         "id": "repository.branch-policy", "kind": "envs.branchPolicy.v1",
         "canonical_branch": "proposals", "default_branch": "proposals",
