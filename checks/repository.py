@@ -260,6 +260,7 @@ CIPHERTEXTS = {
     "ciphertexts/dev-jev-api.versapro-own-oci.sops.yaml",
     "ciphertexts/dev-command-code-api.versapro-own-oci.sops.yaml",
     "ciphertexts/dev-opendesign.versa-pi-w.sops.yaml",
+    "ciphertexts/dev-commandcode.versa-pi-w.sops.yaml",
 }
 # The real SOPS roundtrip runs the locked sops with a check-only age that never enters the effect toolchain; the
 # closure tofu joins it so a real root output reaches the production sealing path.
@@ -548,7 +549,8 @@ def author_target_inputs(adapter, contracts: dict[str, dict[str, dict[str, Any]]
     # Each author target's Environment inputs as the adapter reads them, in (namespace, name) form.
     result = {}
     for target in adapter.AUTHOR_TARGETS:
-        plane_id = (adapter.OPENDESIGN_PLANE if target in adapter.OPENDESIGN_CIPHERTEXTS
+        plane_id = (adapter.CC_PI_W_PLANE if target in adapter.CC_PI_W_CIPHERTEXTS
+                    else adapter.OPENDESIGN_PLANE if target in adapter.OPENDESIGN_CIPHERTEXTS
                     else adapter.COMMAND_CODE_PLANE if target in adapter.COMMAND_CODE_CIPHERTEXTS
                     else adapter.TYPELLM_PLANE if target in adapter.TYPELLM_CIPHERTEXTS
                     else adapter.GO_PLANE if target in adapter.GO_CIPHERTEXTS or target == adapter.WORKER_GO_BINDING else "dev.authoring")
@@ -1592,6 +1594,8 @@ def check_readme(root: Path, environments: dict[str, dict[str, Any]]) -> None:
         "dev-authoring/OPENDESIGN_API_KEY",
         "ciphertexts/dev-opendesign.versa-pi-w.sops.yaml",
         "`author --target opendesign.versa-pi-w`",
+        "ciphertexts/dev-commandcode.versa-pi-w.sops.yaml",
+        "`author --target commandcode.versa-pi-w`",
         "dev-authoring/VERSAPRO_OWN_OCI_AGE_RECIPIENT",
         "dev-authoring/RENT_HOST_AGENTS_AGE_RECIPIENT",
         "ciphertexts/dev-opencode-go.rent.sops.yaml",

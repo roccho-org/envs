@@ -445,6 +445,25 @@ closed consumer target is
 `{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
 Authoring records target application and application runtime as `NOT_RUN`.
 
+## Command Code pi pair (w) authoring
+
+`commandcode.versa-pi-w` selects its own source plane, which reads the same
+`COMMAND_CODE_API_KEY` as `command-code-api.versapro-own-oci`, and the pi pair's existing w
+recipient. It is a third seat of the w role, after `opencode-go.versa-pi-w` and `opendesign.versa-pi-w`.
+
+```text
+dev-authoring/COMMAND_CODE_API_KEY + dev-authoring/VERSA_PI_W_AGE_RECIPIENT
+→ author-dev-jev-api, `author --target commandcode.versa-pi-w`
+→ ciphertexts/dev-commandcode.versa-pi-w.sops.yaml
+→ ciphertext-only PR → accepted exact proposals revision
+```
+
+The selected literal workflow step receives only those two inputs. The envelope
+contains exactly `COMMAND_CODE_API_KEY` plus SOPS metadata for one recipient. The
+closed consumer target is
+`{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
+Authoring records target application and application runtime as `NOT_RUN`.
+
 ## Jev VersaPro own OCI authoring
 
 `jev-api.versapro-own-oci` selects the existing one-shot Jev source and the
