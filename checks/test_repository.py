@@ -1374,8 +1374,13 @@ def main() -> None:
     expect_red(replace_text(".github/workflows/check.yml", ' checks/test_versa_root.py --tools "$tool"', ' checks/test_versa_root.py'))
     expect_red(mutate_plane("dev.versa-root", lambda row: row["state_backend"].update(
         {"state_path": "state/dev-rent-cloudflare.json", "lock_ref": "refs/heads/locks/state/dev-rent-cloudflare.json"})))
-    expect_red(mutate_plane("dev.versa-root", lambda row: row.update(
-        {"migration_state": "ACTIVE", "active_github_environment": "dev-projection"})))
+    def active_without_versa_ciphertext(root: Path) -> None:
+        # Remain a real negative after a valid versa ciphertext becomes canonical.
+        (root / "ciphertexts/dev-versa-cloudflare.sops.yaml").unlink(missing_ok=True)
+        mutate_plane("dev.versa-root", lambda row: row.update(
+            {"migration_state": "ACTIVE", "active_github_environment": "dev-projection"}))(root)
+
+    expect_red(active_without_versa_ciphertext)
     expect_red(mutate_plane("dev.versa-root", lambda row: row["required_secrets"].pop()))
     # R1-min: the two shared Cloudflare coordinates are read under their one name. A retired VERSA_ copy (in the
     # workflow, the contract, the adapter or the README), a fallback between the two, or a dropped mapping is RED.
