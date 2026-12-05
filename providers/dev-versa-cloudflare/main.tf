@@ -57,8 +57,9 @@ variable "service_token_duration" {
 }
 
 locals {
-  ssh  = "versa-ssh.roccho.com"
-  http = "versa-base.roccho.com"
+  ssh       = "versa-ssh.roccho.com"
+  ssh_relay = "ssh-relay.roccho.com"
+  http      = "versa-base.roccho.com"
   rent = {
     oci     = "rent-oci.roccho.com"
     sandbox = "rent-sandbox.roccho.com"
@@ -77,6 +78,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "versa" {
   config = {
     ingress = [
       { hostname = local.ssh, service = "ssh://127.0.0.1:22" },
+      { hostname = local.ssh_relay, service = "http://127.0.0.1:2280" },
       {
         hostname = local.http
         service  = "http://127.0.0.1:7824"
@@ -98,7 +100,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "versa" {
 }
 
 resource "cloudflare_dns_record" "versa" {
-  for_each = toset(concat([local.ssh, local.http], values(local.rent)))
+  for_each = toset(concat([local.ssh, local.ssh_relay, local.http], values(local.rent)))
   zone_id  = var.zone_id
   name     = each.value
   type     = "CNAME"
@@ -134,6 +136,15 @@ resource "cloudflare_zero_trust_access_application" "ssh" {
   account_id = var.account_id
   name       = "versa-ssh"
   domain     = local.ssh
+  type       = "self_hosted"
+  policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]
+}
+
+# Pure-HTTP (GET/POST) SSH relay for clients behind gateways that block WebSocket Upgrade; reuses the muse-only ssh policy.
+resource "cloudflare_zero_trust_access_application" "ssh_relay" {
+  account_id = var.account_id
+  name       = "versa-ssh-relay"
+  domain     = local.ssh_relay
   type       = "self_hosted"
   policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]
 }

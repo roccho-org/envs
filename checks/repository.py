@@ -447,8 +447,8 @@ def check_versa_access(source: str) -> None:
 
 # The versa Tunnel's ingress, in order: its own two origins, rent's two LAN relays by the versapro.nix hosts name (never
 # a LAN address), then the catch-all.
-VERSA_INGRESS = ["ssh://127.0.0.1:22", "http://127.0.0.1:7824", "ssh://rent.home.arpa:2224",
-                 "ssh://rent.home.arpa:2223", "http_status:404"]
+VERSA_INGRESS = ["ssh://127.0.0.1:22", "http://127.0.0.1:2280", "http://127.0.0.1:7824",
+                 "ssh://rent.home.arpa:2224", "ssh://rent.home.arpa:2223", "http_status:404"]
 VERSA_RENT_NAMES = ('  rent = {\n    oci     = "rent-oci.roccho.com"\n'
                     '    sandbox = "rent-sandbox.roccho.com"\n  }\n')
 VERSA_RENT_ROUTES = ('      { hostname = local.rent.oci, service = "ssh://rent.home.arpa:2224" },\n'
@@ -460,7 +460,7 @@ VERSA_RENT_APP = ('resource "cloudflare_zero_trust_access_application" "rent" {\
                   '  policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n}\n')
 # versa's HTTP entry is <host>-<logical name>.roccho.com like the other three; the bare host name is never published,
 # and its Access application and policy carry the same versa-base name.
-VERSA_HTTP_NAME = '  http = "versa-base.roccho.com"\n'
+VERSA_HTTP_NAME = '  http      = "versa-base.roccho.com"\n'
 VERSA_HTTP_POLICY = ('resource "cloudflare_zero_trust_access_policy" "http" {\n  account_id = var.account_id\n'
                      '  name       = "versa-base"\n')
 VERSA_HTTP_APP = ('resource "cloudflare_zero_trust_access_application" "http" {\n  account_id = var.account_id\n'
@@ -475,7 +475,7 @@ def check_versa_routes(source: str) -> None:
     require(re.findall(r'(?m)^ +(?:\{ (?:hostname = [^,]+, )?)?service += "([^"]+)"', text) == VERSA_INGRESS
             and VERSA_RENT_NAMES in text and VERSA_RENT_ROUTES in text and text.count("origin_request") == 1,
             "versa ingress must be its two origins, then rent's two relays by rent.home.arpa, then the catch-all")
-    require("  for_each = toset(concat([local.ssh, local.http], values(local.rent)))\n" in text,
+    require("  for_each = toset(concat([local.ssh, local.ssh_relay, local.http], values(local.rent)))\n" in text,
             "every versa and rent name must have its DNS record")
     require(VERSA_RENT_APP in text and text.count("resource \"cloudflare_zero_trust_access_policy\"") == 2
             and text.count("resource \"cloudflare_zero_trust_access_service_token\"") == 1,
