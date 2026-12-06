@@ -38,22 +38,18 @@ variable "zone_id" {
   type = string
 }
 
-variable "hostname" {
-  type = string
-}
-
-# The sshd behind the Tunnel, for example ssh://localhost:22; bound by the deployment gate, not assumed here.
-variable "origin_service" {
-  type = string
-}
-
 # The service token's lifetime is a deployment decision (rotation and delivery are later gates); no default.
 variable "service_token_duration" {
   type = string
 }
 
+# The entrance this root declares: its one name and where the name's traffic goes, here and nowhere else. A value the
+# caller bound instead would put the name in two places (this source and the apply's inputs), and the ingress read would
+# have nothing to hold the declaration to.
 locals {
-  name = "windows-rent-ssh"
+  name     = "windows-rent-ssh"
+  hostname = "rent.roccho.com"
+  origin   = "ssh://127.0.0.1:2222"
 }
 
 resource "cloudflare_zero_trust_tunnel_cloudflared" "rent" {
@@ -67,7 +63,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "rent" {
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.rent.id
   config = {
     ingress = [
-      { hostname = var.hostname, service = var.origin_service },
+      { hostname = local.hostname, service = local.origin },
       { service = "http_status:404" },
     ]
   }
@@ -75,7 +71,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "rent" {
 
 resource "cloudflare_dns_record" "rent" {
   zone_id = var.zone_id
-  name    = var.hostname
+  name    = local.hostname
   type    = "CNAME"
   content = "${cloudflare_zero_trust_tunnel_cloudflared.rent.id}.cfargotunnel.com"
   proxied = true
@@ -99,7 +95,7 @@ resource "cloudflare_zero_trust_access_policy" "rent" {
 resource "cloudflare_zero_trust_access_application" "rent" {
   account_id = var.account_id
   name       = local.name
-  domain     = var.hostname
+  domain     = local.hostname
   type       = "self_hosted"
   policies   = [{ id = cloudflare_zero_trust_access_policy.rent.id, precedence = 1 }]
 }

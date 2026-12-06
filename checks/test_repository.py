@@ -1358,6 +1358,46 @@ def main() -> None:
     expect_red(replace_text(versa_root, ", values(local.rent)))", "))"))
     expect_red(replace_text(versa_root, '    sandbox = "rent-sandbox.roccho.com"\n', ""))
     expect_red(replace_text(versa_root, '  for_each   = local.rent\n', '  for_each   = { oci = local.rent.oci }\n'))
+    # The ingress read (R1): after the apply as its last step and daily in a read-only job, both the gate and both over
+    # the three slots, its receipt kept — and never in front of an apply, where a name-changing apply would stop itself.
+    post = ("      - name: Read the zone's entrances against the declaration after the apply\n"
+            "        env:\n")
+    expect_red(replace_text(versa, "    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n",
+                            "    needs: drift\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n"))
+    expect_red(replace_text(versa, post, "      - name: Read the zone's entrances against the declaration after the apply\n"
+                                         "        env:\n          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}\n"))
+    expect_red(replace_text(versa, "versa-ingress-drift --gate --output", "versa-ingress-drift --output"))
+    expect_red(replace_text(versa, "  schedule:\n    - cron: '17 4 * * *'\n", ""))
+    expect_red(replace_text(versa, "      - name: Keep the closed ingress receipt\n        if: always()\n"
+                                   "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n", ""))
+    expect_red(replace_text(versa, "    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
+                                   " && github.ref == 'refs/heads/proposals' && github.event_name == 'schedule'",
+                            "    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
+                            " && github.ref == 'refs/heads/proposals'"))
+    expect_red(replace_text(versa, "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+                            "actions/upload-artifact@v4"))
+    expect_red(replace_text(versa, "CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}\n",
+                            "CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID || vars.CLOUDFLARE_ACCOUNT_ID }}\n"))
+    expect_red(replace_text(".github/workflows/check.yml", "        run: python3 checks/test_versa_ingress_read.py\n", ""))
+    # The entrance's name is in one place in source: rent's root declares it, and none of the old bindings survives
+    # anywhere (a workflow, the adapter's plane table, the contract, the README).
+    rent_path = "providers/dev-rent-cloudflare/main.tf"
+    expect_red(replace_text(rent_path, "locals {\n  name     = \"windows-rent-ssh\"\n",
+                            "variable \"hostname\" {\n  type = string\n}\n\nlocals {\n  name     = \"windows-rent-ssh\"\n"))
+    expect_red(replace_text(rent_path, '  hostname = "rent.roccho.com"\n', "  hostname = var.hostname\n"))
+    expect_red(replace_text(rent_path, '  origin   = "ssh://127.0.0.1:2222"\n', ""))
+    expect_red(replace_text("adapters/jev_api.py", '            "required_variables": entries(\n                ("RENT_CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),',
+                            '            "required_variables": entries(\n                ("RENT_HOSTNAME", "opaque", "persistent"),\n                ("RENT_CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),'))
+    expect_red(replace_text(".github/workflows/project-dev-rent-tunnel.yml", "          RENT_CLOUDFLARE_ZONE_ID: ${{ vars.RENT_CLOUDFLARE_ZONE_ID }}\n",
+                            "          RENT_CLOUDFLARE_ZONE_ID: ${{ vars.RENT_CLOUDFLARE_ZONE_ID }}\n          RENT_HOSTNAME: ${{ vars.RENT_HOSTNAME }}\n"))
+    expect_red(replace_text("contracts/environments.jsonl", '"name":"RENT_STATE_KEY"', '"name":"RENT_HOSTNAME"'))
+    expect_red(replace_text("README.md", "| `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |\n",
+                            "| `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |\n| `dev-projection/RENT_HOSTNAME` | variable | opaque | persistent |\n"))
+    # The one line that used to hand the name to OpenTofu: the check that reads for the retired bindings alone catches it.
+    expect_red(replace_text("adapters/jev_api.py",
+                            '        "TF_VAR_service_token_duration": inputs["RENT_SERVICE_TOKEN_DURATION"],',
+                            '        "TF_VAR_hostname": "rent.roccho.com",\n'
+                            '        "TF_VAR_service_token_duration": inputs["RENT_SERVICE_TOKEN_DURATION"],'))
     expect_red(replace_text(versa_root, 'policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"',
                             'policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"'))
     # versa's HTTP entry keeps the <host>-<logical name> form: no bare versa.roccho.com, no Access name back to versa.

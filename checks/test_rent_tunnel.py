@@ -422,7 +422,6 @@ ROOT_VALUES = {
     "RENT_CLOUDFLARE_API_TOKEN": API_TOKEN, "AWS_ACCESS_KEY_ID": secrets.token_hex(16),
     "AWS_SECRET_ACCESS_KEY": secrets.token_hex(32), "RENT_STATE_PASSPHRASE": secrets.token_hex(32),
     "RENT_CLOUDFLARE_ACCOUNT_ID": ACCOUNT_ID, "RENT_CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
-    "RENT_HOSTNAME": f"rent-{secrets.token_hex(4)}.example.invalid", "RENT_ORIGIN_SERVICE": f"ssh://origin-{secrets.token_hex(4)}:2222",
     "RENT_SERVICE_TOKEN_DURATION": f"{1000 + secrets.randbelow(8000)}h", "RENT_STATE_BUCKET": f"rent-state-{secrets.token_hex(6)}",
     # Unprefixed and multi-segment like the deployed old-S3 key: the source assumes no "state/" prefix.
     "RENT_STATE_KEY": f"dev/rent-{secrets.token_hex(6)}/root.tfstate", "RENT_AGE_RECIPIENT": RECIPIENT,
@@ -508,7 +507,7 @@ def root_author_case(root: Path) -> None:
     assert not any(value in item for value in root_secrets() for argv, _, _ in runner.calls for item in argv)
     expected = {"PATH", "HOME", "CLOUDFLARE_API_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
                 "AWS_ENDPOINT_URL_S3", "AWS_EC2_METADATA_DISABLED", "TF_ENCRYPTION", "TF_VAR_account_id",
-                "TF_VAR_zone_id", "TF_VAR_hostname", "TF_VAR_origin_service", "TF_VAR_service_token_duration",
+                "TF_VAR_zone_id", "TF_VAR_service_token_duration",
                 "TF_IN_AUTOMATION", "TF_INPUT"}
     home = runner.calls[0][2]["HOME"]
     assert home != os.environ.get("HOME") and Path(home).is_dir() and not any(Path(home).iterdir())
@@ -619,7 +618,7 @@ def test_root_main() -> None:
         progress["stage"] = "apply"
         raise KeyError(API_TOKEN)
 
-    for values, patch, expected in ((root_env(RENT_HOSTNAME=""), None, "RENT_ROOT=RED: envs at gate\n"),
+    for values, patch, expected in ((root_env(RENT_STATE_BUCKET=""), None, "RENT_ROOT=RED: envs at gate\n"),
                                     (root_env(), leaking, "RENT_ROOT=RED: other at apply\n")):
         out, err = io.StringIO(), io.StringIO()
         if patch is not None:
