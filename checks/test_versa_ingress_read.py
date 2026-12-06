@@ -200,6 +200,51 @@ def main() -> None:
     finally:
         shutil.rmtree(root.parent)
 
+    # (the ingress design, stage 0 and the stage after it) The read the apply does beside it is the workflow's dispatch
+    # step, the one without --gate: a difference between this declaration and the world is what that apply is about to
+    # change, so it is recorded and the caller goes on. That holds for today's world (7 published, 5 declared) and for
+    # the apply that drops local.rent.oci (7 published, 4 declared) — the apply that would have nothing to run from if
+    # the read stopped on the difference it is there to clear. The daily read (--gate) is the one that stops.
+    today = (sorted(names) + ["rent.roccho.com", "g6i3.roccho.com"], names)
+    stage_source = (ROOT / read.VERSA_ROOT).read_text(encoding="utf-8").replace(
+        '    oci     = "rent-oci.roccho.com"\n', "", 1)
+    assert 'rent-oci.roccho.com' not in stage_source
+    stage_names = [name for name in names if name != "rent-oci.roccho.com"]
+    published = sorted(names) + ["rent.roccho.com", "g6i3.roccho.com"]
+    previous = {name: os.environ.get(name) for name in jev.VERSA_INGRESS_INPUTS}
+    os.environ.update(dict(zip(jev.VERSA_INGRESS_INPUTS, (TOKEN, ACCOUNT, ZONE))))
+    stand_in_api = stand_in([app(name) for name in published], [tunnel(name) for name in published])
+    original_api = jev.default_api
+    jev.default_api = stand_in_api
+    stage = Path(tempfile.mkdtemp(prefix="envs-ingress-stage-")) / "repo"
+    try:
+        for label, source, declared_now in (("today", None, sorted(names)), ("stage", stage_source, stage_names)):
+            cli = Path(tempfile.mkdtemp(prefix="envs-ingress-cli-")) / "repo"
+            shutil.copytree(ROOT, cli, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
+            if source is not None:
+                (cli / read.VERSA_ROOT).write_text(source, encoding="utf-8")
+            out = cli / "receipt.json"
+            recorded = jev.main(["--root", str(cli), "versa-ingress-drift", "--output", str(out)])
+            value = json.loads(out.read_text(encoding="utf-8"))
+            assert recorded == 0 and value["status"] == "DRIFT", (label, recorded, value["status"])
+            assert value["declared"]["names"] == declared_now, (label, value["declared"]["names"])
+            assert value["difference"]["declared_not_published"] == [], (label, value["difference"])
+            assert value["difference"]["published_not_declared"] == sorted(set(published) - set(declared_now)), \
+                (label, value["difference"])
+            gated = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(out)])
+            assert gated == 1, (label, gated)
+            print(f"VERSA_INGRESS_{label.upper()}=DRIFT recorded by the apply's read (exit {recorded}), "
+                  f"stopped by the daily read (exit {gated})")
+            shutil.rmtree(cli.parent)
+    finally:
+        jev.default_api = original_api
+        shutil.rmtree(stage.parent, ignore_errors=True)
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
     # The entry over the real tree: the same declaration, from the same environment slots, and nothing secret in it.
     previous = {name: os.environ.get(name) for name in jev.VERSA_INGRESS_INPUTS}
     os.environ.update(dict(zip(jev.VERSA_INGRESS_INPUTS, (TOKEN, ACCOUNT, ZONE))))

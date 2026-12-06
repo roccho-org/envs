@@ -2802,11 +2802,14 @@ def source_module(name: str):
 
 
 # The versa root's ingress read (R1): the zone's entrances against the root's own declaration. Two GET-only inventories,
-# the existing dev-projection slots and the api below; it writes nothing and reaches no apply step.
+# the existing dev-projection slots and the api below; it writes nothing and reaches no apply step. Whether a difference
+# stops the caller is the caller's: the daily read stops on it, and the read that runs beside an apply records it (a
+# difference between the declaration and the world is what that apply is about to change, so stopping it would stop the
+# change that resolves it).
 VERSA_INGRESS_INPUTS = ("VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID")
 
 
-def versa_ingress_drift(root: Path = ROOT, *, api: Api = default_api, progress: dict[str, str] | None = None):
+def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: dict[str, str] | None = None):
     # Only the three slots this read takes, each one the versa plane declares; no new secret and no state passphrase.
     progress = {} if progress is None else progress
     progress["stage"] = "contracts"
@@ -2824,7 +2827,8 @@ def versa_ingress_drift(root: Path = ROOT, *, api: Api = default_api, progress: 
     progress["stage"] = "read"
     module = source_module("versa_ingress_read")
     try:
-        return module.read(root, api, {"account": account, "zone": zone}, token, progress)
+        return module.read(root, default_api if api is None else api, {"account": account, "zone": zone}, token,
+                           progress)
     except module.IngressError as exc:
         # Its refusals name a route and a closed reason; the stage recorded above says which read stopped where.
         raise EnvsError(str(exc)) from None
@@ -2910,6 +2914,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     # The versa root's ingress read (R1), read-only: the zone's entrances against the root's own declaration.
     ingress_parser = sub.add_parser("versa-ingress-drift")
     ingress_parser.add_argument("--output", type=Path)
+    # The daily read stops on a difference; the read beside an apply records it and goes on (that apply is the change
+    # the difference needs). The caller says which it is.
+    ingress_parser.add_argument("--gate", action="store_true")
     sub.add_parser("linode-read-probe")
     project_parser = sub.add_parser("project")
     project_parser.add_argument("--target", choices=("jev-api", WORKER_GO_BINDING), default="jev-api")
@@ -3011,8 +3018,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(json.dumps(result, indent=2, sort_keys=True))
             if result["status"] != "EQUAL":
-                print("VERSA_INGRESS_DRIFT=DIFFERS", file=sys.stderr)
-                return 1
+                print("VERSA_INGRESS_DRIFT=DIFFERS" + ("" if args.gate else " (the caller records it)"),
+                      file=sys.stderr)
+                if args.gate:
+                    return 1
         elif args.command == "linode-read-probe":
             print(json.dumps(linode_read_probe(root), indent=2, sort_keys=True))
             return 0

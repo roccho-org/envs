@@ -1360,6 +1360,10 @@ def main() -> None:
     expect_red(replace_text(versa_root, '  for_each   = local.rent\n', '  for_each   = { oci = local.rent.oci }\n'))
     # The ingress read (R1): daily, before the apply that needs it, its own gate and three inputs, its receipt alone.
     expect_red(replace_text(versa, "    needs: drift\n", ""))
+    # The two reads: the apply's one records (a difference is what that apply clears) and the daily one gates.
+    expect_red(replace_text(versa, "versa-ingress-drift --output", "versa-ingress-drift --gate --output"))
+    expect_red(replace_text(versa, "versa-ingress-drift --gate --output", "versa-ingress-drift --output"))
+    expect_red(replace_text(versa, "        if: ${{ github.event_name == 'schedule' }}\n", ""))
     expect_red(replace_text(versa, "  schedule:\n    - cron: '17 4 * * *'\n", ""))
     expect_red(replace_text(versa, "versa-ingress-drift --output", "versa-root --output"))
     expect_red(replace_text(versa, "      - name: Keep the closed ingress receipt\n        if: always()\n"

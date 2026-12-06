@@ -331,9 +331,10 @@ INGRESS_GATE = ("    if: ${{ github.repository == 'roccho-org/envs' && github.re
                 " && github.ref == 'refs/heads/proposals' && (github.event_name == 'schedule' || (github.event_name == "
                 "'workflow_dispatch' && github.sha == inputs.expected_source_sha && github.run_attempt == '1'"
                 " && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev')) }}\n")
+INGRESS_RECORD = "Record the zone's entrances against this declaration"
+INGRESS_DAILY = "Read the zone's entrances against the declaration and stop on a difference"
 INGRESS_STEPS = ["Checkout exact canonical revision", "Obtain provided effect artifact",
-                 "Record effect toolchain identity", "Read the zone's entrances against the declaration",
-                 "Keep the closed ingress receipt"]
+                 "Record effect toolchain identity", INGRESS_RECORD, INGRESS_DAILY, "Keep the closed ingress receipt"]
 RUN_START = re.compile(r"^(\s*)run:\s*(.*)$")
 # Every other effect-step command is a provided store path or a fixed assignment.
 ALLOWED_COMMAND = re.compile(
@@ -1073,6 +1074,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             "versa workflow must gate the native caller before its Environment, run only versa-root and hand off its envelope")
     # The apply waits for the read: a difference or a refusal in it leaves the apply unstarted, and its own gate is
     # unchanged (the read runs only where that gate's caller and SHA are the ones admitted).
+    # The apply waits for the read (so the world it starts from is recorded first), and the read it waits for cannot
+    # fail on a difference: what the daily read gates, the apply's own declaration is the change that clears.
     require(project_job.count("    needs: drift\n") == 1
             and project_job.find("    needs: drift\n") < project_job.find("    runs-on:"),
             "the versa apply must wait for the ingress read, after its own gate")
@@ -1082,22 +1085,30 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             < drift.find("    permissions:\n      actions: read\n      contents: read\n    steps:\n"),
             "the ingress read must gate the repository, the canonical ref, the event and that dispatch's caller first")
     require(re.findall(r"(?m)^      - name: (.+)$", drift) == INGRESS_STEPS
-            and drift.count(f'run: \'{INGRESS_ENTRY} --output "$RUNNER_TEMP/versa-ingress.json"\'') == 1
             and f"    uses: {INGRESS_ARTIFACT}\n" in drift and drift.count("actions/upload-artifact@") == 1
-            and drift.find("  - name: Keep the closed ingress receipt") > drift.find("  - name: Read the zone's entrances"),
+            and drift.find(f"  - name: Keep the closed ingress receipt") > drift.find(f"  - name: {INGRESS_DAILY}"),
             "the ingress read runs the checkout, the provided artifact, its identity and the read, and keeps its receipt")
+    # Two reads of one entry: beside an apply it records (a difference is what that apply is about to change, so it
+    # does not stop it), and on the daily run it is the gate. A difference stops the caller only when the caller says so.
+    record_step, daily_step = (drift.split(f"  - name: {name}\n")[1].split("      - name: ")[0]
+                              for name in (INGRESS_RECORD, INGRESS_DAILY))
+    require(f'run: \'{INGRESS_ENTRY} --output "$RUNNER_TEMP/versa-ingress.json"\'\n' in record_step
+            and "--gate" not in record_step
+            and "if: ${{ github.event_name == 'workflow_dispatch' }}\n" in record_step,
+            "the read beside an apply records the difference and stops nothing")
+    require(f'run: \'{INGRESS_ENTRY} --gate --output "$RUNNER_TEMP/versa-ingress.json"\'\n' in daily_step
+            and "if: ${{ github.event_name == 'schedule' }}\n" in daily_step,
+            "the daily read stops on a difference")
     # It writes nothing and reaches no apply, ref, PR or handoff step: its own words carry no command, output or cache.
     drift_rest = drift.replace(canonical, "")
     require(canonical in drift and not any(token in drift_rest for token in (
         "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "actions/cache", "add-mask", "set-output", "tool/git", "tool/gh"))
-            and drift_rest.count("${{ secrets.") == 1
-            and drift_rest.find("${{ secrets.") > drift_rest.find(f"- name: {INGRESS_STEPS[-2]}\n")
-            and drift_rest.find("${{ vars.") > drift_rest.find(f"- name: {INGRESS_STEPS[-2]}\n"),
-            "the ingress read may keep its closed receipt and map its three inputs on the read step alone")
-    require(set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):",
-                           drift_rest.split(f"- name: {INGRESS_STEPS[-2]}\n")[1]
-                           .split(f"      - name: {INGRESS_STEPS[-1]}\n")[0]))
-            == {"VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"},
+            and drift_rest.count("${{ secrets.") == 2 and drift_rest.count("${{ vars.") == 4
+            and drift_rest.rfind("${{ secrets.") < drift_rest.find(f"- name: {INGRESS_STEPS[-1]}\n"),
+            "the ingress read may keep its closed receipt and map its three inputs on its two read steps alone")
+    require(all(set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", step))
+                == {"VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"}
+                for step in (record_step, daily_step)),
             "the ingress read maps the three slots it reads and no passphrase")
     # No fallback on a bound input: an Environment slot is mapped to itself alone. The jobs' own `if:` expressions may
     # hold one, so this reads the mapped lines rather than the whole file.

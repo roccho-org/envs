@@ -174,14 +174,27 @@ jobs:
       - name: Record effect toolchain identity
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" toolchain'
 
-      # The receipt is the read's whole word, public names only: no token, account, zone identifier or response body. A
-      # difference is RED here, which is what leaves the apply (which needs this job) unstarted.
-      - name: Read the zone's entrances against the declaration
+      # The receipt is the read's whole word, public names only: no token, account, zone identifier or response body.
+      # Beside an apply the read records: a difference between this declaration and the world is what this apply is
+      # about to change (a name added or dropped here is not in the world yet), so it stops nothing and the apply, which
+      # needs this job, runs.
+      - name: Record the zone's entrances against this declaration
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-ingress-drift --output "$RUNNER_TEMP/versa-ingress.json"'
+
+      # The daily read is the gate: on the canonical branch's tip and with nothing being applied, a difference between
+      # the declaration and the world is RED, and it is the run a person reads.
+      - name: Read the zone's entrances against the declaration and stop on a difference
+        if: ${{ github.event_name == 'schedule' }}
+        env:
+          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-ingress-drift --gate --output "$RUNNER_TEMP/versa-ingress.json"'
 
       - name: Keep the closed ingress receipt
         if: always()
