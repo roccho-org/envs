@@ -1390,7 +1390,7 @@ def main() -> None:
                             '            "required_variables": entries(\n                ("RENT_HOSTNAME", "opaque", "persistent"),\n                ("RENT_CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),'))
     expect_red(replace_text(".github/workflows/project-dev-rent-tunnel.yml", "          RENT_CLOUDFLARE_ZONE_ID: ${{ vars.RENT_CLOUDFLARE_ZONE_ID }}\n",
                             "          RENT_CLOUDFLARE_ZONE_ID: ${{ vars.RENT_CLOUDFLARE_ZONE_ID }}\n          RENT_HOSTNAME: ${{ vars.RENT_HOSTNAME }}\n"))
-    expect_red(replace_text("contracts/environments.jsonl", '"RENT_ORIGIN_SERVICE"', '"RENT_STATE_KEY_X"'))
+    expect_red(replace_text("contracts/environments.jsonl", '"name":"RENT_STATE_KEY"', '"name":"RENT_HOSTNAME"'))
     expect_red(replace_text("README.md", "| `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |\n",
                             "| `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |\n| `dev-projection/RENT_HOSTNAME` | variable | opaque | persistent |\n"))
     # The one line that used to hand the name to OpenTofu: the check that reads for the retired bindings alone catches it.
