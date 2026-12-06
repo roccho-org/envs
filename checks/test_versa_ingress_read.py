@@ -121,12 +121,16 @@ def main() -> None:
     finally:
         shutil.rmtree(detached.parent)
 
-    # The entrances: an Access application's own domain, and a name whose record is a tunnel's CNAME; nothing else.
+    # The entrances: a self-hosted Access application's own name, and a name whose record is a tunnel's CNAME; nothing
+    # else — another application type (a client, a launcher, a SaaS integration) is not an entrance on a name.
     assert read.domains([app("a.roccho.com"), app("a.roccho.com")]) == ["a.roccho.com"]
+    assert read.domains([app("a.roccho.com"), {"type": "app_launcher", "name": "launcher"},
+                         {"type": "saas", "domain": "other.example"}]) == ["a.roccho.com"]
     assert read.tunnels([tunnel("a.roccho.com"), record("b.roccho.com", "A", "192.0.2.1"),
                          record("c.roccho.com", "CNAME", "elsewhere.example")]) == ["a.roccho.com"]
-    refused(lambda: read.domains([{"domain": ""}]), "not bound to one name")
-    refused(lambda: read.domains([{"domain": "*.roccho.com"}]), "not bound to one name")
+    refused(lambda: read.domains([{"type": "self_hosted", "domain": ""}]), "not bound to one name")
+    refused(lambda: read.domains([{"type": "self_hosted", "domain": "*.roccho.com"}]), "not bound to one name")
+    refused(lambda: read.domains([{"domain": "a.roccho.com"}]), "no type")
     refused(lambda: read.tunnels([{"name": "a.roccho.com", "type": "CNAME"}]), "no type or content")
     refused(lambda: read.domains(["a.roccho.com"]), "not an object")
 

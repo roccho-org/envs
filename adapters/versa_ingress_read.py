@@ -108,13 +108,21 @@ def inventory(route: str, template: str, coordinates: dict[str, str], token: str
 
 
 def domains(values: Iterable[Any]) -> list[str]:
-    """The Access applications' self-hosted domains, sorted and without a duplicate."""
+    """The names the account's self-hosted Access applications are bound to, sorted and without a duplicate.
+
+    An application of another type (a client, a launcher, a SaaS integration) is not an entrance on a name, so it is not
+    one of these; a self-hosted application on anything but one plain name is refused rather than read as an entrance.
+    """
     names = set()
     for row in values:
         require(isinstance(row, dict), "an Access application is not an object")
+        kind = row.get("type")
+        require(isinstance(kind, str) and kind != "", "an Access application has no type")
+        if kind != "self_hosted":
+            continue
         domain = row.get("domain")
         require(isinstance(domain, str) and DNS_NAME.fullmatch(domain) is not None,
-                "an Access application is not bound to one name")
+                "a self-hosted Access application is not bound to one name")
         names.add(domain)
     require(len(names) <= MAX_NAMES, "the Access applications exceed their bound")
     return sorted(names)
