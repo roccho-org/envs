@@ -813,8 +813,6 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             "required_variables": entries(
                 ("RENT_CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
                 ("RENT_CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
-                ("RENT_HOSTNAME", "opaque", "persistent"),
-                ("RENT_ORIGIN_SERVICE", "opaque", "persistent"),
                 ("RENT_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
                 ("RENT_STATE_BUCKET", "opaque", "persistent"),
                 ("RENT_STATE_KEY", "opaque", "persistent"),
@@ -1663,7 +1661,6 @@ def root_env(tools: Mapping[str, str], inputs: Mapping[str, str], home: Path) ->
         "AWS_ENDPOINT_URL_S3": r2_endpoint(inputs["RENT_CLOUDFLARE_ACCOUNT_ID"]), "AWS_EC2_METADATA_DISABLED": "true",
         "TF_ENCRYPTION": encryption_config(ROOT_KEY_NAME, inputs["RENT_STATE_PASSPHRASE"]),
         "TF_VAR_account_id": inputs["RENT_CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["RENT_CLOUDFLARE_ZONE_ID"],
-        "TF_VAR_hostname": inputs["RENT_HOSTNAME"], "TF_VAR_origin_service": inputs["RENT_ORIGIN_SERVICE"],
         "TF_VAR_service_token_duration": inputs["RENT_SERVICE_TOKEN_DURATION"],
         "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
     })

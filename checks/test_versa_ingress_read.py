@@ -81,6 +81,14 @@ def tunnel(name: str) -> dict:
     return record(name, "CNAME", secrets.token_hex(16) + ".cfargotunnel.com")
 
 
+RENT_SOURCE = ('locals {\n  name     = "windows-rent-ssh"\n  hostname = "rent.roccho.com"\n'
+               '  origin   = "ssh://127.0.0.1:2222"\n}\n\n'
+               'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "rent" {\n'
+               '  ingress = [{ hostname = local.hostname, service = local.origin }]\n}\n\n'
+               'resource "cloudflare_dns_record" "rent" {\n  name = local.hostname\n}\n\n'
+               'resource "cloudflare_zero_trust_access_application" "rent" {\n  domain = local.hostname\n}\n')
+
+
 def temporary_root(files: dict[str, str]) -> Path:
     root = Path(tempfile.mkdtemp(prefix="envs-ingress-test-")) / "repo"
     for relative, text in files.items():
@@ -100,26 +108,31 @@ def main() -> None:
     refused(lambda: read.ingress_names('locals {\n  ssh = "no-dot"\n}\n'), "no ingress name")
     refused(lambda: read.ingress_names('locals {\n  ssh = "a.roccho.com"\n}\nlocals {\n  ssh = "b.roccho.com"\n}\n'),
             "no single locals block")
-    # The real root: its declaration is one file, and a root that stops deriving its records from its locals is refused.
-    source, names = read.declared(ROOT)
-    assert source == read.VERSA_ROOT.as_posix() and 1 <= len(names) <= read.MAX_NAMES
+    # The real roots: each declaration is one file, and a root that stops deriving its entrance from its locals is
+    # refused. The declared side is the union of both roots (R1: a name has one place in source).
+    sources, names = read.declared(ROOT)
+    assert sources == [read.VERSA_ROOT.as_posix(), read.RENT_ROOT.as_posix()] and 1 <= len(names) <= read.MAX_NAMES
     assert names == sorted(set(names)) and all(read.DNS_NAME.fullmatch(name) for name in names)
-    detached = temporary_root({
-        read.VERSA_ROOT.as_posix(): declaration(names, derivation="for_each = toset(values(local.rent))"),
-        read.RENT_ROOT.as_posix(): "variable \"hostname\" {}\n",
-    })
+    assert "rent.roccho.com" in names, names
+    # A root that derives from its locals is read; one that does not, or that takes its entrance from a variable, is
+    # refused (a name with two places cannot be held to the zone by one comparison).
+    root = temporary_root({read.VERSA_ROOT.as_posix(): declaration(["a.roccho.com"]),
+                           read.RENT_ROOT.as_posix(): RENT_SOURCE})
     try:
-        refused(lambda: read.declared(detached), "no longer derives")
-        # Without the rent root the read has no second declaration to name, so it is refused rather than compared.
-        complete = temporary_root({read.VERSA_ROOT.as_posix(): declaration(names),
-                                   read.RENT_ROOT.as_posix(): 'variable "hostname" {}\n'})
-        assert read.declared(complete) == (read.VERSA_ROOT.as_posix(), names)
-        shutil.rmtree(complete.parent)
-        lonely = temporary_root({read.VERSA_ROOT.as_posix(): declaration(names)})
-        refused(lambda: read.declared(lonely), "rent root is missing")
-        shutil.rmtree(lonely.parent)
+        assert read.declared(root) == ([read.VERSA_ROOT.as_posix(), read.RENT_ROOT.as_posix()], ["a.roccho.com", "rent.roccho.com"])
+        (root / read.VERSA_ROOT).write_text(declaration(["a.roccho.com"], derivation="for_each = toset(values(local.rent))"),
+                                            encoding="utf-8")
+        refused(lambda: read.declared(root), "no longer derives")
+        (root / read.VERSA_ROOT).write_text(declaration(["a.roccho.com"]), encoding="utf-8")
+        (root / read.RENT_ROOT).write_text('variable "hostname" {}\n' + RENT_SOURCE, encoding="utf-8")
+        refused(lambda: read.declared(root), "still takes its name or its origin from a variable")
+        (root / read.RENT_ROOT).write_text(RENT_SOURCE.replace('hostname = "rent.roccho.com"', "hostname = var.hostname"),
+                                           encoding="utf-8")
+        refused(lambda: read.declared(root), "does not declare its hostname in its locals")
+        (root / read.RENT_ROOT).unlink()
+        refused(lambda: read.declared(root), "rent root is missing")
     finally:
-        shutil.rmtree(detached.parent)
+        shutil.rmtree(root.parent)
 
     # The entrances: a self-hosted Access application's own name, and a name whose record is a tunnel's CNAME; nothing
     # else — another application type (a client, a launcher, a SaaS integration) is not an entrance on a name.
@@ -150,7 +163,7 @@ def main() -> None:
     # rent root binds at apply read as undeclared without saying so.
     assert len(equal["not_read"]) == 1, equal["not_read"]
     not_read = equal["not_read"][0]
-    assert read.RENT_ROOT.as_posix() in not_read and "var.hostname" in not_read and "not in source" in not_read, not_read
+    assert "ingress" in not_read and "one place" in not_read, not_read
 
     # A refusal names its route and a closed reason as the stage, and never a status, a body or an identifier.
     def status(code: int):
@@ -181,64 +194,86 @@ def main() -> None:
 
     # The read end to end: equal, and each direction of a drift.
     root = temporary_root({read.VERSA_ROOT.as_posix(): declaration(["a.roccho.com", "b.roccho.com"]),
-                           read.RENT_ROOT.as_posix(): 'variable "hostname" {}\n'})
+                           read.RENT_ROOT.as_posix(): RENT_SOURCE})
     try:
         progress = {}
-        value = read.read(root, stand_in([app("a.roccho.com"), app("b.roccho.com")],
-                                         [tunnel("a.roccho.com"), tunnel("b.roccho.com")]), COORDINATES, TOKEN, progress)
+        fixture = ["a.roccho.com", "b.roccho.com", "rent.roccho.com"]  # both roots' declarations
+        value = read.read(root, stand_in([app(name) for name in fixture], [tunnel(name) for name in fixture]),
+                          COORDINATES, TOKEN, progress)
         assert value["status"] == "EQUAL" and progress["stage"] == "complete", value
+        assert value["declared"]["sources"] == [read.VERSA_ROOT.as_posix(), read.RENT_ROOT.as_posix()], value["declared"]
         published = read.read(root, stand_in([app("a.roccho.com"), app("g6i3.roccho.com")],
                                              [tunnel("a.roccho.com"), record("www.roccho.com", "A", "192.0.2.1")]),
                               COORDINATES, TOKEN, {})
         assert published["difference"] == {"published_not_declared": ["g6i3.roccho.com"],
-                                          "declared_not_published": ["b.roccho.com"]}, published
+                                          "declared_not_published": ["b.roccho.com", "rent.roccho.com"]}, published
         # An entrance is what the world has: an Access application without a tunnel record is still an entrance.
         applications_only = read.read(root, stand_in([app("a.roccho.com"), app("b.roccho.com"), app("d.roccho.com")], []),
                                       COORDINATES, TOKEN, {})
         assert [row["name"] for row in applications_only["entrances"]] == [
-            "a.roccho.com", "b.roccho.com", "d.roccho.com"], applications_only
+            "a.roccho.com", "b.roccho.com", "d.roccho.com", "rent.roccho.com"], applications_only
     finally:
         shutil.rmtree(root.parent)
 
-    # (the ingress design, stage 0 and the stage after it) The read the apply does beside it is the workflow's dispatch
-    # step, the one without --gate: a difference between this declaration and the world is what that apply is about to
-    # change, so it is recorded and the caller goes on. That holds for today's world (7 published, 5 declared) and for
-    # the apply that drops local.rent.oci (7 published, 4 declared) — the apply that would have nothing to run from if
-    # the read stopped on the difference it is there to clear. The daily read (--gate) is the one that stops.
-    today = (sorted(names) + ["rent.roccho.com", "g6i3.roccho.com"], names)
+    # (the ingress design's stage 0, round 20) The read runs after the apply and daily, and both are the gate. What the
+    # four runs below show, with the four numbers the design's stage 0 asks to see:
+    #  (1) today's world (6 declared, 7 published): the read after an apply is RED, and the one line it names is the name
+    #      no root declares;
+    #  (2) the apply that drops local.rent.oci (5 declared, 7 published): the read after it still names that name (the
+    #      one that apply removes) and the root-less one;
+    #  (3) a refusal (the token's scope, an unreadable world): RED too — and the apply already happened, because the read
+    #      is the apply job's last step and nothing waits on it (the workflow's own shape, asserted below);
+    #  (4) a rent root that takes its entrance from a variable is refused by the read itself (asserted above), and the
+    #      repository check refuses any of the old bindings left anywhere (checks/repository.py:
+    #      check_ingress_declaration, and its mutations in checks/test_repository.py).
+    today_declared = sorted(names)
     stage_source = (ROOT / read.VERSA_ROOT).read_text(encoding="utf-8").replace(
         '    oci     = "rent-oci.roccho.com"\n', "", 1)
     assert 'rent-oci.roccho.com' not in stage_source
-    stage_names = [name for name in names if name != "rent-oci.roccho.com"]
-    published = sorted(names) + ["rent.roccho.com", "g6i3.roccho.com"]
+    stage_declared = [name for name in today_declared if name != "rent-oci.roccho.com"]
+    world = sorted(set(today_declared) | {"g6i3.roccho.com"})
+    assert len(today_declared) == 6 and len(stage_declared) == 5 and len(world) == 7, (today_declared, stage_declared, world)
     previous = {name: os.environ.get(name) for name in jev.VERSA_INGRESS_INPUTS}
     os.environ.update(dict(zip(jev.VERSA_INGRESS_INPUTS, (TOKEN, ACCOUNT, ZONE))))
-    stand_in_api = stand_in([app(name) for name in published], [tunnel(name) for name in published])
     original_api = jev.default_api
-    jev.default_api = stand_in_api
-    stage = Path(tempfile.mkdtemp(prefix="envs-ingress-stage-")) / "repo"
+    jev.default_api = stand_in([app(name) for name in world], [tunnel(name) for name in world])
     try:
-        for label, source, declared_now in (("today", None, sorted(names)), ("stage", stage_source, stage_names)):
+        for label, source, declared_now, expected in (
+                ("today", None, today_declared, ["g6i3.roccho.com"]),
+                ("stage", stage_source, stage_declared, ["g6i3.roccho.com", "rent-oci.roccho.com"])):
             cli = Path(tempfile.mkdtemp(prefix="envs-ingress-cli-")) / "repo"
             shutil.copytree(ROOT, cli, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
             if source is not None:
                 (cli / read.VERSA_ROOT).write_text(source, encoding="utf-8")
             out = cli / "receipt.json"
-            recorded = jev.main(["--root", str(cli), "versa-ingress-drift", "--output", str(out)])
+            code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(out)])
             value = json.loads(out.read_text(encoding="utf-8"))
-            assert recorded == 0 and value["status"] == "DRIFT", (label, recorded, value["status"])
+            assert code == 1 and value["status"] == "DRIFT", (label, code, value["status"])
             assert value["declared"]["names"] == declared_now, (label, value["declared"]["names"])
-            assert value["difference"]["declared_not_published"] == [], (label, value["difference"])
-            assert value["difference"]["published_not_declared"] == sorted(set(published) - set(declared_now)), \
+            assert value["difference"] == {"published_not_declared": expected, "declared_not_published": []}, \
                 (label, value["difference"])
-            gated = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(out)])
-            assert gated == 1, (label, gated)
-            print(f"VERSA_INGRESS_{label.upper()}=DRIFT recorded by the apply's read (exit {recorded}), "
-                  f"stopped by the daily read (exit {gated})")
+            print(f"VERSA_INGRESS_{label.upper()}=DRIFT exit {code}, published_not_declared "
+                  f"{', '.join(expected)} ({len(declared_now)} declared, {len(world)} published)")
             shutil.rmtree(cli.parent)
+        # (3) the refusal: the scope does not reach the two GETs, so the read is RED. The apply it follows has already
+        # run: the workflow's apply job reads last and nothing waits on the read (asserted from the workflow file).
+        jev.default_api = lambda method, path, token, body: (403, {"success": False})
+        cli = Path(tempfile.mkdtemp(prefix="envs-ingress-cli-")) / "repo"
+        shutil.copytree(ROOT, cli, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
+        refused_code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(cli / "r.json")])
+        assert refused_code == 1, refused_code
+        print(f"VERSA_INGRESS_REFUSAL=RED exit {refused_code}, and the apply is not behind the read")
+        shutil.rmtree(cli.parent)
+        workflow = (ROOT / ".github/workflows/project-dev-versa-tunnel.yml").read_text(encoding="utf-8")
+        jobs = workflow[workflow.index("\njobs:\n"):]
+        project = jobs[jobs.index("\n  project:\n"):jobs.index("\n  drift:\n")]
+        post = project.index("- name: Read the zone's entrances against the declaration after the apply\n")
+        assert "    needs:" not in project, "the apply job waits on something"
+        assert post > project.index("Open ciphertext handoff PR\n") > project.index("versa-root'\n"), \
+            "the read is not the apply job's last step"
+        assert post > max(i for i in (project.index("Apply the versa root"), project.index("Verify candidate tree")))
     finally:
         jev.default_api = original_api
-        shutil.rmtree(stage.parent, ignore_errors=True)
         for name, value in previous.items():
             if value is None:
                 os.environ.pop(name, None)

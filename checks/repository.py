@@ -328,13 +328,16 @@ INGRESS_ACTIONS = EFFECT_ACTIONS | {"actions/upload-artifact"}
 INGRESS_ARTIFACT = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
 INGRESS_ENTRY = f"{EFFECT_ENTRY} versa-ingress-drift"
 INGRESS_GATE = ("    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
-                " && github.ref == 'refs/heads/proposals' && (github.event_name == 'schedule' || (github.event_name == "
-                "'workflow_dispatch' && github.sha == inputs.expected_source_sha && github.run_attempt == '1'"
-                " && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev')) }}\n")
-INGRESS_RECORD = "Record the zone's entrances against this declaration"
+                " && github.ref == 'refs/heads/proposals' && github.event_name == 'schedule' }}\n")
 INGRESS_DAILY = "Read the zone's entrances against the declaration and stop on a difference"
-INGRESS_STEPS = ["Checkout exact canonical revision", "Obtain provided effect artifact",
-                 "Record effect toolchain identity", INGRESS_RECORD, INGRESS_DAILY, "Keep the closed ingress receipt"]
+INGRESS_POST = "Read the zone's entrances against the declaration after the apply"
+INGRESS_STEPS = ["Checkout exact canonical revision", "Obtain provided effect artifact", "Record effect toolchain identity",
+                 INGRESS_DAILY, "Keep the closed ingress receipt"]
+INGRESS_RUN = f'run: \'{EFFECT_ENTRY} versa-ingress-drift --gate --output "$RUNNER_TEMP/versa-ingress.json"\'\n'
+# The two inputs rent's entrance used to be bound with. Now the name and the origin live in the rent root's locals, one
+# place in source; any of these left anywhere means the name has two places and R1(a) is broken.
+RETIRED_RENT_BINDINGS = ("RENT_HOSTNAME", "RENT_ORIGIN_SERVICE", "var.hostname", "var.origin_service",
+                         "TF_VAR_hostname", "TF_VAR_origin_service")
 RUN_START = re.compile(r"^(\s*)run:\s*(.*)$")
 # Every other effect-step command is a provided store path or a fixed assignment.
 ALLOWED_COMMAND = re.compile(
@@ -1072,9 +1075,9 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             and '"$tool/git" add ciphertexts/dev-versa-cloudflare.sops.yaml contracts/environments.jsonl\n' in versa
             and versa.count('"$tool/git" add ') == 1,
             "versa workflow must gate the native caller before its Environment, run only versa-root and hand off its envelope")
-    # The apply waits for the read, so the world it starts from is recorded first, and the read it waits for cannot fail
-    # on a difference: what the daily read gates, the apply's own declaration is the change that clears (only the read's
-    # own refusal stops it). Its own gate is unchanged (the read runs only where that gate's caller and SHA are admitted).
+    # Nothing reads the zone before an apply: a name-changing apply always starts from a world that differs from its
+    # declaration, so a gate in front of it would stop the change that clears the difference. The apply reads after
+    # itself instead, and its own gate is unchanged (the read runs only where that gate's caller and SHA are admitted).
     # Each job selects the plane's one Environment itself, and the apply maps every input its plane declares: a mapping
     # dropped from the apply is not covered by the read's own copy of it.
     plane_environment = environments["dev.versa-root"]["github_environment"]
@@ -1084,39 +1087,35 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     require({name for _, name in declared_inputs(environments["dev.versa-root"])}
             <= set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", project_job)),
             "the versa apply must map every input its plane declares")
-    require(project_job.count("    needs: drift\n") == 1
-            and project_job.find("    needs: drift\n") < project_job.find("    runs-on:"),
-            "the versa apply must wait for the ingress read, after its own gate")
-    require("  schedule:\n    - cron: '" in versa, "the ingress read must run on a schedule as well as before an apply")
+    require("    needs:" not in project_job and project_job.count(f"- name: {INGRESS_POST}\n") == 1
+            and project_job.find(f"- name: {INGRESS_POST}\n") > project_job.find("Open ciphertext handoff PR")
+            and project_job.find(f"- name: {INGRESS_POST}\n") > project_job.find(f"{EFFECT_ENTRY} versa-root")
+            and f"        {INGRESS_RUN}" in project_job[project_job.find(f"- name: {INGRESS_POST}\n"):],
+            "the versa apply must read the zone after itself and its handoff, and nothing may precede it on a read")
+    require("  schedule:\n    - cron: '" in versa, "the ingress read must run on a schedule")
     require(drift.count(INGRESS_GATE) == 1 and drift.find(INGRESS_GATE) < drift.find("    runs-on:")
             < drift.find("    environment: dev-projection\n")
             < drift.find("    permissions:\n      actions: read\n      contents: read\n    steps:\n"),
-            "the ingress read must gate the repository, the canonical ref, the event and that dispatch's caller first")
+            "the daily ingress read must admit only the canonical branch's scheduled run")
     require(re.findall(r"(?m)^      - name: (.+)$", drift) == INGRESS_STEPS
             and f"    uses: {INGRESS_ARTIFACT}\n" in drift and drift.count("actions/upload-artifact@") == 1
             and drift.find(f"  - name: Keep the closed ingress receipt") > drift.find(f"  - name: {INGRESS_DAILY}"),
             "the ingress read runs the checkout, the provided artifact, its identity and the read, and keeps its receipt")
-    # Two reads of one entry: beside an apply it records (a difference is what that apply is about to change, so it
-    # does not stop it), and on the daily run it is the gate. A difference stops the caller only when the caller says so.
-    record_step, daily_step = (drift.split(f"  - name: {name}\n")[1].split("      - name: ")[0]
-                              for name in (INGRESS_RECORD, INGRESS_DAILY))
-    require(f'run: \'{INGRESS_ENTRY} --output "$RUNNER_TEMP/versa-ingress.json"\'\n' in record_step
-            and "--gate" not in record_step
-            and "if: ${{ github.event_name == 'workflow_dispatch' }}\n" in record_step,
-            "the read beside an apply records the difference and stops nothing")
-    require(f'run: \'{INGRESS_ENTRY} --gate --output "$RUNNER_TEMP/versa-ingress.json"\'\n' in daily_step
-            and "if: ${{ github.event_name == 'schedule' }}\n" in daily_step,
-            "the daily read stops on a difference")
+    # The daily job holds one read and it is the gate: with nothing being applied, a difference is RED.
+    daily_step = drift.split(f"  - name: {INGRESS_DAILY}\n")[1].split("      - name: ")[0]
+    require(f"        {INGRESS_RUN}" in daily_step,
+            "the daily read stops on a difference (--gate)")
     # It writes nothing and reaches no apply, ref, PR or handoff step: its own words carry no command, output or cache.
     drift_rest = drift.replace(canonical, "")
     require(canonical in drift and not any(token in drift_rest for token in (
         "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "actions/cache", "add-mask", "set-output", "tool/git", "tool/gh"))
-            and drift_rest.count("${{ secrets.") == 2 and drift_rest.count("${{ vars.") == 4
+            and drift_rest.count("${{ secrets.") == 1 and drift_rest.count("${{ vars.") == 2
             and drift_rest.rfind("${{ secrets.") < drift_rest.find(f"- name: {INGRESS_STEPS[-1]}\n"),
-            "the ingress read may keep its closed receipt and map its three inputs on its two read steps alone")
+            "the ingress read may keep its closed receipt and map its three inputs on its own step alone")
+    post_step = project_job.split(f"  - name: {INGRESS_POST}\n")[1].split("      - name: ")[0]
     require(all(set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", step))
                 == {"VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"}
-                for step in (record_step, daily_step)),
+                for step in (daily_step, post_step)),
             "the ingress read maps the three slots it reads and no passphrase")
     # No fallback on a bound input: an Environment slot is mapped to itself alone. The jobs' own `if:` expressions may
     # hold one, so this reads the mapped lines rather than the whole file.
@@ -1730,6 +1729,27 @@ def check_main_compatibility_refresh(root: Path) -> None:
     require(head.stdout.strip() == canonical.stdout.strip(), "main compatibility refresh does not equal canonical proposals")
 
 
+def check_ingress_declaration(root: Path) -> None:
+    """Each root keeps its entrance names in one place in source, and nothing binds them from outside.
+
+    R1(a) of the ingress design: a name with two places (the root's source and an input bound at apply) cannot be held to
+    the zone by one comparison. rent's name and origin are the rent root's `locals`, and the inputs that used to carry
+    them are gone from every caller, contract, adapter and README.
+    """
+    rent = (root / "providers/dev-rent-cloudflare/main.tf").read_text(encoding="utf-8")
+    for name in ("hostname", "origin"):
+        require(re.search(rf'(?m)^\s*{name}\s*=\s*"', rent) is not None and f"local.{name}" in rent,
+                f"the rent root does not declare its {name} in its locals")
+    for retired in ("variable \"hostname\"", "variable \"origin_service\""):
+        require(retired not in rent, f"the rent root still takes its entrance from a variable: {retired}")
+    sources = [*sorted((root / ".github/workflows").glob("*.yml")), root / "adapters/jev_api.py",
+               root / "contracts/environments.jsonl", root / "README.md"]
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        left = [name for name in RETIRED_RENT_BINDINGS if name in text]
+        require(not left, f"{path.relative_to(root).as_posix()} still binds rent's entrance from outside: {left}")
+
+
 def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = False) -> dict[str, Any]:
     check_shape(root)
     check_text(root)
@@ -1742,6 +1762,7 @@ def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = Fals
     if (root / adapter.ORG_HANDOFF).is_file():
         adapter.validate_org_receipt(json.loads((root / adapter.ORG_HANDOFF).read_text(encoding="utf-8")))
     check_workflows(root, environments, author_target_inputs(adapter, contracts), adapter)
+    check_ingress_declaration(root)
     check_toolchain(root, adapter)
     check_placement(root)
     check_readme(root, environments)

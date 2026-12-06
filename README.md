@@ -203,8 +203,6 @@ THIRD_PARTY_NOTICES.md
 | `dev-projection/AWS_SECRET_ACCESS_KEY` | secret | opaque | persistent |
 | `dev-projection/RENT_STATE_PASSPHRASE` | secret | opaque | persistent |
 | `dev-projection/RENT_CLOUDFLARE_ZONE_ID` | variable | cloudflare_zone_id | persistent |
-| `dev-projection/RENT_HOSTNAME` | variable | opaque | persistent |
-| `dev-projection/RENT_ORIGIN_SERVICE` | variable | opaque | persistent |
 | `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |
 | `dev-projection/RENT_STATE_BUCKET` | variable | opaque | persistent |
 | `dev-projection/RENT_STATE_KEY` | variable | opaque | persistent |
@@ -553,13 +551,13 @@ Not proven here, and not owned by envs: a real provider retrieval or dispatch of
 
 ## Dev rent persistent Cloudflare root (windows #14-E)
 
-`providers/dev-rent-cloudflare/main.tf` declares the persistent SSH path the rent will use: one named Tunnel (`config_src = "cloudflare"`) with its ingress, the DNS CNAME, a self-hosted Access application and a Service Auth (`non_identity`) policy for exactly one service token. It reuses the resource shape the disposable probe ran against the real provider, without its `create` gate, and pins the same standard provider (5.21.1). Account, zone, hostname, origin service and `service_token_duration` are required inputs with no default; nothing adopts, imports or moves an existing resource.
+`providers/dev-rent-cloudflare/main.tf` declares the persistent SSH path the rent will use: one named Tunnel (`config_src = "cloudflare"`) with its ingress, the DNS CNAME, a self-hosted Access application and a Service Auth (`non_identity`) policy for exactly one service token. It reuses the resource shape the disposable probe ran against the real provider, without its `create` gate, and pins the same standard provider (5.21.1). Its entrance — the one name and the origin behind it — is in the root's `locals`, in source and in one place; the account, zone and `service_token_duration` are required inputs with no default; nothing adopts, imports or moves an existing resource. A name bound by the caller instead would live in two places (this source and the apply's inputs), which is what the ingress read refuses.
 
 It is applied only by `rent-root` under a separate effect grant: the manual `project-dev-rent-tunnel` workflow runs that one entry from the verified artifact, and nothing else plans or applies it. `check` initializes it without its backend and validates it with network access closed, and the repository check refuses the four things native validation accepts: a local (plaintext) backend instead of the locked native S3 backend, unenforced state or plan encryption, a credentials output that is not sensitive, and a service-token lifetime fixed in source. The output being sensitive does not keep the secrets out of state: the Tunnel token and the service-token secret are stored there, encrypted.
 
 ```text
 dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, RENT_STATE_PASSPHRASE,
-  RENT_CLOUDFLARE_ACCOUNT_ID, RENT_CLOUDFLARE_ZONE_ID, RENT_HOSTNAME, RENT_ORIGIN_SERVICE, RENT_SERVICE_TOKEN_DURATION,
+  RENT_CLOUDFLARE_ACCOUNT_ID, RENT_CLOUDFLARE_ZONE_ID, RENT_SERVICE_TOKEN_DURATION,
   RENT_STATE_BUCKET, RENT_STATE_KEY, RENT_AGE_RECIPIENT, RENT_CLIENT_AGE_RECIPIENT
 → project-dev-rent-tunnel (manual dispatch on proposals only; hard-inactive) → envs-effect rent-root
 → the RENT_CLOUDFLARE_* slots reach OpenTofu only as CLOUDFLARE_API_TOKEN, TF_VAR_account_id and TF_VAR_zone_id
@@ -579,15 +577,15 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   derived from. The receipt (`envs.versaIngressDrift.v1`) names the declared names, the published ones, each entrance
   and the difference, and holds no token, account or zone identifier and no response body; it is kept as the run's
   artifact `envs-versa-ingress-<sha>`.
-- The two runs of that read differ in one thing, and it is the caller's to say: `--gate`. On the daily run it is given,
-  and a difference is RED — the run a person reads. Beside an apply it is not, and a difference is recorded and the
-  apply goes on: the difference between this declaration and the world is what that apply is about to change (a name
-  added or dropped in `locals` is not in the world until the apply puts it there or takes it away), so stopping the
-  apply on it would stop the one change that clears it — the stage that drops `local.rent.oci` could never run. What
-  stops an apply is the read itself refusing (an unreadable world, an out-of-scope token), not a difference it would
-  fix. The rent root's hostname is `var.hostname`, bound at apply and not in source, so a name found published and
-  undeclared may be its; the receipt says so in `not_read`. Tests: `checks/test_versa_ingress_read.py` (both runs of the
-  read, in today's world and in the one that drops `local.rent.oci`).
+- The declared side is **both roots' `locals`** — versa's and rent's — because a name lives in one place in source and
+  this read holds it to the zone; a tunnel's ingress is not read, since a name in one place has nothing to be compared
+  against in a config. The run places are **after the apply** (one step at the end of the apply job, so a difference it
+  leaves is RED in the run that made it, while neither the apply nor the handoff waits on it) and **daily** (the
+  read-only job, `schedule` only). Nothing reads the zone before an apply: a name-changing apply always starts from a
+  world that differs from its declaration, so a gate in front of it would stop the one change that clears the
+  difference (the stage that drops `local.rent.oci` could never run). Both runs pass `--gate`; the difference and the
+  refusal are both RED. Tests: `checks/test_versa_ingress_read.py` (both roots' declarations, today's world, the world
+  that drops `local.rent.oci`, and a refusal).
 
 - Secrets reach only the OpenTofu and SOPS children, by environment; the root output exists only in captured process memory. No value enters argv, the outer log, the result JSON, a plain file, a PR or an artifact; a failure prints `RENT_ROOT=RED: <kind> at <stage>`, nothing else.
 - `RENT_STATE_PASSPHRASE` must be 64 lowercase hex characters, the format `secrets.token_hex(32)` produces. That is a format check, not proof of strength or of a recoverable copy: the owner keeps its recovery custody, the name `k0` is fixed for the state's life, and rotation is not part of this entry.

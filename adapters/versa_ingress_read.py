@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The versa root's ingress read: the zone's entrances against the declaration.
+"""The ingress read: the zone's entrances against the two roots' declarations.
 
 Read-only. Two GET-only inventories, each one bounded set of pages: the account's Access applications and the zone's
 DNS records. An entrance is a name with a self-hosted Access application, or a name whose record is a tunnel's CNAME;
-every other record of the zone is not an entrance and is not compared. The declared side is the versa root's `locals`,
-which the root derives its records and its ingress from, so the two are one declaration and its world.
+every other record of the zone is not an entrance and is not compared. The declared side is both roots' `locals` —
+versa's and rent's — each root keeping its names in one place in source, so the two are one declaration and its world.
+A tunnel's ingress is not read: a name that lives in one place has nothing to be compared against in a config.
 
 The result is one closed receipt: the declared names, the published ones, which of them carry which entrance, and both
 directions of the difference. A drift is a result, not a failure: the caller decides what a difference stops. No API
@@ -64,15 +65,26 @@ def ingress_names(source: str) -> list[str]:
     return names
 
 
-def declared(root: Path) -> tuple[str, list[str]]:
-    """The declared names and the file they are read from, behind the root's own derivation of its records."""
-    path = root / VERSA_ROOT
-    require(path.is_file(), "the versa root is missing")
-    source = path.read_text(encoding="utf-8")
-    require(RECORD_DERIVATION in source and ACCESS_DERIVATION in source,
+def declared(root: Path) -> tuple[list[str], list[str]]:
+    """Both roots' declared names, and the files they are read from, behind each root's own derivation."""
+    versa, rent = root / VERSA_ROOT, root / RENT_ROOT
+    require(versa.is_file(), "the versa root is missing")
+    require(rent.is_file(), "the rent root is missing")
+    versa_source, rent_source = versa.read_text(encoding="utf-8"), rent.read_text(encoding="utf-8")
+    require(RECORD_DERIVATION in versa_source and ACCESS_DERIVATION in versa_source,
             "the versa root no longer derives its records and its rent applications from its locals")
-    require((root / RENT_ROOT).is_file(), "the rent root is missing")
-    return VERSA_ROOT.as_posix(), ingress_names(source)
+    # The rent root declares its one name and its origin in source, and derives its ingress, its record and its
+    # application from them; a variable would put the name in a second place (the caller's binding), which R1(a) refuses.
+    blocks = LOCALS.findall(rent_source)
+    require(len(blocks) == 1, "the rent root declares no single locals block")
+    for name in ("hostname", "origin"):
+        require(re.search(rf'(?m)^\s*{name}\s*=\s*"', blocks[0]) is not None
+                and f"local.{name}" in rent_source,
+                f"the rent root does not declare its {name} in its locals")
+    require('variable "hostname"' not in rent_source and 'variable "origin_service"' not in rent_source,
+            "the rent root still takes its name or its origin from a variable")
+    names = sorted(set(ingress_names(versa_source)) | set(ingress_names(rent_source)))
+    return [VERSA_ROOT.as_posix(), RENT_ROOT.as_posix()], names
 
 
 def inventory(route: str, template: str, coordinates: dict[str, str], token: str, api: Api,
@@ -157,14 +169,13 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
     return {
         "kind": "envs.versaIngressDrift.v1",
         "status": "EQUAL" if not any(difference.values()) else "DRIFT",
-        "declared": {"source": VERSA_ROOT.as_posix(), "names": declared_names},
+        "declared": {"sources": [VERSA_ROOT.as_posix()], "names": declared_names},
         "published": {"access_applications": application_names, "tunnel_names": tunnel_names},
         "difference": difference,
         "entrances": entrances,
         "not_read": [
-            "providers/dev-rent-cloudflare/main.tf: its hostname is var.hostname, bound at apply and not in source, so "
-            "a name this read finds published and undeclared may be the rent root's; the rent root's own apply is "
-            "inactive (dev.rent-root)",
+            "the tunnels' ingress: each name is declared in one place in source and the config is derived from it, so "
+            "this read compares names and not origins",
         ],
         "world_equivalence": "NOT_PROVEN",
         "effect": "NONE",
@@ -173,10 +184,10 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
 
 def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
          progress: dict[str, str] | None = None) -> dict[str, Any]:
-    """The whole read: the declaration, the two inventories, and the receipt that compares them."""
+    """The whole read: both declarations, the two inventories, and the receipt that compares them."""
     state = {} if progress is None else progress
     state["stage"] = "declaration"
-    source, declared_names = declared(root)
+    sources, declared_names = declared(root)
     state["stage"] = "inventory"
     inventories = {}
     for route, template in ROUTES:
@@ -184,7 +195,7 @@ def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
     applications, records = domains(inventories["access_apps"]), tunnels(inventories["dns"])
     state["stage"] = "difference"
     value = receipt(declared_names, applications, records)
-    value["declared"]["source"] = source
+    value["declared"]["sources"] = sources
     state["stage"] = "complete"
     return value
 
