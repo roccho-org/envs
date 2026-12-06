@@ -1076,6 +1076,15 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     # unchanged (the read runs only where that gate's caller and SHA are the ones admitted).
     # The apply waits for the read (so the world it starts from is recorded first), and the read it waits for cannot
     # fail on a difference: what the daily read gates, the apply's own declaration is the change that clears.
+    # Each job selects the plane's one Environment itself, and the apply maps every input its plane declares: a mapping
+    # dropped from the apply is not covered by the read's own copy of it.
+    plane_environment = environments["dev.versa-root"]["github_environment"]
+    require(f"    environment: {plane_environment}\n" in project_job
+            and f"    environment: {plane_environment}\n" in drift,
+            "the versa apply and its read must select the plane's Environment")
+    require({name for _, name in declared_inputs(environments["dev.versa-root"])}
+            <= set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", project_job)),
+            "the versa apply must map every input its plane declares")
     require(project_job.count("    needs: drift\n") == 1
             and project_job.find("    needs: drift\n") < project_job.find("    runs-on:"),
             "the versa apply must wait for the ingress read, after its own gate")

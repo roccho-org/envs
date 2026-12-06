@@ -1368,8 +1368,10 @@ def main() -> None:
     expect_red(replace_text(versa, "versa-ingress-drift --output", "versa-root --output"))
     expect_red(replace_text(versa, "      - name: Keep the closed ingress receipt\n        if: always()\n"
                                    "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n", ""))
-    expect_red(replace_text(versa, "      - name: Read the zone's entrances against the declaration\n"
-                                   "        env:\n", "      - name: Read the zone's entrances against the declaration\n"
+    expect_red(replace_text(versa, "      - name: Record the zone's entrances against this declaration\n"
+                                   "        if: ${{ github.event_name == 'workflow_dispatch' }}\n"
+                                   "        env:\n", "      - name: Record the zone's entrances against this declaration\n"
+                                   "        if: ${{ github.event_name == 'workflow_dispatch' }}\n"
                                    "        env:\n          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}\n"))
     expect_red(replace_text(versa, "    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
                                    " && github.ref == 'refs/heads/proposals' && (github.event_name == 'schedule'",
