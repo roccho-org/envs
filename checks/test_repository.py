@@ -1393,15 +1393,6 @@ def main() -> None:
     expect_red(replace_text("contracts/environments.jsonl", '"name":"RENT_STATE_KEY"', '"name":"RENT_HOSTNAME"'))
     expect_red(replace_text("README.md", "| `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |\n",
                             "| `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |\n| `dev-projection/RENT_HOSTNAME` | variable | opaque | persistent |\n"))
-    # The read's shape in words: a sentence that says it ran in front of an apply, in each of the three files a reader
-    # takes as the truth (r found the third of these on this change), is RED.
-    expect_red(replace_text(versa, "# against both roots' declarations, both directions, on the daily schedule alone.",
-                            "# against both roots' declarations, before the apply that needs it."))
-    expect_red(replace_text("README.md", "it is kept as the run's\n  artifact `envs-versa-ingress-<sha>`.",
-                            "it is kept as the run's\n  artifact `envs-versa-ingress-<sha>`, and the apply waits for it."))
-    expect_red(replace_text("checks/repository.py",
-                            "# The second job is the ingress read (R1): read-only on the repository, it runs on the daily schedule alone and",
-                            "# The second job is the ingress read (R1): read-only on the repository, it runs before the apply that needs it and"))
     # The one line that used to hand the name to OpenTofu: the check that reads for the retired bindings alone catches it.
     expect_red(replace_text("adapters/jev_api.py",
                             '        "TF_VAR_service_token_duration": inputs["RENT_SERVICE_TOKEN_DURATION"],',

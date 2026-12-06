@@ -338,10 +338,7 @@ INGRESS_RUN = f'run: \'{EFFECT_ENTRY} versa-ingress-drift --gate --output "$RUNN
 # place in source; any of these left anywhere means the name has two places and R1(a) is broken.
 RETIRED_RENT_BINDINGS = ("RENT_HOSTNAME", "RENT_ORIGIN_SERVICE", "var.hostname", "var.origin_service",
                          "TF_VAR_hostname", "TF_VAR_origin_service")
-# The read's shape in words as well as in steps: three times a change moved the read and left a sentence behind that said
-# it ran in front of an apply and that the apply waited on it (r found the third on this change). Each phrase is
-# assembled from parts so that this file, which is scanned too, does not trip on its own list.
-RETIRED_READ_WORDS = ("before the " + "apply", "waits for " + "it", "apply that " + "needs it")
+
 RUN_START = re.compile(r"^(\s*)run:\s*(.*)$")
 # Every other effect-step command is a provided store path or a fixed assignment.
 ALLOWED_COMMAND = re.compile(
@@ -1752,12 +1749,9 @@ def check_ingress_declaration(root: Path) -> None:
         text = path.read_text(encoding="utf-8")
         left = [name for name in RETIRED_RENT_BINDINGS if name in text]
         require(not left, f"{path.relative_to(root).as_posix()} still binds rent's entrance from outside: {left}")
-        # And the words: the same three files, plus this one, must not describe the read's retired place.
-        stale = [words for words in RETIRED_READ_WORDS if words in text]
-        require(not stale, f"{path.relative_to(root).as_posix()} still says the read ran in front of an apply: {stale}")
-    oracle = (root / "checks/repository.py").read_text(encoding="utf-8")
-    stale = [words for words in RETIRED_READ_WORDS if words in oracle]
-    require(not stale, f"checks/repository.py still says the read ran in front of an apply: {stale}")
+    # The read's place is held by the steps themselves (the apply job's own, after its handoff; the daily job's, schedule
+    # only; no `needs`), not by the words around them: those are prose, and a list of phrases that describe the retired
+    # place would also hit sentences about other planes' applies, with a reason that is not the reader's.
 
 
 def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = False) -> dict[str, Any]:
