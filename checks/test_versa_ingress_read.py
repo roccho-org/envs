@@ -145,7 +145,12 @@ def main() -> None:
     ]
     equal = read.receipt(["a.roccho.com"], ["a.roccho.com"], ["a.roccho.com"])
     assert equal["status"] == "EQUAL" and equal["difference"] == {"published_not_declared": [], "declared_not_published": []}
-    assert equal["effect"] == "NONE" and equal["world_equivalence"] == "NOT_PROVEN" and len(equal["not_read"]) == 1
+    assert equal["effect"] == "NONE" and equal["world_equivalence"] == "NOT_PROVEN"
+    # The one declaration this read cannot see is named there, with why: a receipt that drops it would let a name the
+    # rent root binds at apply read as undeclared without saying so.
+    assert len(equal["not_read"]) == 1, equal["not_read"]
+    not_read = equal["not_read"][0]
+    assert read.RENT_ROOT.as_posix() in not_read and "var.hostname" in not_read and "not in source" in not_read, not_read
 
     # A refusal names its route and a closed reason as the stage, and never a status, a body or an identifier.
     def status(code: int):
