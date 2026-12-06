@@ -571,6 +571,17 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
    + dev.rent-tunnel, dev.rent-client and dev.rent-root ACTIVE → ciphertext handoff PR
 ```
 
+- The same workflow's second job, `drift`, is the ingress read (R1): read-only, on the daily schedule and, on a
+  dispatch, before the apply, which needs it. It reads the account's Access applications and the zone's DNS records with
+  the Environment's existing token (no new Secret, and the passphrase is not mapped), takes an entrance to be a name
+  with a self-hosted Access application or a record that is a tunnel's CNAME (every other record of the zone is not
+  compared), and compares both directions with the root's `locals`, the block the records and the rent applications are
+  derived from. The receipt (`envs.versaIngressDrift.v1`) names the declared names, the published ones, each entrance
+  and the difference, and holds no token, account or zone identifier and no response body. A difference is RED, which
+  leaves the apply unstarted, and the receipt is kept as the run's artifact `envs-versa-ingress-<sha>`. The rent root's
+  hostname is `var.hostname`, bound at apply and not in source, so a name found published and undeclared may be its;
+  the receipt says so in `not_read`. Tests: `checks/test_versa_ingress_read.py`.
+
 - Secrets reach only the OpenTofu and SOPS children, by environment; the root output exists only in captured process memory. No value enters argv, the outer log, the result JSON, a plain file, a PR or an artifact; a failure prints `RENT_ROOT=RED: <kind> at <stage>`, nothing else.
 - `RENT_STATE_PASSPHRASE` must be 64 lowercase hex characters, the format `secrets.token_hex(32)` produces. That is a format check, not proof of strength or of a recoverable copy: the owner keeps its recovery custody, the name `k0` is fixed for the state's life, and rotation is not part of this entry.
 - Failures: before the first write (init, apply, output, parse, either seal), existing ciphertext and plane-state files are unchanged. At or after a write, a filesystem, plane-update or validation failure can leave an unpublished partial diff; the run fails, no handoff PR is opened and nothing is claimed. Nothing is cleaned up or rolled back, and a successful apply's provider resources and encrypted remote state stay as they are: no destroy, import, adoption or retry.

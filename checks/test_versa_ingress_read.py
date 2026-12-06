@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""The ingress read's own facts: what it takes for a declaration, an entrance and a page, and what it refuses.
+
+No network: the api is a stand-in that answers the two routes this read takes. Every value the real read would hold
+(token, account, zone) is generated per run, so none is in tracked source, and the receipt is checked to carry none.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import secrets
+import shutil
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("envs_versa_ingress", ROOT / "adapters/versa_ingress_read.py")
+assert SPEC is not None and SPEC.loader is not None
+read = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(read)
+JEV_SPEC = importlib.util.spec_from_file_location("envs_jev_api", ROOT / "adapters/jev_api.py")
+assert JEV_SPEC is not None and JEV_SPEC.loader is not None
+jev = importlib.util.module_from_spec(JEV_SPEC)
+JEV_SPEC.loader.exec_module(jev)
+
+TOKEN = "cf-" + secrets.token_urlsafe(24)
+ACCOUNT = secrets.token_hex(16)
+ZONE = secrets.token_hex(16)
+COORDINATES = {"account": ACCOUNT, "zone": ZONE}
+
+
+def refused(action, pattern: str) -> None:
+    try:
+        action()
+    except (read.IngressError, jev.EnvsError) as exc:
+        assert pattern in str(exc), str(exc)
+        return
+    raise AssertionError("not refused: " + pattern)
+
+
+def declaration(names: list[str], derivation: str = read.RECORD_DERIVATION) -> str:
+    body = "".join(f'  name{i} = "{name}"\n' for i, name in enumerate(names))
+    return (f'locals {{\n  ssh = "{names[0]}"\n  http = "{names[0]}"\n{body}}}\n\n'
+            f'resource "cloudflare_dns_record" "versa" {{\n  {derivation}\n}}\n\n'
+            f'resource "cloudflare_zero_trust_access_application" "rent" {{\n  {read.ACCESS_DERIVATION}\n}}\n')
+
+
+def suite(text: str, pages: int = 1) -> tuple[int, dict]:
+    return 200, {"success": True, "result": text, "result_info": {"page": pages, "count": len(text),
+                                                                 "total_count": len(text)}}
+
+
+# An api that answers the two routes this read takes from one fixture per route, page by page.
+def stand_in(applications: list[dict], records: list[dict], calls: list[str] | None = None):
+    def api(method: str, path: str, token: str, body) -> tuple[int, object]:
+        assert method == "GET" and body is None and token == TOKEN
+        if calls is not None:
+            calls.append(path)
+        if "/access/apps" in path:
+            page = int(path.rsplit("page=", 1)[1])
+            chunk = applications[(page - 1) * read.PAGE_SIZE:page * read.PAGE_SIZE]
+            return 200, {"success": True, "result": chunk,
+                         "result_info": {"page": page, "count": len(chunk), "total_count": len(applications)}}
+        page = int(path.rsplit("page=", 1)[1])
+        chunk = records[(page - 1) * read.PAGE_SIZE:page * read.PAGE_SIZE]
+        return 200, {"success": True, "result": chunk,
+                     "result_info": {"page": page, "count": len(chunk), "total_count": len(records)}}
+    return api
+
+
+def app(name: str) -> dict:
+    return {"id": secrets.token_hex(8), "name": "rent-x", "domain": name, "type": "self_hosted"}
+
+
+def record(name: str, kind: str, content: str) -> dict:
+    return {"id": secrets.token_hex(8), "name": name, "type": kind, "content": content}
+
+
+def tunnel(name: str) -> dict:
+    return record(name, "CNAME", secrets.token_hex(16) + ".cfargotunnel.com")
+
+
+def temporary_root(files: dict[str, str]) -> Path:
+    root = Path(tempfile.mkdtemp(prefix="envs-ingress-test-")) / "repo"
+    for relative, text in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def main() -> None:
+    # The declaration: every DNS name in the versa root's locals, once, sorted; no other string of them is a name.
+    assert read.ingress_names(declaration(["b.roccho.com", "a.roccho.com"])) == ["a.roccho.com", "b.roccho.com"]
+    nested = ('locals {\n  ssh = "versa-ssh.roccho.com"\n  rent = {\n    oci = "rent-oci.roccho.com"\n'
+              '    sandbox = "rent-sandbox.roccho.com"\n  }\n  service = "ssh://127.0.0.1:22"\n  other = "not a name"\n}\n')
+    assert read.ingress_names(nested + "\n" + read.RECORD_DERIVATION) == ["rent-oci.roccho.com",
+                                                                         "rent-sandbox.roccho.com", "versa-ssh.roccho.com"]
+    refused(lambda: read.ingress_names('locals {\n  ssh = "no-dot"\n}\n'), "no ingress name")
+    refused(lambda: read.ingress_names('locals {\n  ssh = "a.roccho.com"\n}\nlocals {\n  ssh = "b.roccho.com"\n}\n'),
+            "no single locals block")
+    # The real root: its declaration is one file, and a root that stops deriving its records from its locals is refused.
+    source, names = read.declared(ROOT)
+    assert source == read.VERSA_ROOT.as_posix() and 1 <= len(names) <= read.MAX_NAMES
+    assert names == sorted(set(names)) and all(read.DNS_NAME.fullmatch(name) for name in names)
+    detached = temporary_root({
+        read.VERSA_ROOT.as_posix(): declaration(names, derivation="for_each = toset(values(local.rent))"),
+        read.RENT_ROOT.as_posix(): "variable \"hostname\" {}\n",
+    })
+    try:
+        refused(lambda: read.declared(detached), "no longer derives")
+        # Without the rent root the read has no second declaration to name, so it is refused rather than compared.
+        complete = temporary_root({read.VERSA_ROOT.as_posix(): declaration(names),
+                                   read.RENT_ROOT.as_posix(): 'variable "hostname" {}\n'})
+        assert read.declared(complete) == (read.VERSA_ROOT.as_posix(), names)
+        shutil.rmtree(complete.parent)
+        lonely = temporary_root({read.VERSA_ROOT.as_posix(): declaration(names)})
+        refused(lambda: read.declared(lonely), "rent root is missing")
+        shutil.rmtree(lonely.parent)
+    finally:
+        shutil.rmtree(detached.parent)
+
+    # The entrances: an Access application's own domain, and a name whose record is a tunnel's CNAME; nothing else.
+    assert read.domains([app("a.roccho.com"), app("a.roccho.com")]) == ["a.roccho.com"]
+    assert read.tunnels([tunnel("a.roccho.com"), record("b.roccho.com", "A", "192.0.2.1"),
+                         record("c.roccho.com", "CNAME", "elsewhere.example")]) == ["a.roccho.com"]
+    refused(lambda: read.domains([{"domain": ""}]), "not bound to one name")
+    refused(lambda: read.domains([{"domain": "*.roccho.com"}]), "not bound to one name")
+    refused(lambda: read.tunnels([{"name": "a.roccho.com", "type": "CNAME"}]), "no type or content")
+    refused(lambda: read.domains(["a.roccho.com"]), "not an object")
+
+    # The receipt: both directions, and each entrance as the world has it.
+    value = read.receipt(["a.roccho.com", "b.roccho.com"], ["a.roccho.com", "c.roccho.com"], ["c.roccho.com"])
+    assert value["status"] == "DRIFT"
+    assert value["difference"] == {"published_not_declared": ["c.roccho.com"], "declared_not_published": ["b.roccho.com"]}
+    assert value["entrances"] == [
+        {"name": "a.roccho.com", "access_application": True, "dns": "none"},
+        {"name": "b.roccho.com", "access_application": False, "dns": "none"},
+        {"name": "c.roccho.com", "access_application": True, "dns": "tunnel"},
+    ]
+    equal = read.receipt(["a.roccho.com"], ["a.roccho.com"], ["a.roccho.com"])
+    assert equal["status"] == "EQUAL" and equal["difference"] == {"published_not_declared": [], "declared_not_published": []}
+    assert equal["effect"] == "NONE" and equal["world_equivalence"] == "NOT_PROVEN" and len(equal["not_read"]) == 1
+
+    # A refusal names its route and a closed reason as the stage, and never a status, a body or an identifier.
+    def status(code: int):
+        return lambda method, path, token, body: (code, {"success": False})
+
+    for code, reason in ((403, "http_auth"), (429, "http_rate"), (302, "http_other"), (404, "http_not_found")):
+        progress: dict[str, str] = {}
+        refused(lambda: read.inventory("dns", "/zones/{zone}/dns_records", COORDINATES, TOKEN, status(code), progress),
+                f"read of dns is not 200")
+        assert progress["stage"] == f"dns_{reason}", progress
+    broken = {"page_shape": lambda m, p, t, b: (200, {"success": True, "result": [{}], "result_info": {"page": 1}}),
+              "response": lambda m, p, t, b: (200, {"success": False}),
+              "page": lambda m, p, t, b: (200, {"success": True, "result": [],
+                                                "result_info": {"page": 2, "count": 0, "total_count": 0}})}
+    for stage, api in broken.items():
+        progress = {}
+        refused(lambda: read.inventory("access_apps", "/accounts/{account}/access/apps", COORDINATES, TOKEN, api,
+                                       progress), "ingress read")
+        assert progress["stage"].startswith("access_apps_"), progress
+    refused(lambda: read.inventory("dns", "/zones/{zone}/dns_records", COORDINATES, "", stand_in([], []), {}),
+            "token shape")
+    # A page that is not the whole inventory is refused, and pages are followed while the count says more.
+    two_pages = [tunnel(f"n{i:03d}.roccho.com") for i in range(read.PAGE_SIZE + 5)]
+    calls: list[str] = []
+    assert read.inventory("dns", "/zones/{zone}/dns_records", COORDINATES, TOKEN,
+                          stand_in([], two_pages, calls), {}) == two_pages
+    assert len(calls) == 2 and "page=2" in calls[1]
+
+    # The read end to end: equal, and each direction of a drift.
+    root = temporary_root({read.VERSA_ROOT.as_posix(): declaration(["a.roccho.com", "b.roccho.com"]),
+                           read.RENT_ROOT.as_posix(): 'variable "hostname" {}\n'})
+    try:
+        progress = {}
+        value = read.read(root, stand_in([app("a.roccho.com"), app("b.roccho.com")],
+                                         [tunnel("a.roccho.com"), tunnel("b.roccho.com")]), COORDINATES, TOKEN, progress)
+        assert value["status"] == "EQUAL" and progress["stage"] == "complete", value
+        published = read.read(root, stand_in([app("a.roccho.com"), app("g6i3.roccho.com")],
+                                             [tunnel("a.roccho.com"), record("www.roccho.com", "A", "192.0.2.1")]),
+                              COORDINATES, TOKEN, {})
+        assert published["difference"] == {"published_not_declared": ["g6i3.roccho.com"],
+                                          "declared_not_published": ["b.roccho.com"]}, published
+        # An entrance is what the world has: an Access application without a tunnel record is still an entrance.
+        applications_only = read.read(root, stand_in([app("a.roccho.com"), app("b.roccho.com"), app("d.roccho.com")], []),
+                                      COORDINATES, TOKEN, {})
+        assert [row["name"] for row in applications_only["entrances"]] == [
+            "a.roccho.com", "b.roccho.com", "d.roccho.com"], applications_only
+    finally:
+        shutil.rmtree(root.parent)
+
+    # The entry over the real tree: the same declaration, from the same environment slots, and nothing secret in it.
+    previous = {name: os.environ.get(name) for name in jev.VERSA_INGRESS_INPUTS}
+    os.environ.update(dict(zip(jev.VERSA_INGRESS_INPUTS, (TOKEN, ACCOUNT, ZONE))))
+    try:
+        progress = {}
+        value = jev.versa_ingress_drift(ROOT, api=stand_in([app(name) for name in names], [tunnel(name) for name in names]),
+                                        progress=progress)
+        assert value["status"] == "EQUAL" and value["declared"]["names"] == names and progress["stage"] == "complete"
+        dumped = json.dumps(value)
+        for secret in (TOKEN, ACCOUNT, ZONE):
+            assert secret not in dumped
+        # A slot the plane does not declare, a token of the wrong shape and a live value in the tree all stop it.
+        os.environ["VERSA_STATE_PASSPHRASE"] = secrets.token_hex(32)
+        jev.versa_ingress_drift(ROOT, api=stand_in([], []))  # an undeclared slot is not this read's
+        os.environ[jev.VERSA_INGRESS_INPUTS[0]] = "bad token"
+        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "token shape")
+        os.environ[jev.VERSA_INGRESS_INPUTS[0]] = TOKEN
+        os.environ[jev.VERSA_INGRESS_INPUTS[2]] = "short"
+        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "zone shape")
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        os.environ.pop("VERSA_STATE_PASSPHRASE", None)
+
+    print("VERSA_INGRESS_READ=PASS")
+
+
+if __name__ == "__main__":
+    main()

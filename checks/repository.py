@@ -36,6 +36,7 @@ REQUIRED_FILES = {
     "adapters/mail_routing_root.py",
     "adapters/place.ps1",
     "adapters/rent-receive.sh",
+    "adapters/versa_ingress_read.py",
     "checks/repository.py",
     "checks/test_jev_api.py",
     "checks/test_calendar_pages.py",
@@ -44,6 +45,7 @@ REQUIRED_FILES = {
     "checks/test_mail_routing_root.py",
     "checks/test_rent_tunnel.py",
     "checks/test_repository.py",
+    "checks/test_versa_ingress_read.py",
     "checks/test_versa_root.py",
     "contracts/bindings.jsonl",
     "contracts/environments.jsonl",
@@ -309,6 +311,8 @@ CONSUMER_BINDING = (
 )
 EFFECT_ENV = re.compile(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):")
 EFFECT_STEP_KEYS = {"ref", "fetch-depth", "persist-credentials", "GH_TOKEN", "GITHUB_TOKEN", "ENVS_SOURCE_SHA"}
+# The ingress read keeps its receipt: the one step of the effect workflows that uploads anything, and its own keys only.
+INGRESS_UPLOAD_KEYS = {"name", "path", "if-no-files-found"}
 TOOLCHAIN_BIN = '"$RUNNER_TEMP/envs-effect/bin/'
 # The one step that obtains the provided artifact; check's clean-start job holds the canonical text.
 CONSUMER_STEP = "- name: Obtain provided effect artifact\n"
@@ -319,6 +323,17 @@ AMBIENT_TOOL = re.compile(r"(?m)(?:^|[\s>|;&(])(?:python3?|git|gh|sops|wrangler|
 RUNTIME_ACQUISITION = ("npx", "npm ", "pip ", "--yes", "nix ", "install-nix", "github:", "--impure")
 TOOLCHAIN_IDENTITY = f"{EFFECT_ENTRY} toolchain"
 EFFECT_ACTIONS = {"actions/checkout"}
+# The ingress read keeps its receipt as the run's artifact: public names, and nothing else of the read.
+INGRESS_ACTIONS = EFFECT_ACTIONS | {"actions/upload-artifact"}
+INGRESS_ARTIFACT = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+INGRESS_ENTRY = f"{EFFECT_ENTRY} versa-ingress-drift"
+INGRESS_GATE = ("    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
+                " && github.ref == 'refs/heads/proposals' && (github.event_name == 'schedule' || (github.event_name == "
+                "'workflow_dispatch' && github.sha == inputs.expected_source_sha && github.run_attempt == '1'"
+                " && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev')) }}\n")
+INGRESS_STEPS = ["Checkout exact canonical revision", "Obtain provided effect artifact",
+                 "Record effect toolchain identity", "Read the zone's entrances against the declaration",
+                 "Keep the closed ingress receipt"]
 RUN_START = re.compile(r"^(\s*)run:\s*(.*)$")
 # Every other effect-step command is a provided store path or a fixed assignment.
 ALLOWED_COMMAND = re.compile(
@@ -792,6 +807,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     require("checks/test_jev_api.py" in check, "check workflow must test Jev adapter")
     require("run: python3 checks/test_rent_tunnel.py\n" in check, "check workflow must test the rent tunnel adapter")
     require("run: python3 checks/test_versa_root.py\n" in check, "check workflow must test the versa root entry")
+    require("run: python3 checks/test_versa_ingress_read.py\n" in check,
+            "check workflow must test the versa root's ingress read")
     require("test_rent_access_probe" not in check and "test_rent_state_proof" not in check
             and "dev-rent-access-probe" not in check and "dev-rent-state-proof" not in check,
             "check workflow must not run the retired probe/state-proof roots or tests")
@@ -943,6 +960,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             require(declared <= declared_inputs(row), "Mail must reuse the existing dev-projection slots")
         keys = set(EFFECT_ENV.findall(rest))
         allowed = EFFECT_STEP_KEYS | {input_name for _, input_name in declared}
+        if name == "project-dev-versa-tunnel.yml":
+            allowed |= INGRESS_UPLOAD_KEYS
         require(keys <= allowed, f"{name}: step env or input not allowed: {sorted(keys - allowed)}")
         require("GITHUB_ENV" not in rest and "GITHUB_PATH" not in rest, f"{name}: only the consumer may set step environment")
         consume = text.find(CONSUMER_STEP)
@@ -950,7 +969,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
         require(-1 < consume < identity < text.find("${{ secrets."),
                 f"{name}: artifact must be obtained and its identity recorded before secrets")
         require("shell:" not in text, f"{name}: custom step shell is forbidden")
-        require({action for action, _ in ACTION_USE.findall(text)} == EFFECT_ACTIONS, f"{name}: effect Action set differs")
+        require({action for action, _ in ACTION_USE.findall(text)} == (INGRESS_ACTIONS if name == "project-dev-versa-tunnel.yml" else EFFECT_ACTIONS),
+                f"{name}: effect Action set differs")
         for command in run_commands(rest):
             require(COMMAND_CONTROL.search(command) is None, f"{name}: command chaining or substitution: {command}")
             require(ALLOWED_COMMAND.fullmatch(command) is not None, f"{name}: non-closure executable: {command}")
@@ -1034,20 +1054,58 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             "rent must map only its distinct RENT_CLOUDFLARE_* slots, never the Pages/Mail Cloudflare slots")
     # The versa job is active from the start: the rent inspect's native caller gate precedes its Environment, its only
     # entry is versa-root, only that step gets the workflow token, and the handoff stages only its envelope and plane.
+    # The second job is the ingress read (R1): read-only on the repository, it runs daily and before the apply that
+    # needs it, and it keeps only its closed receipt.
     versa = texts["project-dev-versa-tunnel.yml"]
-    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa[versa.find("\njobs:\n"):]) == ["project"]
-            and versa.count(RENT_INSPECT_GATE) == 1
+    versa_jobs = versa[versa.find("\njobs:\n"):]
+    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa_jobs) == ["project", "drift"],
+            "versa workflow must hold the apply job, then the ingress read's job")
+    project_job = versa_jobs[versa_jobs.index("\n  project:\n"):versa_jobs.index("\n  drift:\n")]
+    drift = versa_jobs[versa_jobs.index("\n  drift:\n"):]
+    require(versa.count(RENT_INSPECT_GATE) == 1
             and versa.find(RENT_INSPECT_GATE) < versa.find("    runs-on:") < versa.find("    environment: dev-projection\n")
             and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", versa)) == {"expected_source_sha"}
-            and versa.count(f"{EFFECT_ENTRY} ") == 2 and versa.count(f"run: '{EFFECT_ENTRY} versa-root'\n") == 1
-            and versa.count("GITHUB_TOKEN") == 1 and "          GITHUB_TOKEN: ${{ github.token }}\n" in versa
-            and versa.find("GITHUB_TOKEN") < versa.find(f"{EFFECT_ENTRY} versa-root")
+            and versa.count(f"run: '{EFFECT_ENTRY} versa-root'\n") == 1
+            and project_job.count("GITHUB_TOKEN") == 1 and "          GITHUB_TOKEN: ${{ github.token }}\n" in project_job
+            and project_job.find("GITHUB_TOKEN") < project_job.find(f"{EFFECT_ENTRY} versa-root")
             and '"$tool/git" add ciphertexts/dev-versa-cloudflare.sops.yaml contracts/environments.jsonl\n' in versa
             and versa.count('"$tool/git" add ') == 1,
             "versa workflow must gate the native caller before its Environment, run only versa-root and hand off its envelope")
-    require(all(f"          {name}: ${{{{ vars.{name} }}}}\n" in versa
+    # The apply waits for the read: a difference or a refusal in it leaves the apply unstarted, and its own gate is
+    # unchanged (the read runs only where that gate's caller and SHA are the ones admitted).
+    require(project_job.count("    needs: drift\n") == 1
+            and project_job.find("    needs: drift\n") < project_job.find("    runs-on:"),
+            "the versa apply must wait for the ingress read, after its own gate")
+    require("  schedule:\n    - cron: '" in versa, "the ingress read must run on a schedule as well as before an apply")
+    require(drift.count(INGRESS_GATE) == 1 and drift.find(INGRESS_GATE) < drift.find("    runs-on:")
+            < drift.find("    environment: dev-projection\n")
+            < drift.find("    permissions:\n      actions: read\n      contents: read\n    steps:\n"),
+            "the ingress read must gate the repository, the canonical ref, the event and that dispatch's caller first")
+    require(re.findall(r"(?m)^      - name: (.+)$", drift) == INGRESS_STEPS
+            and drift.count(f'run: \'{INGRESS_ENTRY} --output "$RUNNER_TEMP/versa-ingress.json"\'') == 1
+            and f"    uses: {INGRESS_ARTIFACT}\n" in drift and drift.count("actions/upload-artifact@") == 1
+            and drift.find("  - name: Keep the closed ingress receipt") > drift.find("  - name: Read the zone's entrances"),
+            "the ingress read runs the checkout, the provided artifact, its identity and the read, and keeps its receipt")
+    # It writes nothing and reaches no apply, ref, PR or handoff step: its own words carry no command, output or cache.
+    drift_rest = drift.replace(canonical, "")
+    require(canonical in drift and not any(token in drift_rest for token in (
+        "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "actions/cache", "add-mask", "set-output", "tool/git", "tool/gh"))
+            and drift_rest.count("${{ secrets.") == 1
+            and drift_rest.find("${{ secrets.") > drift_rest.find(f"- name: {INGRESS_STEPS[-2]}\n")
+            and drift_rest.find("${{ vars.") > drift_rest.find(f"- name: {INGRESS_STEPS[-2]}\n"),
+            "the ingress read may keep its closed receipt and map its three inputs on the read step alone")
+    require(set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):",
+                           drift_rest.split(f"- name: {INGRESS_STEPS[-2]}\n")[1]
+                           .split(f"      - name: {INGRESS_STEPS[-1]}\n")[0]))
+            == {"VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"},
+            "the ingress read maps the three slots it reads and no passphrase")
+    # No fallback on a bound input: an Environment slot is mapped to itself alone. The jobs' own `if:` expressions may
+    # hold one, so this reads the mapped lines rather than the whole file.
+    mapped = [line for line in versa.splitlines() if line.startswith("          ")
+              and ("secrets." in line or "vars." in line) and "${{" in line]
+    require(all(f"          {name}: ${{{{ vars.{name} }}}}" in mapped
                 for name in (*VERSA_SHARED_VARIABLES, *VERSA_OWN_VARIABLES))
-            and "||" not in versa,
+            and not any("||" in line for line in mapped),
             "versa must map the shared Cloudflare coordinates and its own Variables to themselves only, with no fallback")
     for relative in (".github/workflows/project-dev-versa-tunnel.yml", "contracts/environments.jsonl",
                      "adapters/jev_api.py", "README.md"):

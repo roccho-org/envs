@@ -2791,6 +2791,45 @@ def load_receipt(path: Path, expected_target: dict[str, Any] | None = None) -> d
     return value
 
 
+# The source modules beside this adapter, loaded by path: -I isolates the interpreter, so a sibling is not importable.
+def source_module(name: str):
+    path = Path(__file__).with_name(name + ".py")
+    spec = importlib.util.spec_from_file_location("envs_" + name, path)
+    require(spec is not None and spec.loader is not None and not path.is_symlink(), f"no source module {name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The versa root's ingress read (R1): the zone's entrances against the root's own declaration. Two GET-only inventories,
+# the existing dev-projection slots and the api below; it writes nothing and reaches no apply step.
+VERSA_INGRESS_INPUTS = ("VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID")
+
+
+def versa_ingress_drift(root: Path = ROOT, *, api: Api = default_api, progress: dict[str, str] | None = None):
+    # Only the three slots this read takes, each one the versa plane declares; no new secret and no state passphrase.
+    progress = {} if progress is None else progress
+    progress["stage"] = "contracts"
+    contracts = validate_contracts(root)
+    declared_inputs = {item["name"] for item in contracts["environments"][VERSA_PLANE].get("required_secrets", [])}
+    declared_inputs |= {item["name"] for item in contracts["environments"][VERSA_PLANE].get("required_variables", [])}
+    require(set(VERSA_INGRESS_INPUTS) <= declared_inputs, "the versa plane does not declare the ingress read's inputs")
+    progress["stage"] = "inputs"
+    token, account, zone = (os.environ.get(name, "") for name in VERSA_INGRESS_INPUTS)
+    require(BEARER.fullmatch(token) is not None, "versa ingress read token shape is invalid")
+    require(CLOUDFLARE_ACCOUNT_ID.fullmatch(account) is not None, "versa ingress read account shape is invalid")
+    require(CLOUDFLARE_ACCOUNT_ID.fullmatch(zone) is not None, "versa ingress read zone shape is invalid")
+    progress["stage"] = "secret_live"
+    reject_live_values(root, "VERSA_CLOUDFLARE_API_TOKEN", [token])
+    progress["stage"] = "read"
+    module = source_module("versa_ingress_read")
+    try:
+        return module.read(root, api, {"account": account, "zone": zone}, token, progress)
+    except module.IngressError as exc:
+        # Its refusals name a route and a closed reason; the stage recorded above says which read stopped where.
+        raise EnvsError(str(exc)) from None
+
+
 def linode_read_probe(root: Path = ROOT, opener=None) -> dict[str, Any]:
     """Prove authenticated GET access only; credential scope is not narrowed by this probe."""
     contracts = validate_contracts(root)
@@ -2868,6 +2907,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("rent-root-plan")
     # Applies the versa root on its GitHub-ref state and seals its envelope; inputs only from the declared environment.
     sub.add_parser("versa-root")
+    # The versa root's ingress read (R1), read-only: the zone's entrances against the root's own declaration.
+    ingress_parser = sub.add_parser("versa-ingress-drift")
+    ingress_parser.add_argument("--output", type=Path)
     sub.add_parser("linode-read-probe")
     project_parser = sub.add_parser("project")
     project_parser.add_argument("--target", choices=("jev-api", WORKER_GO_BINDING), default="jev-api")
@@ -2955,6 +2997,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"VERSA_ROOT=RED: {kind} at {progress.get('stage', 'gate')}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
+        elif args.command == "versa-ingress-drift":
+            # A drift is a result: the receipt is written and printed either way, and only a difference or a refusal is
+            # RED. A refusal names a closed kind and stage, never a message, response or value.
+            progress = {}
+            try:
+                result = versa_ingress_drift(root, progress=progress)
+            except Exception as exc:
+                kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
+                print(f"VERSA_INGRESS_DRIFT=RED: {kind} at {progress.get('stage', 'contracts')}", file=sys.stderr)
+                return 1
+            if args.output is not None:
+                args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            print(json.dumps(result, indent=2, sort_keys=True))
+            if result["status"] != "EQUAL":
+                print("VERSA_INGRESS_DRIFT=DIFFERS", file=sys.stderr)
+                return 1
         elif args.command == "linode-read-probe":
             print(json.dumps(linode_read_probe(root), indent=2, sort_keys=True))
             return 0

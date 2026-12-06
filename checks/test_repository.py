@@ -1358,6 +1358,19 @@ def main() -> None:
     expect_red(replace_text(versa_root, ", values(local.rent)))", "))"))
     expect_red(replace_text(versa_root, '    sandbox = "rent-sandbox.roccho.com"\n', ""))
     expect_red(replace_text(versa_root, '  for_each   = local.rent\n', '  for_each   = { oci = local.rent.oci }\n'))
+    # The ingress read (R1): daily, before the apply that needs it, its own gate and three inputs, its receipt alone.
+    expect_red(replace_text(versa, "    needs: drift\n", ""))
+    expect_red(replace_text(versa, "  schedule:\n    - cron: '17 4 * * *'\n", ""))
+    expect_red(replace_text(versa, "versa-ingress-drift --output", "versa-root --output"))
+    expect_red(replace_text(versa, "      - name: Keep the closed ingress receipt\n        if: always()\n"
+                                   "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n", ""))
+    expect_red(replace_text(versa, "      - name: Read the zone's entrances against the declaration\n"
+                                   "        env:\n", "      - name: Read the zone's entrances against the declaration\n"
+                                   "        env:\n          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}\n"))
+    expect_red(replace_text(versa, "    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
+                                   " && github.ref == 'refs/heads/proposals' && (github.event_name == 'schedule'",
+                            "    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
+                            " && (github.event_name == 'schedule'"))
     expect_red(replace_text(versa_root, 'policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"',
                             'policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"'))
     # versa's HTTP entry keeps the <host>-<logical name> form: no bare versa.roccho.com, no Access name back to versa.
