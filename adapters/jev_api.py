@@ -3005,8 +3005,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "versa-ingress-drift":
-            # A drift is a result: the receipt is written and printed either way, and only a difference or a refusal is
-            # RED. A refusal names a closed kind and stage, never a message, response or value.
+            # A drift is a result: the receipt is written and printed either way, and the exit is the caller's to say
+            # (--gate: a difference is RED; without it the difference is recorded and the caller goes on). A refusal is
+            # RED in both and names a closed kind and stage, never a message, response or value.
             progress = {}
             try:
                 result = versa_ingress_drift(root, progress=progress)

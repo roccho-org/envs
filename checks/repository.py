@@ -1072,10 +1072,9 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             and '"$tool/git" add ciphertexts/dev-versa-cloudflare.sops.yaml contracts/environments.jsonl\n' in versa
             and versa.count('"$tool/git" add ') == 1,
             "versa workflow must gate the native caller before its Environment, run only versa-root and hand off its envelope")
-    # The apply waits for the read: a difference or a refusal in it leaves the apply unstarted, and its own gate is
-    # unchanged (the read runs only where that gate's caller and SHA are the ones admitted).
-    # The apply waits for the read (so the world it starts from is recorded first), and the read it waits for cannot
-    # fail on a difference: what the daily read gates, the apply's own declaration is the change that clears.
+    # The apply waits for the read, so the world it starts from is recorded first, and the read it waits for cannot fail
+    # on a difference: what the daily read gates, the apply's own declaration is the change that clears (only the read's
+    # own refusal stops it). Its own gate is unchanged (the read runs only where that gate's caller and SHA are admitted).
     # Each job selects the plane's one Environment itself, and the apply maps every input its plane declares: a mapping
     # dropped from the apply is not covered by the read's own copy of it.
     plane_environment = environments["dev.versa-root"]["github_environment"]

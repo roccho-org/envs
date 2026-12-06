@@ -27,7 +27,8 @@ jobs:
     # contents: write lets the entry create and update the state ref and its lock ref, and the last step push the
     # handoff branch; the state there is OpenTofu-encrypted before it leaves the runner.
     if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
-    # The read runs first in this run: a difference or a refusal stops the apply before it reaches the Environment.
+    # The read runs first in this run, so the world this apply starts from is recorded before it; only a refusal of that
+    # read stops the apply (a difference it finds is what this apply changes, so it is recorded, not a stop).
     needs: drift
     runs-on: ubuntu-24.04
     timeout-minutes: 20
