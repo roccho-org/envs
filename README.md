@@ -569,8 +569,8 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
    + dev.rent-tunnel, dev.rent-client and dev.rent-root ACTIVE → ciphertext handoff PR
 ```
 
-- The same workflow's second job, `drift`, is the ingress read (R1): read-only, on the daily schedule and, on a
-  dispatch, before the apply, which waits for it. It reads the account's Access applications and the zone's DNS records
+- The same workflow's second job, `drift`, is the ingress read (R1): read-only, and on the daily schedule alone (the
+  apply job runs the same read after its apply; see below). It reads the account's Access applications and the zone's DNS records
   with the Environment's existing token (no new Secret, and the passphrase is not mapped), takes an entrance to be a name
   with a self-hosted Access application or a record that is a tunnel's CNAME (every other record of the zone is not
   compared), and compares both directions with the root's `locals`, the block the records and the rent applications are

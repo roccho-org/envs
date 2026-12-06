@@ -338,6 +338,10 @@ INGRESS_RUN = f'run: \'{EFFECT_ENTRY} versa-ingress-drift --gate --output "$RUNN
 # place in source; any of these left anywhere means the name has two places and R1(a) is broken.
 RETIRED_RENT_BINDINGS = ("RENT_HOSTNAME", "RENT_ORIGIN_SERVICE", "var.hostname", "var.origin_service",
                          "TF_VAR_hostname", "TF_VAR_origin_service")
+# The read's shape in words as well as in steps: three times a change moved the read and left a sentence behind that said
+# it ran in front of an apply and that the apply waited on it (r found the third on this change). Each phrase is
+# assembled from parts so that this file, which is scanned too, does not trip on its own list.
+RETIRED_READ_WORDS = ("before the " + "apply", "waits for " + "it", "apply that " + "needs it")
 RUN_START = re.compile(r"^(\s*)run:\s*(.*)$")
 # Every other effect-step command is a provided store path or a fixed assignment.
 ALLOWED_COMMAND = re.compile(
@@ -1058,8 +1062,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             "rent must map only its distinct RENT_CLOUDFLARE_* slots, never the Pages/Mail Cloudflare slots")
     # The versa job is active from the start: the rent inspect's native caller gate precedes its Environment, its only
     # entry is versa-root, only that step gets the workflow token, and the handoff stages only its envelope and plane.
-    # The second job is the ingress read (R1): read-only on the repository, it runs daily and before the apply that
-    # needs it, and it keeps only its closed receipt.
+    # The second job is the ingress read (R1): read-only on the repository, it runs on the daily schedule alone and
+    # keeps only its closed receipt; the apply job runs the same read after itself, and nothing runs in front of it.
     versa = texts["project-dev-versa-tunnel.yml"]
     versa_jobs = versa[versa.find("\njobs:\n"):]
     require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa_jobs) == ["project", "drift"],
@@ -1748,6 +1752,12 @@ def check_ingress_declaration(root: Path) -> None:
         text = path.read_text(encoding="utf-8")
         left = [name for name in RETIRED_RENT_BINDINGS if name in text]
         require(not left, f"{path.relative_to(root).as_posix()} still binds rent's entrance from outside: {left}")
+        # And the words: the same three files, plus this one, must not describe the read's retired place.
+        stale = [words for words in RETIRED_READ_WORDS if words in text]
+        require(not stale, f"{path.relative_to(root).as_posix()} still says the read ran in front of an apply: {stale}")
+    oracle = (root / "checks/repository.py").read_text(encoding="utf-8")
+    stale = [words for words in RETIRED_READ_WORDS if words in oracle]
+    require(not stale, f"checks/repository.py still says the read ran in front of an apply: {stale}")
 
 
 def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = False) -> dict[str, Any]:

@@ -134,9 +134,10 @@ jobs:
 
   drift:
     # Ingress R1, read-only: the zone's entrances (an Access application and a name whose record is a tunnel's CNAME)
-    # against this root's declaration, both directions. It runs on the daily schedule and, on a dispatch, before the
-    # apply that needs it; the only things it writes are its receipt and the artifact that keeps it. It maps the three
-    # slots it reads of the Environment and never the passphrase, and it reaches no apply, ref or PR step.
+    # against both roots' declarations, both directions, on the daily schedule alone. The apply job reads the same thing
+    # after its own apply; nothing reads the zone in front of an apply, where a name-changing apply would stop itself.
+    # The only things this job writes are its receipt and the artifact that keeps it; it maps the three slots it reads of
+    # the Environment and never the passphrase, and it reaches no apply, ref or PR step.
     if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
