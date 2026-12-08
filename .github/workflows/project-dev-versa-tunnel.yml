@@ -130,7 +130,6 @@ jobs:
         with:
           name: envs-versa-ingress-${{ github.sha }}
           path: ${{ runner.temp }}/versa-ingress.json
-          if-no-files-found: error
 
   drift:
     # Ingress R1, read-only: the zone's entrances (an Access application and a name whose record is a tunnel's CNAME)
@@ -207,4 +206,3 @@ jobs:
         with:
           name: envs-versa-ingress-${{ github.sha }}
           path: ${{ runner.temp }}/versa-ingress.json
-          if-no-files-found: error

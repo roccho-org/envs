@@ -202,7 +202,7 @@ THIRD_PARTY_NOTICES.md
 | `dev-projection/AWS_ACCESS_KEY_ID` | secret | opaque | persistent |
 | `dev-projection/AWS_SECRET_ACCESS_KEY` | secret | opaque | persistent |
 | `dev-projection/RENT_STATE_PASSPHRASE` | secret | opaque | persistent |
-| `dev-projection/RENT_CLOUDFLARE_ZONE_ID` | variable | cloudflare_zone_id | persistent |
+| `dev-projection/CLOUDFLARE_ZONE_ID` | variable | cloudflare_zone_id | persistent |
 | `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |
 | `dev-projection/RENT_STATE_BUCKET` | variable | opaque | persistent |
 | `dev-projection/RENT_STATE_KEY` | variable | opaque | persistent |
@@ -221,7 +221,7 @@ THIRD_PARTY_NOTICES.md
 | `prd-projection/CLOUDFLARE_API_TOKEN` | secret | opaque | persistent |
 | `prd-projection/CLOUDFLARE_ACCOUNT_ID` | variable | cloudflare_account_id | persistent |
 
-A host is not a GitHub Environment. The dev stage keeps two functional Environments, `dev-authoring` and `dev-projection`; rent's stage ingress lives in `dev-projection` beside Pages, Mail and Linode, and no host-specific `dev-rent-tunnel`, `dev-rent-client` or `dev-rent-access-probe` Environment is selected or declared. Rent never reads the Pages/Mail `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` slots: its Cloudflare inputs are the distinct `RENT_CLOUDFLARE_API_TOKEN`, `RENT_CLOUDFLARE_ACCOUNT_ID` and `RENT_CLOUDFLARE_ZONE_ID` slots, which the adapter hands to its OpenTofu/API children only under the provider-native names. No equality of value or scope between the two token slots is assumed, and no combined token exists. Sharing one Environment is the chosen stage trust boundary: each job maps only its own inputs, which limits exposure but is not job-level secret isolation.
+A host is not a GitHub Environment. The dev stage keeps two functional Environments, `dev-authoring` and `dev-projection`; rent's stage ingress lives in `dev-projection` beside Pages, Mail and Linode, and no host-specific `dev-rent-tunnel`, `dev-rent-client` or `dev-rent-access-probe` Environment is selected or declared. Rent never reads the Pages/Mail `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` slots: its Cloudflare inputs are the distinct `RENT_CLOUDFLARE_API_TOKEN` and `RENT_CLOUDFLARE_ACCOUNT_ID` slots, which the adapter hands to its OpenTofu/API children only under the provider-native names; the zone is the one shared `CLOUDFLARE_ZONE_ID` (one zone, one name). No equality of value or scope between the two token slots is assumed, and no combined token exists. Sharing one Environment is the chosen stage trust boundary: each job maps only its own inputs, which limits exposure but is not job-level secret isolation.
 
 The versa root takes the opposite choice for its two environment coordinates only: it reads the Environment's shared Variables `CLOUDFLARE_ACCOUNT_ID` (the one already declared for Pages, Mail and the OpenCode Worker, not a second copy) and `CLOUDFLARE_ZONE_ID`. Everything else stays its own: the Secrets `VERSA_CLOUDFLARE_API_TOKEN`, `VERSA_STATE_PASSPHRASE` and `VERSA_ACCESS_EMAILS`, the Variable `VERSA_SERVICE_TOKEN_DURATION` (a service token lifetime is a per-token security policy, not an environment coordinate) and the Variable `VERSA_HANDOFF_AGE_RECIPIENT` (its storage boundary). Every one of these is a single declared name with no fallback to another slot; an unset one is RED at `gate` before any child.
 
@@ -557,7 +557,7 @@ It is applied only by `rent-root` under a separate effect grant: the manual `pro
 
 ```text
 dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, RENT_STATE_PASSPHRASE,
-  RENT_CLOUDFLARE_ACCOUNT_ID, RENT_CLOUDFLARE_ZONE_ID, RENT_SERVICE_TOKEN_DURATION,
+  RENT_CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID, RENT_SERVICE_TOKEN_DURATION,
   RENT_STATE_BUCKET, RENT_STATE_KEY, RENT_AGE_RECIPIENT, RENT_CLIENT_AGE_RECIPIENT
 → project-dev-rent-tunnel (manual dispatch on proposals only; hard-inactive) → envs-effect rent-root
 → the RENT_CLOUDFLARE_* slots reach OpenTofu only as CLOUDFLARE_API_TOKEN, TF_VAR_account_id and TF_VAR_zone_id
@@ -583,9 +583,15 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   leaves is RED in the run that made it, while neither the apply nor the handoff waits on it) and **daily** (the
   read-only job, `schedule` only). Nothing reads the zone before an apply: a name-changing apply always starts from a
   world that differs from its declaration, so a gate in front of it would stop the one change that clears the
-  difference (the stage that drops `local.rent.oci` could never run). Both runs pass `--gate`; the difference and the
-  refusal are both RED. Tests: `checks/test_versa_ingress_read.py` (both roots' declarations, today's world, the world
-  that drops `local.rent.oci`, and a refusal).
+  difference (the stage that drops `local.rent.oci` could never run). Both runs pass `--gate`, so a difference is RED.
+- The receipt is written **in every case**, and its `status` says which: `GREEN` (no difference), `RED` (the difference's
+  lines) or `REFUSED` — the read could not be made, and the names of the inputs it lacks are there (`missing`, with a
+  closed `reason` such as `access_apps_http_auth`), never their values. Its two inputs are the Environment's
+  `VERSA_CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ZONE_ID`; while they are not placed, the read is REFUSED and R1 cannot be
+  called true, and placing them is not this repository's agent's step. The artifact step keeps the receipt when it exists
+  and never fails for want of one (`No files were found` is not a red anyone can act on). Tests:
+  `checks/test_versa_ingress_read.py` (both roots' declarations, today's world, the world that drops `local.rent.oci`, a
+  refusal from the zone, and each missing input).
 
 - Secrets reach only the OpenTofu and SOPS children, by environment; the root output exists only in captured process memory. No value enters argv, the outer log, the result JSON, a plain file, a PR or an artifact; a failure prints `RENT_ROOT=RED: <kind> at <stage>`, nothing else.
 - `RENT_STATE_PASSPHRASE` must be 64 lowercase hex characters, the format `secrets.token_hex(32)` produces. That is a format check, not proof of strength or of a recoverable copy: the owner keeps its recovery custody, the name `k0` is fixed for the state's life, and rotation is not part of this entry.

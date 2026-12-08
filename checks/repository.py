@@ -1050,13 +1050,14 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     require('"$tool/git" add ciphertexts/dev-rent-tunnel.sops.yaml ciphertexts/dev-rent-client.sops.yaml '
             'contracts/environments.jsonl\n' in rent and rent.count('"$tool/git" add ') == 1,
             "rent handoff must stage only both ciphertexts and plane state")
-    # Rent shares dev-projection with Pages/Mail but never their Cloudflare slots: it maps only its RENT_CLOUDFLARE_*
-    # storage slots, and the adapter passes them to its children under the provider-native names.
-    require(re.search(r"\b(?:secrets|vars)\.CLOUDFLARE_", rent) is None
+    # Rent shares dev-projection with Pages/Mail but never their Cloudflare token or account slots: it maps its own
+    # RENT_CLOUDFLARE_* ones, and the adapter passes them to its children under the provider-native names. The zone is
+    # the one shared name (one zone, one name: the design's stage 0, so a second Environment face for it is not made).
+    require(re.search(r"\b(?:secrets|vars)\.(?:CLOUDFLARE_API_TOKEN|CLOUDFLARE_ACCOUNT_ID)\b", rent) is None
             and all(f"{name}: ${{{{ {namespace}.{name} }}}}" in rent
                     for namespace, name in (("secrets", "RENT_CLOUDFLARE_API_TOKEN"), ("vars", "RENT_CLOUDFLARE_ACCOUNT_ID"),
-                                            ("vars", "RENT_CLOUDFLARE_ZONE_ID"))),
-            "rent must map only its distinct RENT_CLOUDFLARE_* slots, never the Pages/Mail Cloudflare slots")
+                                            ("vars", "CLOUDFLARE_ZONE_ID"))),
+            "rent must map only its distinct RENT_CLOUDFLARE_* token and account slots, and the one shared zone name")
     # The versa job is active from the start: the rent inspect's native caller gate precedes its Environment, its only
     # entry is versa-root, only that step gets the workflow token, and the handoff stages only its envelope and plane.
     # The second job is the ingress read (R1): read-only on the repository, it runs on the daily schedule alone and
@@ -1098,6 +1099,10 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             < drift.find("    environment: dev-projection\n")
             < drift.find("    permissions:\n      actions: read\n      contents: read\n    steps:\n"),
             "the daily ingress read must admit only the canonical branch's scheduled run")
+    # The receipt is written in every case (GREEN, RED, REFUSED), so the artifact step never fails for want of a file:
+    # a run with no receipt must show why it has none, not "No files were found".
+    require("if-no-files-found" not in versa,
+            "an ingress artifact step must not fail when the read left no receipt")
     require(re.findall(r"(?m)^      - name: (.+)$", drift) == INGRESS_STEPS
             and f"    uses: {INGRESS_ARTIFACT}\n" in drift and drift.count("actions/upload-artifact@") == 1
             and drift.find(f"  - name: Keep the closed ingress receipt") > drift.find(f"  - name: {INGRESS_DAILY}"),

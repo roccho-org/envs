@@ -168,7 +168,7 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
     }
     return {
         "kind": "envs.versaIngressDrift.v1",
-        "status": "EQUAL" if not any(difference.values()) else "DRIFT",
+        "status": "RED" if any(difference.values()) else "GREEN",
         "declared": {"sources": [VERSA_ROOT.as_posix()], "names": declared_names},
         "published": {"access_applications": application_names, "tunnel_names": tunnel_names},
         "difference": difference,
@@ -178,6 +178,21 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
             "this read compares names and not origins",
         ],
         "world_equivalence": "NOT_PROVEN",
+        "effect": "NONE",
+    }
+
+
+def refused_receipt(missing: list[str], reason: str) -> dict[str, Any]:
+    """The receipt of a read that could not be made: the names of the inputs it lacks, and a closed reason.
+
+    The design's stage 0 writes this receipt in every case — GREEN, RED (the difference's lines) or REFUSED (the names)
+    — so the run's artifact exists even when the world cannot be read, and a refusal is not read as a difference.
+    """
+    return {
+        "kind": "envs.versaIngressDrift.v1",
+        "status": "REFUSED",
+        "missing": sorted(missing),
+        "reason": reason,
         "effect": "NONE",
     }
 

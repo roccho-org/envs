@@ -55,7 +55,6 @@ RENT_ENVIRONMENT = "dev-projection"
 RENT_CLOUDFLARE_INPUTS = {
     "RENT_CLOUDFLARE_API_TOKEN": "CLOUDFLARE_API_TOKEN",
     "RENT_CLOUDFLARE_ACCOUNT_ID": "CLOUDFLARE_ACCOUNT_ID",
-    "RENT_CLOUDFLARE_ZONE_ID": "CLOUDFLARE_ZONE_ID",
 }
 RETIRED_ENVIRONMENTS = ("dev-rent-tunnel", "dev-rent-client", "dev-rent-access-probe")
 ROOT_SECRETS = ("RENT_CLOUDFLARE_API_TOKEN", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "RENT_STATE_PASSPHRASE")
@@ -812,7 +811,7 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             "required_secrets": entries(*((name, "opaque", "persistent") for name in ROOT_SECRETS)),
             "required_variables": entries(
                 ("RENT_CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
-                ("RENT_CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
+                ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
                 ("RENT_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
                 ("RENT_STATE_BUCKET", "opaque", "persistent"),
                 ("RENT_STATE_KEY", "opaque", "persistent"),
@@ -1660,7 +1659,7 @@ def root_env(tools: Mapping[str, str], inputs: Mapping[str, str], home: Path) ->
         "AWS_ACCESS_KEY_ID": inputs["AWS_ACCESS_KEY_ID"], "AWS_SECRET_ACCESS_KEY": inputs["AWS_SECRET_ACCESS_KEY"],
         "AWS_ENDPOINT_URL_S3": r2_endpoint(inputs["RENT_CLOUDFLARE_ACCOUNT_ID"]), "AWS_EC2_METADATA_DISABLED": "true",
         "TF_ENCRYPTION": encryption_config(ROOT_KEY_NAME, inputs["RENT_STATE_PASSPHRASE"]),
-        "TF_VAR_account_id": inputs["RENT_CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["RENT_CLOUDFLARE_ZONE_ID"],
+        "TF_VAR_account_id": inputs["RENT_CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
         "TF_VAR_service_token_duration": inputs["RENT_SERVICE_TOKEN_DURATION"],
         "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
     })
@@ -2285,7 +2284,7 @@ def rent_root_inspect(root: Path = ROOT, *, runner: Runner = default_runner,
     # object identity, equality to state, complete Q or an accepted delta.
     progress["stage"] = "cloudflare_read"
     account, zone, token = (inputs[name] for name in
-                            ("RENT_CLOUDFLARE_ACCOUNT_ID", "RENT_CLOUDFLARE_ZONE_ID", "RENT_CLOUDFLARE_API_TOKEN"))
+                            ("RENT_CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID", "RENT_CLOUDFLARE_API_TOKEN"))
     routes = (
         ("tunnels", f"/accounts/{account}/cfd_tunnel?per_page=50"),
         ("applications", f"/accounts/{account}/access/apps?per_page=50"),
@@ -2806,6 +2805,22 @@ def source_module(name: str):
 VERSA_INGRESS_INPUTS = ("VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID")
 
 
+# The shapes the read's three slots must have. An absent or ill-formed one is not a difference in the world: the read
+# cannot be made, and the receipt says so by name (the design's stage 0: GREEN, RED, or REFUSED with the missing names).
+VERSA_INGRESS_SHAPES = {
+    "VERSA_CLOUDFLARE_API_TOKEN": BEARER,
+    "CLOUDFLARE_ACCOUNT_ID": CLOUDFLARE_ACCOUNT_ID,
+    "CLOUDFLARE_ZONE_ID": CLOUDFLARE_ACCOUNT_ID,
+}
+
+
+def versa_ingress_missing(environ: Mapping[str, str] | None = None) -> list[str]:
+    """The read's slots that are absent or not of their declared shape, by name; never their values."""
+    source = os.environ if environ is None else environ
+    return [name for name, shape in VERSA_INGRESS_SHAPES.items()
+            if shape.fullmatch(source.get(name, "") or "") is None]
+
+
 def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: dict[str, str] | None = None):
     # Only the three slots this read takes, each one the versa plane declares; no new secret and no state passphrase.
     progress = {} if progress is None else progress
@@ -2815,10 +2830,9 @@ def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: 
     declared_inputs |= {item["name"] for item in contracts["environments"][VERSA_PLANE].get("required_variables", [])}
     require(set(VERSA_INGRESS_INPUTS) <= declared_inputs, "the versa plane does not declare the ingress read's inputs")
     progress["stage"] = "inputs"
-    token, account, zone = (os.environ.get(name, "") for name in VERSA_INGRESS_INPUTS)
-    require(BEARER.fullmatch(token) is not None, "versa ingress read token shape is invalid")
-    require(CLOUDFLARE_ACCOUNT_ID.fullmatch(account) is not None, "versa ingress read account shape is invalid")
-    require(CLOUDFLARE_ACCOUNT_ID.fullmatch(zone) is not None, "versa ingress read zone shape is invalid")
+    missing = versa_ingress_missing()
+    require(not missing, "versa ingress read is missing its inputs")
+    token, account, zone = (os.environ[name] for name in VERSA_INGRESS_INPUTS)
     progress["stage"] = "secret_live"
     reject_live_values(root, "VERSA_CLOUDFLARE_API_TOKEN", [token])
     progress["stage"] = "read"
@@ -3002,20 +3016,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "versa-ingress-drift":
-            # A drift is a result: the receipt is written and printed either way, and the exit is the caller's to say
-            # (--gate: a difference is RED; without it the difference is recorded and the caller goes on). A refusal is
-            # RED in both and names a closed kind and stage, never a message, response or value.
+            # The receipt is written and printed in every case (the design's stage 0): GREEN, RED with the difference's
+            # lines, or REFUSED with the names of the inputs the read lacks. A refusal is never a difference: the run is
+            # red either way, and the receipt says which one it is. Never a message, a response or a value.
+            module = source_module("versa_ingress_read")
             progress = {}
             try:
                 result = versa_ingress_drift(root, progress=progress)
             except Exception as exc:
+                missing_now = versa_ingress_missing()
+                reason = "inputs" if missing_now else progress.get("stage", "contracts")
+                result = module.refused_receipt(missing_now, reason)
+                if args.output is not None:
+                    args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                print(json.dumps(result, indent=2, sort_keys=True))
                 kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
-                print(f"VERSA_INGRESS_DRIFT=RED: {kind} at {progress.get('stage', 'contracts')}", file=sys.stderr)
+                print(f"VERSA_INGRESS_DRIFT=REFUSED: {kind} at {reason}", file=sys.stderr)
                 return 1
             if args.output is not None:
                 args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(json.dumps(result, indent=2, sort_keys=True))
-            if result["status"] != "EQUAL":
+            if result["status"] == "RED":
                 print("VERSA_INGRESS_DRIFT=DIFFERS" + ("" if args.gate else " (the caller records it)"),
                       file=sys.stderr)
                 if args.gate:

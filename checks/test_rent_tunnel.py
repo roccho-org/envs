@@ -421,7 +421,7 @@ ROOT_CLIENT_RECIPIENT = "age1" + "".join(secrets.choice(fixtures.BECH32) for _ i
 ROOT_VALUES = {
     "RENT_CLOUDFLARE_API_TOKEN": API_TOKEN, "AWS_ACCESS_KEY_ID": secrets.token_hex(16),
     "AWS_SECRET_ACCESS_KEY": secrets.token_hex(32), "RENT_STATE_PASSPHRASE": secrets.token_hex(32),
-    "RENT_CLOUDFLARE_ACCOUNT_ID": ACCOUNT_ID, "RENT_CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
+    "RENT_CLOUDFLARE_ACCOUNT_ID": ACCOUNT_ID, "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
     "RENT_SERVICE_TOKEN_DURATION": f"{1000 + secrets.randbelow(8000)}h", "RENT_STATE_BUCKET": f"rent-state-{secrets.token_hex(6)}",
     # Unprefixed and multi-segment like the deployed old-S3 key: the source assumes no "state/" prefix.
     "RENT_STATE_KEY": f"dev/rent-{secrets.token_hex(6)}/root.tfstate", "RENT_AGE_RECIPIENT": RECIPIENT,
@@ -953,7 +953,7 @@ def test_root_inspect_bounded_fixture() -> None:
 
     # The four exact route URLs, and one first page shaped as each route's public schema declares: the tunnel list
     # declares no total_pages, the other three do. Every item carries the world sentinel.
-    account, zone = ROOT_VALUES["RENT_CLOUDFLARE_ACCOUNT_ID"], ROOT_VALUES["RENT_CLOUDFLARE_ZONE_ID"]
+    account, zone = ROOT_VALUES["RENT_CLOUDFLARE_ACCOUNT_ID"], ROOT_VALUES["CLOUDFLARE_ZONE_ID"]
     routes = {"tunnels": f"/accounts/{account}/cfd_tunnel?per_page=50",
               "applications": f"/accounts/{account}/access/apps?per_page=50",
               "service_tokens": f"/accounts/{account}/access/service_tokens?per_page=50",

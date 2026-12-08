@@ -149,7 +149,7 @@ def main() -> None:
 
     # The receipt: both directions, and each entrance as the world has it.
     value = read.receipt(["a.roccho.com", "b.roccho.com"], ["a.roccho.com", "c.roccho.com"], ["c.roccho.com"])
-    assert value["status"] == "DRIFT"
+    assert value["status"] == "RED"
     assert value["difference"] == {"published_not_declared": ["c.roccho.com"], "declared_not_published": ["b.roccho.com"]}
     assert value["entrances"] == [
         {"name": "a.roccho.com", "access_application": True, "dns": "none"},
@@ -157,7 +157,7 @@ def main() -> None:
         {"name": "c.roccho.com", "access_application": True, "dns": "tunnel"},
     ]
     equal = read.receipt(["a.roccho.com"], ["a.roccho.com"], ["a.roccho.com"])
-    assert equal["status"] == "EQUAL" and equal["difference"] == {"published_not_declared": [], "declared_not_published": []}
+    assert equal["status"] == "GREEN" and equal["difference"] == {"published_not_declared": [], "declared_not_published": []}
     assert equal["effect"] == "NONE" and equal["world_equivalence"] == "NOT_PROVEN"
     # The one declaration this read cannot see is named there, with why: a receipt that drops it would let a name the
     # rent root binds at apply read as undeclared without saying so.
@@ -200,7 +200,7 @@ def main() -> None:
         fixture = ["a.roccho.com", "b.roccho.com", "rent.roccho.com"]  # both roots' declarations
         value = read.read(root, stand_in([app(name) for name in fixture], [tunnel(name) for name in fixture]),
                           COORDINATES, TOKEN, progress)
-        assert value["status"] == "EQUAL" and progress["stage"] == "complete", value
+        assert value["status"] == "GREEN" and progress["stage"] == "complete", value
         assert value["declared"]["sources"] == [read.VERSA_ROOT.as_posix(), read.RENT_ROOT.as_posix()], value["declared"]
         published = read.read(root, stand_in([app("a.roccho.com"), app("g6i3.roccho.com")],
                                              [tunnel("a.roccho.com"), record("www.roccho.com", "A", "192.0.2.1")]),
@@ -248,11 +248,11 @@ def main() -> None:
             out = cli / "receipt.json"
             code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(out)])
             value = json.loads(out.read_text(encoding="utf-8"))
-            assert code == 1 and value["status"] == "DRIFT", (label, code, value["status"])
+            assert code == 1 and value["status"] == "RED", (label, code, value["status"])
             assert value["declared"]["names"] == declared_now, (label, value["declared"]["names"])
             assert value["difference"] == {"published_not_declared": expected, "declared_not_published": []}, \
                 (label, value["difference"])
-            print(f"VERSA_INGRESS_{label.upper()}=DRIFT exit {code}, published_not_declared "
+            print(f"VERSA_INGRESS_{label.upper()}=RED exit {code}, published_not_declared "
                   f"{', '.join(expected)} ({len(declared_now)} declared, {len(world)} published)")
             shutil.rmtree(cli.parent)
         # (3) the refusal: the scope does not reach the two GETs, so the read is RED. The apply it follows has already
@@ -260,9 +260,33 @@ def main() -> None:
         jev.default_api = lambda method, path, token, body: (403, {"success": False})
         cli = Path(tempfile.mkdtemp(prefix="envs-ingress-cli-")) / "repo"
         shutil.copytree(ROOT, cli, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
-        refused_code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(cli / "r.json")])
-        assert refused_code == 1, refused_code
-        print(f"VERSA_INGRESS_REFUSAL=RED exit {refused_code}, and the apply is not behind the read")
+        # (3b) The design's stage 0, round 23: a receipt is written in every case. When the read cannot be made — its
+        # inputs are absent or not of their shape — the receipt says REFUSED and names them, and it is written, so the
+        # run's artifact exists. Its values, the token's and the zone's are not in it.
+        receipt = cli / "refused.json"
+        for absent in (("VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID"), ("VERSA_CLOUDFLARE_API_TOKEN",),
+                       ("CLOUDFLARE_ZONE_ID",)):
+            kept = {name: os.environ.pop(name) for name in absent}
+            try:
+                code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(receipt)])
+            finally:
+                os.environ.update(kept)
+            assert code == 1, (absent, code)
+            value = json.loads(receipt.read_text(encoding="utf-8"))
+            assert value["status"] == "REFUSED" and value["missing"] == sorted(absent), (absent, value)
+            assert value["reason"] == "inputs" and value["effect"] == "NONE", value
+            dumped = json.dumps(value)
+            for secret in (TOKEN, ACCOUNT, ZONE):
+                assert secret not in dumped, (absent, secret)
+            print("VERSA_INGRESS_REFUSED=" + "+".join(absent) + f" exit {code}, missing "
+                  + ", ".join(sorted(absent)) + ", receipt written")
+        # and a refusal from the zone (403) writes one too, with its closed reason and no missing names.
+        jev.default_api = lambda method, path, token, body: (403, {"success": False})
+        code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(receipt)])
+        value = json.loads(receipt.read_text(encoding="utf-8"))
+        assert code == 1 and value["status"] == "REFUSED" and value["missing"] == [], value
+        assert value["reason"] == "access_apps_http_auth", value
+        print(f"VERSA_INGRESS_REFUSED=403 exit {code}, reason {value['reason']}, receipt written")
         shutil.rmtree(cli.parent)
         workflow = (ROOT / ".github/workflows/project-dev-versa-tunnel.yml").read_text(encoding="utf-8")
         jobs = workflow[workflow.index("\njobs:\n"):]
@@ -287,7 +311,7 @@ def main() -> None:
         progress = {}
         value = jev.versa_ingress_drift(ROOT, api=stand_in([app(name) for name in names], [tunnel(name) for name in names]),
                                         progress=progress)
-        assert value["status"] == "EQUAL" and value["declared"]["names"] == names and progress["stage"] == "complete"
+        assert value["status"] == "GREEN" and value["declared"]["names"] == names and progress["stage"] == "complete"
         dumped = json.dumps(value)
         for secret in (TOKEN, ACCOUNT, ZONE):
             assert secret not in dumped
@@ -295,10 +319,12 @@ def main() -> None:
         os.environ["VERSA_STATE_PASSPHRASE"] = secrets.token_hex(32)
         jev.versa_ingress_drift(ROOT, api=stand_in([], []))  # an undeclared slot is not this read's
         os.environ[jev.VERSA_INGRESS_INPUTS[0]] = "bad token"
-        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "token shape")
+        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "missing its inputs")
+        assert jev.versa_ingress_missing() == ["VERSA_CLOUDFLARE_API_TOKEN"]
         os.environ[jev.VERSA_INGRESS_INPUTS[0]] = TOKEN
         os.environ[jev.VERSA_INGRESS_INPUTS[2]] = "short"
-        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "zone shape")
+        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "missing its inputs")
+        assert jev.versa_ingress_missing() == ["CLOUDFLARE_ZONE_ID"]
     finally:
         for name, value in previous.items():
             if value is None:
