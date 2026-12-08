@@ -1256,7 +1256,7 @@ def main() -> None:
     expect_red(replace_text("flake.nix", 'curl = "${pkgs.curl}/bin/curl";', 'curl = "/usr/bin/curl";'))
     expect_red(replace_text("flake.nix", "openssh curl ]", "openssh ]"))
     expect_red(replace_text(check, 'grep -qF "cloudflared version 2026.6.1 "', 'grep -qF "cloudflared version"'))
-    expect_red(replace_text("README.md", "dev-projection/RENT_CLOUDFLARE_ZONE_ID", "dev-projection/REMOVED"))
+    expect_red(replace_text("README.md", "dev-projection/CLOUDFLARE_ZONE_ID", "dev-projection/REMOVED"))
 
     # placement-gate (windows #14): each job binds the actual outputs; the entrance and the receiver keep values private.
     for marker in (
@@ -1370,6 +1370,8 @@ def main() -> None:
     expect_red(replace_text(versa, "  schedule:\n    - cron: '17 4 * * *'\n", ""))
     expect_red(replace_text(versa, "      - name: Keep the closed ingress receipt\n        if: always()\n"
                                    "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n", ""))
+    expect_red(replace_text(versa, "          path: ${{ runner.temp }}/versa-ingress.json\n",
+                            "          path: ${{ runner.temp }}/versa-ingress.json\n          if-no-files-found: error\n"))
     expect_red(replace_text(versa, "    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
                                    " && github.ref == 'refs/heads/proposals' && github.event_name == 'schedule'",
                             "    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347'"
@@ -1388,8 +1390,8 @@ def main() -> None:
     expect_red(replace_text(rent_path, '  origin   = "ssh://127.0.0.1:2222"\n', ""))
     expect_red(replace_text("adapters/jev_api.py", '            "required_variables": entries(\n                ("RENT_CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),',
                             '            "required_variables": entries(\n                ("RENT_HOSTNAME", "opaque", "persistent"),\n                ("RENT_CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),'))
-    expect_red(replace_text(".github/workflows/project-dev-rent-tunnel.yml", "          RENT_CLOUDFLARE_ZONE_ID: ${{ vars.RENT_CLOUDFLARE_ZONE_ID }}\n",
-                            "          RENT_CLOUDFLARE_ZONE_ID: ${{ vars.RENT_CLOUDFLARE_ZONE_ID }}\n          RENT_HOSTNAME: ${{ vars.RENT_HOSTNAME }}\n"))
+    expect_red(replace_text(".github/workflows/project-dev-rent-tunnel.yml", "          RENT_CLOUDFLARE_ACCOUNT_ID: ${{ vars.RENT_CLOUDFLARE_ACCOUNT_ID }}\n",
+                            "          RENT_CLOUDFLARE_ACCOUNT_ID: ${{ vars.RENT_CLOUDFLARE_ACCOUNT_ID }}\n          RENT_HOSTNAME: ${{ vars.RENT_HOSTNAME }}\n"))
     expect_red(replace_text("contracts/environments.jsonl", '"name":"RENT_STATE_KEY"', '"name":"RENT_HOSTNAME"'))
     expect_red(replace_text("README.md", "| `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |\n",
                             "| `dev-projection/RENT_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |\n| `dev-projection/RENT_HOSTNAME` | variable | opaque | persistent |\n"))
