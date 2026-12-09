@@ -961,6 +961,11 @@ def main() -> None:
     expect_red(replace_text(linode, "environment: dev-projection", "environment: dev-authoring"))
     expect_red(replace_text(linode, "${{ secrets.LINODE_API_TOKEN }}", "${{ secrets.CLOUDFLARE_API_TOKEN }}"))
     expect_red(replace_text(linode, f"{entry} linode-read-probe", f"{entry} rent-tunnel"))
+    # The ingress read's own plane is a read-only probe plane too, and the apply's plane does not carry its token.
+    expect_red(mutate_plane("dev.ingress-read", lambda row: row.update({"migration_state": "ACTIVE",
+                                                                       "active_github_environment": "dev-projection"})))
+    expect_red(mutate_plane("dev.versa-root", lambda row: row["required_secrets"].append(
+        {"name": "CLOUDFLARE_ZONE_READ_TOKEN", "type": "opaque", "lifecycle": "persistent"})))
     expect_red(mutate_plane("dev.linode-read-probe", lambda row: row["required_secrets"][0].update(
         {"lifecycle": "one_shot_ingress"})))
 

@@ -138,8 +138,9 @@ VERSA_CONFIG = Path("providers/dev-versa-cloudflare/main.tf")
 VERSA_CIPHERTEXT = Path("ciphertexts/dev-versa-cloudflare.sops.yaml")
 VERSA_KEYS = ("VERSA_TUNNEL_TOKEN", "MUSE_ACCESS_CLIENT_ID", "MUSE_ACCESS_CLIENT_SECRET")
 VERSA_SECRETS = ("VERSA_CLOUDFLARE_API_TOKEN", "VERSA_STATE_PASSPHRASE", "VERSA_ACCESS_EMAILS")
-# The read's own token, declared beside them: read-only scope (Zone:Read, Access:Read) and its own name.
-VERSA_INGRESS_SECRETS = ("CLOUDFLARE_ZONE_READ_TOKEN",)
+# The ingress read's own plane (a read-only probe plane, as the Linode one is): its token is Zone:Read and Access:Read, and
+# the apply's plane does not carry it.
+INGRESS_READ_PLANE = "dev.ingress-read"
 # The emails the versa HTTP application admits (the owner and whoever they invite): one Secret holding one email or
 # several separated by commas or newlines (LF or CRLF). Each entry is trimmed and must be one plain ASCII address: a
 # local part of atext and dots, exactly one "@", and a domain of two or more letter/digit/hyphen labels. An empty entry
@@ -827,8 +828,7 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
         # lifetime (a per-token security policy) and handoff recipient (its storage boundary) its own Variables. Each
         # is one declared name: no fallback to another slot.
         VERSA_PLANE: {
-            # The apply's three Secrets, and the ingress read's own token: the read never maps the apply's.
-            "required_secrets": entries(*((name, "opaque", "persistent") for name in VERSA_SECRETS + VERSA_INGRESS_SECRETS)),
+            "required_secrets": entries(*((name, "opaque", "persistent") for name in VERSA_SECRETS)),
             "required_variables": entries(
                 ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
                 ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
@@ -839,6 +839,15 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
         LINODE_READ_PLANE: {
             "required_secrets": entries(("LINODE_API_TOKEN", "opaque", "persistent")),
             "required_variables": entries(),
+        },
+        # The ingress read's own plane, read-only like the Linode probe: one read token (Zone:Read, Access:Read) and the
+        # environment's shared coordinates. Its own plane, because the apply must not be asked for a token it does not use.
+        INGRESS_READ_PLANE: {
+            "required_secrets": entries(("CLOUDFLARE_ZONE_READ_TOKEN", "opaque", "persistent")),
+            "required_variables": entries(
+                ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
+                ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
+            ),
         },
     }
 
@@ -875,7 +884,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     boundary = index(root / BOUNDARY)
 
     require(set(envs) == {
-        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, CC_PI_W_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, LINODE_READ_PLANE,
+        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, CC_PI_W_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, LINODE_READ_PLANE, INGRESS_READ_PLANE,
         "stg.projection", "stg.runtime", "prd.projection", "prd.runtime",
         "voice-ui.dev", "voice-ui.stg", "voice-ui.prd",
     }, "environment set differs")
@@ -996,11 +1005,12 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     if active:
         validate_versa_ciphertext(versa_cipher.read_bytes(), None, None)
 
-    linode = envs[LINODE_READ_PLANE]
-    require(linode["github_environment"] == "dev-projection" and linode["owner"] == "envs"
-            and linode["source_kind"] == "provider_issued" and linode["target_kind"] == "read_probe"
-            and linode["active_github_environment"] is None and linode["migration_state"] == "NOT_CONFIGURED",
-            f"{LINODE_READ_PLANE} must be a NOT_CONFIGURED read-only probe plane")
+    for read_plane in (LINODE_READ_PLANE, INGRESS_READ_PLANE):
+        plane = envs[read_plane]
+        require(plane["github_environment"] == "dev-projection" and plane["owner"] == "envs"
+                and plane["source_kind"] == "provider_issued" and plane["target_kind"] == "read_probe"
+                and plane["active_github_environment"] is None and plane["migration_state"] == "NOT_CONFIGURED",
+                f"{read_plane} must be a NOT_CONFIGURED read-only probe plane")
 
     # The OCI target has no state of its own: its ciphertext, when present, is simply valid or RED.
     for path in JEV_CIPHERTEXTS.values():
@@ -2831,9 +2841,10 @@ def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: 
     progress = {} if progress is None else progress
     progress["stage"] = "contracts"
     contracts = validate_contracts(root)
-    declared_inputs = {item["name"] for item in contracts["environments"][VERSA_PLANE].get("required_secrets", [])}
-    declared_inputs |= {item["name"] for item in contracts["environments"][VERSA_PLANE].get("required_variables", [])}
-    require(set(VERSA_INGRESS_INPUTS) <= declared_inputs, "the versa plane does not declare the ingress read's inputs")
+    plane = contracts["environments"][INGRESS_READ_PLANE]
+    declared_inputs = {item["name"] for item in plane.get("required_secrets", [])}
+    declared_inputs |= {item["name"] for item in plane.get("required_variables", [])}
+    require(set(VERSA_INGRESS_INPUTS) <= declared_inputs, "the ingress read's plane does not declare its inputs")
     progress["stage"] = "inputs"
     missing = versa_ingress_missing()
     require(not missing, "versa ingress read is missing its inputs")

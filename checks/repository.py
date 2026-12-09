@@ -957,6 +957,9 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
         declared = set().union(*author_targets.values()) if name == "author-dev-jev-api.yml" else declared_inputs(row)
         if name == "project-dev-jev-api.yml":
             declared |= declared_inputs(environments["dev.pi-opencode-projection"])
+        if name == "project-dev-versa-tunnel.yml":
+            # The apply reads its own plane's inputs; the ingress read (in the same workflow) reads its own plane's.
+            declared |= declared_inputs(environments["dev.ingress-read"])
         if name == "probe-dev-mail-routing.yml":
             # P v2 explicitly permits this ONE existing non-secret account
             # locator at the native vars-to-runtime boundary. It is not a
