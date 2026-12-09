@@ -55,10 +55,24 @@ VALUES = {
     "VERSA_HANDOFF_AGE_RECIPIENT": RECIPIENT,
     jev.ROOT_STATE_GIT_TOKEN: REF_TOKEN,
 }
+# The issuing entry's inputs (design plan §3 段 0, (0b)): the issuer token, the passphrase the root's state is encrypted
+# with (the same Environment value the versa root uses, not a second one), the zone the token is scoped to, and the one
+# recipient its envelope is sealed for.
+ZONE_VALUES = {
+    "ENVS_EFFECT_TOOLCHAIN": fixtures.MANIFEST,
+    jev.ZONE_READ_ISSUER: "cf-" + secrets.token_urlsafe(24),
+    "VERSA_STATE_PASSPHRASE": secrets.token_hex(32),
+    "CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
+    "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
+    jev.ZONE_READ_RECIPIENT: RECIPIENT,
+    jev.ROOT_STATE_GIT_TOKEN: REF_TOKEN,
+}
+ZONE_TOKEN = "cf-" + secrets.token_urlsafe(30)
 TOKEN = secrets.token_urlsafe(180)
 CLIENT_ID = secrets.token_hex(16) + ".access"
 CLIENT_SECRET = secrets.token_hex(32)
-PRIVATE = [*(VALUES[name] for name in jev.VERSA_SECRETS), *INVITED, REF_TOKEN, TOKEN, CLIENT_ID, CLIENT_SECRET]
+PRIVATE = [*(VALUES[name] for name in jev.VERSA_SECRETS), *INVITED, REF_TOKEN, TOKEN, CLIENT_ID, CLIENT_SECRET,
+           ZONE_TOKEN, ZONE_VALUES[jev.ZONE_READ_ISSUER], ZONE_VALUES["VERSA_STATE_PASSPHRASE"]]
 COMMIT = secrets.token_hex(20)
 
 
@@ -97,8 +111,9 @@ def snapshot(root: Path) -> dict[str, bytes]:
 class Children:
     # Fake git, OpenTofu and sops. ref is the ls-remote exit; fail names one step that returns non-zero.
     def __init__(self, ref: int = 2, fail: str | None = None, output: bytes | None = None,
-                 recipient: str | None = None) -> None:
+                 recipient: str | None = None, plan_exit: int = 0) -> None:
         self.ref, self.fail, self.output, self.recipient = ref, fail, credentials() if output is None else output, recipient
+        self.plan_exit = plan_exit
         self.calls: list[tuple[list[str], bytes | None, dict[str, str]]] = []
 
     @staticmethod
@@ -112,7 +127,11 @@ class Children:
         assert jev.ROOT_STATE_GIT_TOKEN not in env, "the ref principal reached a non-backend child"
         step = self.step(argv)
         code = self.ref if step == "ls-remote" else 1 if step == self.fail else 0
-        body = {"commit-tree": COMMIT.encode() + b"\n", "output": self.output,
+        if step == "plan":
+            code = self.plan_exit
+        name = argv[4] if argv[0] == TOOLS["tofu"] and argv[2] == "output" else ""
+        body = {"commit-tree": COMMIT.encode() + b"\n",
+                "output": self.output if name == "credentials" else json.dumps({"token": ZONE_TOKEN}).encode() + b"\n",
                 "sops": envelope((self.recipient or env.get("SOPS_AGE_RECIPIENTS", ""),))}.get(step, b"")
         return subprocess.CompletedProcess(argv, code, stdout=body if code == 0 else b"", stderr=b"synthetic")
 
@@ -165,7 +184,7 @@ def operate(root: Path, children: Children, backend: Backend, values: dict[str, 
 def test_apply() -> None:
     # First handoff and a later one, on a missing and an existing state ref: the same converging operation.
     for make, ref in ((fresh_root, 2), (retained_root, 2), (fresh_root, 0), (retained_root, 0)):
-        root, children, backend = make(), Children(ref=ref), Backend()
+        root, children, backend, api = make(), Children(ref=ref), Backend(), ZoneApi()
         before = {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)}
         result, stage = operate(root, children, backend, VALUES)
         assert result == {"kind": "envs.versaRootResult.v1", "status": "PASS",
@@ -323,6 +342,114 @@ SHARED = {"CLOUDFLARE_ACCOUNT_ID": "VERSA_CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZO
 OWN = {"VERSA_SERVICE_TOKEN_DURATION": "CLOUDFLARE_SERVICE_TOKEN_DURATION"}
 NATIVE = {"CLOUDFLARE_ACCOUNT_ID": "TF_VAR_account_id", "CLOUDFLARE_ZONE_ID": "TF_VAR_zone_id",
           "VERSA_SERVICE_TOKEN_DURATION": "TF_VAR_service_token_duration"}
+
+
+class ZoneApi:
+    # The two GETs the read takes, answered from one page each: the scope check the issuing entry runs before sealing.
+    def __init__(self, status: int = 200) -> None:
+        self.status, self.paths = status, []
+
+    def __call__(self, method: str, path: str, token: str, body: object) -> tuple[int, object]:
+        assert method == "GET" and token.startswith("cf-"), (method, token[:4])
+        self.paths.append(path.split("?")[0])
+        if self.status != 200:
+            return self.status, {"success": False, "errors": [{"code": 9109}]}
+        # One empty page: the shape the read's inventory expects, and nothing to compare.
+        return 200, {"success": True, "result": [], "result_info": {"page": 1, "count": 0, "total_count": 0}}
+
+
+def operate_zone(root: Path, children: Children, backend: Backend, values: dict[str, str],
+                 api: ZoneApi | None = None) -> tuple[dict | None, str]:
+    progress: dict[str, str] = {}
+    result = None
+    with fixtures.environment(values):
+        try:
+            result = jev.versa_zone_read_token(root, api=api or ZoneApi(), runner=children, spawn=backend.spawn,
+                                              local_get=backend.get, sleep=lambda _: None, progress=progress)
+        except jev.EnvsError as exc:
+            assert not any(value in str(exc) for value in PRIVATE), str(exc)
+    assert not {"import", "destroy", "force-unlock"} & set(children.steps()), children.steps()
+    assert not backend.spawned or backend.stopped, "the loopback backend outlived its operation"
+    return result, progress["stage"]
+
+
+def test_zone_read_token() -> None:
+    # The issuing entry (design plan §3 段 0, (0b) and (iv)): its own root, its own state path on the same ref, the
+    # issuer reaching OpenTofu alone, a refresh-only plan after the apply, and one envelope for one recipient.
+    for make, ref in ((fresh_root, 2), (retained_root, 0)):
+        root, children, backend, api = make(), Children(ref=ref), Backend(), ZoneApi()
+        before = {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)}
+        assert not (root / jev.ZONE_READ_CIPHERTEXT).exists()
+        result, stage = operate_zone(root, children, backend, ZONE_VALUES, api)
+        assert result == {"kind": "envs.zoneReadTokenResult.v1", "status": "PASS",
+                          "ciphertext": jev.ZONE_READ_CIPHERTEXT.as_posix(), "recipient_count": 1,
+                          "read_scope": "PASS", "issued_permissions": "DECLARATION",
+                          "state_ref": jev.ZONE_READ_STATE_BACKEND["ref"]}, result
+        assert stage == "write_zone_read", stage
+        created = ["commit-tree", "push"] if ref == 2 else []
+        assert children.steps() == ["ls-remote", *created, "init", "apply", "output", "plan", "sops"], children.steps()
+        # The issuer reaches the OpenTofu children under the provider's name and nothing else; the zone is the one
+        # declared coordinate, and the state is encrypted with the passphrase the plane declares.
+        tofu = [(argv, env) for argv, _, env in children.calls if argv[0] == TOOLS["tofu"]]
+        assert tofu and all(env["CLOUDFLARE_API_TOKEN"] == ZONE_VALUES[jev.ZONE_READ_ISSUER]
+                            and env["TF_VAR_zone_id"] == ZONE_VALUES["CLOUDFLARE_ZONE_ID"]
+                            and env["TF_VAR_account_id"] == ZONE_VALUES["CLOUDFLARE_ACCOUNT_ID"]
+                            and f'key_provider "pbkdf2" "{jev.ZONE_READ_ROOT_KEY}"' in env["TF_ENCRYPTION"]
+                            for _, env in tofu), tofu
+        assert all("CLOUDFLARE_API_TOKEN" not in env for argv, _, env in children.calls if argv[0] != TOOLS["tofu"])
+        assert sorted(api.paths) == ["/accounts/" + ZONE_VALUES["CLOUDFLARE_ACCOUNT_ID"] + "/access/apps",
+                                      "/zones/" + ZONE_VALUES["CLOUDFLARE_ZONE_ID"] + "/dns_records"], api.paths
+        plan, = [argv for argv, _, _ in children.calls if argv[0] == TOOLS["tofu"] and argv[2] == "plan"]
+        assert "-refresh=true" in plan and "-detailed-exitcode" in plan, plan
+        sealed = (root / jev.ZONE_READ_CIPHERTEXT).read_bytes()
+        assert sealed and ZONE_TOKEN.encode() not in sealed and sealed.count(b"- recipient: ") == 1, sealed
+        # What the entry writes is its envelope and its plane's state; the plane's record itself is unchanged.
+        assert {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)} == before
+        jev.validate_contracts(root)
+
+
+def test_zone_read_token_gate() -> None:
+    # Fail-closed with no fallback: any one of the four inputs unset or empty is RED at gate, before any child runs,
+    # and a token whose policies the API no longer matches (a plan that would change something) stops at its stage.
+    row = jev.validate_contracts(fresh_root())["environments"][jev.ZONE_READ_PLANE]
+    names = [entry["name"] for entry in row["required_secrets"] + row["required_variables"]]
+    assert names == [jev.ZONE_READ_ISSUER, "VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID",
+                     jev.ZONE_READ_RECIPIENT], names
+    for declared in names:
+        for value in ("", None):
+            values = {key: item for key, item in ZONE_VALUES.items() if key != declared}
+            if value is not None:
+                values[declared] = value
+            root, children, backend = fresh_root(), Children(), Backend()
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            assert operate_zone(root, children, backend, values) == (None, "gate"), (declared, value)
+            assert not children.calls and not backend.spawned, declared
+            assert {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before, declared
+    # A declaration the API no longer matches is a drift: the refresh-only plan would change something (exit 2).
+    root, children, backend = fresh_root(), Children(plan_exit=2), Backend()
+    assert operate_zone(root, children, backend, ZONE_VALUES) == (None, "issued_permissions")
+    assert not (root / jev.ZONE_READ_CIPHERTEXT).exists(), "a drifted token was sealed anyway"
+    # A token whose scope is too narrow cannot read what the read must: the two GETs fail closed, at the route's stage,
+    # and no envelope is written — so the read never runs with a token that cannot do its job.
+    for status, stage_name in ((403, "access_apps_http_auth"), (401, "access_apps_http_auth")):
+        root, children, backend = fresh_root(), Children(), Backend()
+        assert operate_zone(root, children, backend, ZONE_VALUES, ZoneApi(status)) == (None, stage_name)
+        assert not (root / jev.ZONE_READ_CIPHERTEXT).exists(), "an unreadable token was sealed anyway"
+
+
+def test_zone_read_token_root() -> None:
+    # The token's root is its own file, declares the token by permission-group name (never a hand-copied id), and the
+    # versa root does not declare it: the separation the closed plan depends on.
+    source = (ROOT / jev.ZONE_READ_CONFIG).read_text(encoding="utf-8")
+    versa = (ROOT / jev.VERSA_CONFIG).read_text(encoding="utf-8")
+    assert 'resource "cloudflare_api_token" "zone_read"' in source
+    assert 'data "cloudflare_api_token_permission_groups_list" "all"' in source
+    assert 'group.name == "DNS Read"' in source and 'group.name == "Access: Apps and Policies Read"' in source
+    # No permission group is written as an id: both are read from the provider by name, so the declaration says what
+    # the token may do in words and the ids come from the API.
+    assert source.count("group.id") == 2 and source.count("permission_groups = [{ id =") == 2, source
+    assert "cloudflare_api_token" not in versa, "the versa root still declares the read's token"
+    assert '"DNS Read"' not in versa and "Zone Read" not in versa, "the versa root still names the read's permissions"
 
 
 def test_shared_variables() -> None:
@@ -491,6 +618,34 @@ def run(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[byt
     return subprocess.run(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
 
 
+def real_zone_read_token(tools: dict[str, str], work: Path) -> None:
+    # The token's root under the closure tofu with every network route closed: init and validate as the toolchain job
+    # runs them. It is not in the closed plan — its permission groups are a data-source read — and that is asserted as
+    # the negative: with the network closed a plan cannot resolve them, which is why the issuing dispatch plans it
+    # online instead (design plan §3 段 0, (i)).
+    root = work / "zone-read-token"
+    root.mkdir()
+    source = (ROOT / jev.ZONE_READ_CONFIG).read_text(encoding="utf-8")
+    assert source.count('  backend "http" {}\n') == 1 and 'version = "5.21.1"' in source
+    (root / "main.tf").write_text(source.replace('  backend "http" {}\n', ""), encoding="utf-8")
+    closed = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "NO_PROXY": ""}
+    home = work / "zone-read-home"
+    home.mkdir(mode=0o700)
+    env = jev.clean_env(tools, {**closed, "HOME": str(home), "TF_IN_AUTOMATION": "1", "TF_INPUT": "0"})
+    jev.tofu(tools, root, env, jev.default_runner, "init", "-input=false", "-no-color")
+    jev.tofu(tools, root, env, jev.default_runner, "validate", "-no-color")
+    lock = (root / ".terraform.lock.hcl").read_text(encoding="utf-8")
+    assert 'provider "registry.opentofu.org/cloudflare/cloudflare" {\n  version     = "5.21.1"' in lock, \
+        "the token root's provider is not 5.21.1"
+    try:
+        jev.tofu(tools, root, env, jev.default_runner, "plan", "-input=false", "-no-color", "-refresh=false",
+                 "-lock=false")
+    except jev.EnvsError:
+        pass
+    else:
+        raise AssertionError("the closed plan resolved the API; the exclusion from it would not be needed")
+
+
 def real_roundtrip(bin_dir: str, keygen_bin: str) -> None:
     # The closure git, terraform-backend-git, tofu and sops against a loopback Git server: the production functions
     # create the missing ref once, serve it, keep only encrypted state on it, release the lock and seal the envelope.
@@ -526,6 +681,7 @@ def real_roundtrip(bin_dir: str, keygen_bin: str) -> None:
         assert set(created) == {"refs/heads/tofu-state"}
         assert jev.ensure_state_ref(root, tools, jev.default_runner, home, backend) == "PRESENT" and refs() == created
         real_versa_root(tools, work, home)
+        real_zone_read_token(tools, work)
         fixture = work / "root"
         fixture.mkdir()
         (fixture / "main.tf").write_text(ROOT_FIXTURE + "\n" + access_variable(), encoding="utf-8")
@@ -596,6 +752,9 @@ def main() -> None:
         test_red()
         test_contract()
         test_shared_variables()
+        test_zone_read_token_root()
+        test_zone_read_token()
+        test_zone_read_token_gate()
         test_main()
         if args.tools is None:
             print("real versa roundtrip: NOT RUN (the check workflow runs it with --tools and --age-keygen)")

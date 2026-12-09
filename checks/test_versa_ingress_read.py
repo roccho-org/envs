@@ -106,8 +106,11 @@ def main() -> None:
     assert read.ingress_names(nested + "\n" + read.RECORD_DERIVATION) == ["rent-oci.roccho.com",
                                                                          "rent-sandbox.roccho.com", "versa-ssh.roccho.com"]
     refused(lambda: read.ingress_names('locals {\n  ssh = "no-dot"\n}\n'), "no ingress name")
-    refused(lambda: read.ingress_names('locals {\n  ssh = "a.roccho.com"\n}\nlocals {\n  ssh = "b.roccho.com"\n}\n'),
+    # One locals block is the declaration: a root that splits its names over two blocks is refused (a second block is a
+    # second place), and so is a root with none.
+    refused(lambda: read.ingress_names('locals {\n  ssh = "a.roccho.com"\n}\nlocals {\n  other = "x"\n}\n'),
             "no single locals block")
+    refused(lambda: read.ingress_names('resource "x" "y" {}\n'), "no single locals block")
     # The real roots: each declaration is one file, and a root that stops deriving its entrance from its locals is
     # refused. The declared side is the union of both roots (R1: a name has one place in source).
     sources, names = read.declared(ROOT)
@@ -233,8 +236,9 @@ def main() -> None:
     stage_declared = [name for name in today_declared if name != "rent-oci.roccho.com"]
     world = sorted(set(today_declared) | {"g6i3.roccho.com"})
     assert len(today_declared) == 6 and len(stage_declared) == 5 and len(world) == 7, (today_declared, stage_declared, world)
-    previous = {name: os.environ.get(name) for name in jev.VERSA_INGRESS_INPUTS}
-    os.environ.update(dict(zip(jev.VERSA_INGRESS_INPUTS, (TOKEN, ACCOUNT, ZONE))))
+    slots = jev.VERSA_INGRESS_COORDINATES + (jev.VERSA_INGRESS_TOKEN,)
+    previous = {name: os.environ.get(name) for name in slots}
+    os.environ.update(dict(zip(slots, (ACCOUNT, ZONE, TOKEN))))
     original_api = jev.default_api
     jev.default_api = stand_in([app(name) for name in world], [tunnel(name) for name in world])
     try:
@@ -264,8 +268,11 @@ def main() -> None:
         # inputs are absent or not of their shape — the receipt says REFUSED and names them, and it is written, so the
         # run's artifact exists. Its values, the token's and the zone's are not in it.
         receipt = cli / "refused.json"
-        for absent in (("VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID"), ("VERSA_CLOUDFLARE_API_TOKEN",),
-                       ("CLOUDFLARE_ZONE_ID",)):
+        # Without the stand-in token the read needs the apply's envelope and the key that opens it; a copy of the tree has
+        # neither, so each case below names exactly what it lacks.
+        os.environ.pop(jev.VERSA_INGRESS_TOKEN, None)
+        os.environ.setdefault(jev.ZONE_READ_KEY, "AGE-SECRET-KEY-1TEST")
+        for absent in (("CLOUDFLARE_ZONE_ID",), ("SOPS_AGE_KEY",)):
             kept = {name: os.environ.pop(name) for name in absent}
             try:
                 code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(receipt)])
@@ -273,13 +280,17 @@ def main() -> None:
                 os.environ.update(kept)
             assert code == 1, (absent, code)
             value = json.loads(receipt.read_text(encoding="utf-8"))
-            assert value["status"] == "REFUSED" and value["missing"] == sorted(absent), (absent, value)
+            expected = sorted(set(absent) | {"ciphertexts/dev-zone-read.sops.yaml"})
+            assert value["status"] == "REFUSED" and value["missing"] == expected, (absent, value)
             assert value["reason"] == "inputs" and value["effect"] == "NONE", value
             dumped = json.dumps(value)
             for secret in (TOKEN, ACCOUNT, ZONE):
                 assert secret not in dumped, (absent, secret)
-            print("VERSA_INGRESS_REFUSED=" + "+".join(absent) + f" exit {code}, missing "
-                  + ", ".join(sorted(absent)) + ", receipt written")
+            print("VERSA_INGRESS_REFUSED=no-token+" + "+".join(absent) + f" exit {code}, missing "
+                  + ", ".join(expected) + ", receipt written")
+        # and a tree that has the envelope, the key and the coordinates but no sops to open it with: the refusal names
+        # the stage, and the receipt is still written.
+        os.environ[jev.VERSA_INGRESS_TOKEN] = TOKEN
         # and a refusal from the zone (403) writes one too, with its closed reason and no missing names.
         jev.default_api = lambda method, path, token, body: (403, {"success": False})
         code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(receipt)])
@@ -305,8 +316,9 @@ def main() -> None:
                 os.environ[name] = value
 
     # The entry over the real tree: the same declaration, from the same environment slots, and nothing secret in it.
-    previous = {name: os.environ.get(name) for name in jev.VERSA_INGRESS_INPUTS}
-    os.environ.update(dict(zip(jev.VERSA_INGRESS_INPUTS, (TOKEN, ACCOUNT, ZONE))))
+    slots = jev.VERSA_INGRESS_COORDINATES + (jev.VERSA_INGRESS_TOKEN,)
+    previous = {name: os.environ.get(name) for name in slots}
+    os.environ.update(dict(zip(slots, (ACCOUNT, ZONE, TOKEN))))
     try:
         progress = {}
         value = jev.versa_ingress_drift(ROOT, api=stand_in([app(name) for name in names], [tunnel(name) for name in names]),
@@ -318,13 +330,21 @@ def main() -> None:
         # A slot the plane does not declare, a token of the wrong shape and a live value in the tree all stop it.
         os.environ["VERSA_STATE_PASSPHRASE"] = secrets.token_hex(32)
         jev.versa_ingress_drift(ROOT, api=stand_in([], []))  # an undeclared slot is not this read's
-        os.environ[jev.VERSA_INGRESS_INPUTS[0]] = "bad token"
+        os.environ[jev.VERSA_INGRESS_TOKEN] = "bad token"
+        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "token shape is invalid")
+        os.environ[jev.VERSA_INGRESS_TOKEN] = TOKEN
+        os.environ["CLOUDFLARE_ZONE_ID"] = "short"
         refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "missing its inputs")
-        assert jev.versa_ingress_missing() == ["VERSA_CLOUDFLARE_API_TOKEN"]
-        os.environ[jev.VERSA_INGRESS_INPUTS[0]] = TOKEN
-        os.environ[jev.VERSA_INGRESS_INPUTS[2]] = "short"
+        assert jev.versa_ingress_missing(ROOT) == ["CLOUDFLARE_ZONE_ID"]
+        os.environ["CLOUDFLARE_ZONE_ID"] = ZONE
+        # without a stand-in token, the read needs the apply's envelope and the key that opens it
+        os.environ.pop(jev.VERSA_INGRESS_TOKEN)
+        os.environ.pop(jev.ZONE_READ_KEY, None)
+        assert jev.versa_ingress_missing(ROOT) == ["ciphertexts/dev-zone-read.sops.yaml", "SOPS_AGE_KEY"], \
+            jev.versa_ingress_missing(ROOT)
+        os.environ[jev.ZONE_READ_KEY] = "AGE-SECRET-KEY-1TEST"
         refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "missing its inputs")
-        assert jev.versa_ingress_missing() == ["CLOUDFLARE_ZONE_ID"]
+        os.environ[jev.VERSA_INGRESS_TOKEN] = TOKEN
     finally:
         for name, value in previous.items():
             if value is None:

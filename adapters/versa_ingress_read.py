@@ -57,11 +57,11 @@ def refused(progress: dict[str, str], route: str, reason: str, message: str) -> 
 
 
 def ingress_names(source: str) -> list[str]:
-    """The names the versa root declares: every DNS name in its `locals`, sorted and without a duplicate."""
+    """The names the root declares: every DNS name in its one `locals` block, sorted and without a duplicate."""
     blocks = LOCALS.findall(source)
-    require(len(blocks) == 1 and blocks[0].strip() != "", "the versa root declares no single locals block")
+    require(len(blocks) == 1 and blocks[0].strip() != "", "the root declares no single locals block")
     names = sorted({value for value in QUOTED.findall(blocks[0]) if DNS_NAME.fullmatch(value) is not None})
-    require(1 <= len(names) <= MAX_NAMES, "the versa root declares no ingress name")
+    require(1 <= len(names) <= MAX_NAMES, "the root declares no ingress name")
     return names
 
 

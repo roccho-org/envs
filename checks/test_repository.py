@@ -961,6 +961,11 @@ def main() -> None:
     expect_red(replace_text(linode, "environment: dev-projection", "environment: dev-authoring"))
     expect_red(replace_text(linode, "${{ secrets.LINODE_API_TOKEN }}", "${{ secrets.CLOUDFLARE_API_TOKEN }}"))
     expect_red(replace_text(linode, f"{entry} linode-read-probe", f"{entry} rent-tunnel"))
+    # The ingress read's own plane is a read-only probe plane too, and the apply's plane does not carry its token.
+    expect_red(mutate_plane("dev.ingress-read", lambda row: row.update({"migration_state": "ACTIVE",
+                                                                       "active_github_environment": "dev-projection"})))
+    expect_red(mutate_plane("dev.versa-root", lambda row: row["required_secrets"].append(
+        {"name": "CLOUDFLARE_ZONE_READ_TOKEN", "type": "opaque", "lifecycle": "persistent"})))
     expect_red(mutate_plane("dev.linode-read-probe", lambda row: row["required_secrets"][0].update(
         {"lifecycle": "one_shot_ingress"})))
 
@@ -1328,6 +1333,17 @@ def main() -> None:
                             "VERSA_ACCESS_EMAIL: ${{ secrets.VERSA_ACCESS_EMAIL }}"))
     expect_red(mutate_plane("dev.versa-root", lambda row: row["required_secrets"][-1].update({"name": "VERSA_ACCESS_EMAIL"})))
     expect_red(replace_text(versa, "${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
+    # The read's token's own root (design plan §3 段 0, (0b)): the separation from the versa root, the permission name it
+    # declares, and the issuing job that is the only place the issuer is read are each RED when broken.
+    zone_read_root = "providers/dev-zone-read-token/main.tf"
+    expect_red(replace_text(zone_read_root, 'group.name == "DNS Read"', 'group.name == "Zone Read"'))
+    expect_red(replace_text(zone_read_root, 'resource "cloudflare_api_token" "zone_read" {', 'resource "null_resource" "zone_read" {'))
+    expect_red(replace_text(versa, "          CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}\n", ""))
+    expect_red(replace_text(versa, "versa-zone-read-token'\n", "versa-root'\n"))
+    expect_red(replace_text(versa, '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml\n',
+                            '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml contracts/environments.jsonl\n'))
+    # The read's key is the one it opens its envelope with; another secret's slot is RED.
+    expect_red(replace_text(versa, "${{ secrets.SOPS_AGE_KEY }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
     expect_red(replace_text(versa, "          GITHUB_TOKEN: ${{ github.token }}\n", ""))
     expect_red(replace_text(versa, "          GH_TOKEN: ${{ github.token }}\n", "          GH_TOKEN: ${{ github.token }}\n"
                             "          GITHUB_TOKEN: ${{ github.token }}\n"))
@@ -1366,6 +1382,9 @@ def main() -> None:
                             "    needs: drift\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n"))
     expect_red(replace_text(versa, post, "      - name: Read the zone's entrances against the declaration after the apply\n"
                                          "        env:\n          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}\n"))
+    # The read has its own token; mapping the apply's would stop it whenever no dispatch is being prepared.
+    expect_red(replace_text(versa, post, "      - name: Read the zone's entrances against the declaration after the apply\n"
+                                         "        env:\n          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}\n"))
     expect_red(replace_text(versa, "versa-ingress-drift --gate --output", "versa-ingress-drift --output"))
     expect_red(replace_text(versa, "  schedule:\n    - cron: '17 4 * * *'\n", ""))
     expect_red(replace_text(versa, "      - name: Keep the closed ingress receipt\n        if: always()\n"
@@ -1402,10 +1421,16 @@ def main() -> None:
                             '        "TF_VAR_service_token_duration": inputs["RENT_SERVICE_TOKEN_DURATION"],'))
     expect_red(replace_text(versa_root, 'policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"',
                             'policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"'))
-    # versa's HTTP entry keeps the <host>-<logical name> form: no bare versa.roccho.com, no Access name back to versa.
+    # versa's HTTP entry keeps the <host>-<logical name> form: no bare versa.roccho.com, no Access name back to versa,
+    # and no second locals block: the names are one declaration, and the read refuses a root that splits them.
     expect_red(replace_text(versa_root, '  http      = "versa-base.roccho.com"\n', '  http      = "versa.roccho.com"\n'))
+    # A second `locals` block splits the declaration, and the read refuses a root whose names are not one block; the
+    # oracle holds the same rule, so such a tree is RED here whatever it holds (a name, or nothing at all).
     expect_red(replace_text(versa_root, 'precedence = 1 }]\n}\n\ndata ', 'precedence = 1 }]\n}\n\n'
                             'locals {\n  legacy = "versa.roccho.com"\n}\n\ndata '))
+    expect_red(replace_text(versa_root, 'precedence = 1 }]\n}\n\ndata ', 'precedence = 1 }]\n}\n\n'
+                            'locals {\n  legacy = 1\n}\n\ndata '))
+    expect_red(replace_text(rent_path, 'locals {\n', 'locals {\n  legacy = 1\n}\n\nlocals {\n'))
     expect_red(replace_text(versa_root, 'resource "cloudflare_zero_trust_access_policy" "http" {\n  account_id = var.account_id\n'
                             '  name       = "versa-base"\n', 'resource "cloudflare_zero_trust_access_policy" "http" {\n'
                             '  account_id = var.account_id\n  name       = "versa"\n'))

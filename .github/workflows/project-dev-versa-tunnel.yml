@@ -7,6 +7,11 @@ on:
         description: Exact accepted canonical source SHA for the one apply run
         type: string
         required: true
+      issue_zone_read_token:
+        description: Issue the read's Cloudflare token from its own root (the issuer token is placed for this run only)
+        type: choice
+        options: ['no', 'yes']
+        default: 'no'
   # The daily read (ingress R1): the zone's entrances against this root's declaration, on the canonical branch's tip.
   # A scheduled run carries no dispatch inputs, so only the drift job's own gate runs it.
   schedule:
@@ -119,7 +124,7 @@ jobs:
       # handoff above waits on it — a difference here is what the next apply (or the person reading this run) resolves.
       - name: Read the zone's entrances against the declaration after the apply
         env:
-          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-ingress-drift --gate --output "$RUNNER_TEMP/versa-ingress.json"'
@@ -130,6 +135,101 @@ jobs:
         with:
           name: envs-versa-ingress-${{ github.sha }}
           path: ${{ runner.temp }}/versa-ingress.json
+
+  issue-zone-read-token:
+    # The one dispatch that issues the read's token (design plan §3 段 0, (0b)): the small root
+    # `providers/dev-zone-read-token` is planned and applied online, with the issuer token placed for this run alone —
+    # a token whose only permission is the one that creates tokens, read by this job and nothing else. The token it
+    # creates is sealed to the read's one recipient and handed off as a PR; CI only validates that root, because its
+    # permission groups are a plan-time read of the API and the closed plan cannot make it.
+    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'yes' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: dev-projection
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout exact canonical revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Obtain provided effect artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVS_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          echo "platform: $ImageOS $ImageVersion"
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          auth="Authorization: Bearer $GH_TOKEN"
+          art="$(mktemp -d)"
+          curl -fsSL -H "$auth" -o "$art/list.json" "$api/artifacts?name=envs-effect-$ENVS_SOURCE_SHA&per_page=100"
+          jq -e '[.artifacts[] | select(.expired | not)] | length == 1 and (.[0].digest | test("^sha256:[0-9a-f]{64}$"))' "$art/list.json" >/dev/null
+          jq '[.artifacts[] | select(.expired | not)][0]' "$art/list.json" >"$art/artifact.json"
+          id="$(jq -r '.id' "$art/artifact.json")"
+          digest="$(jq -r '.digest' "$art/artifact.json")"
+          run_id="$(jq -r '.workflow_run.id' "$art/artifact.json")"
+          curl -fsSL -H "$auth" -o "$art/run.json" "$api/runs/$run_id"
+          jq -e --arg sha "$ENVS_SOURCE_SHA" --arg branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" --arg repo "$GITHUB_REPOSITORY" --arg current "$GITHUB_RUN_ID" \
+            '.path == ".github/workflows/check.yml" and .head_sha == $sha and .head_branch == $branch and .repository.full_name == $repo and .head_repository.full_name == $repo and ((.id | tostring) == $current or (.event == "push" and .conclusion == "success"))' \
+            "$art/run.json" >/dev/null
+          curl -fsSL -H "$auth" -o "$art/envs-effect.zip" "$api/artifacts/$id/zip"
+          echo "${digest#sha256:}  $art/envs-effect.zip" | sha256sum -c -
+          unzip -q "$art/envs-effect.zip" -d "$art/content"
+          test "$(ls -A "$art/content")" = envs-effect.tar
+          test "$(tar -xOf "$art/content/envs-effect.tar" SOURCE)" = "$ENVS_SOURCE_SHA"
+          entry="$(tar -xOf "$art/content/envs-effect.tar" ENTRY)"
+          [[ "$entry" =~ ^/nix/store/[0-9a-z]{32}-envs-effect-toolchain/bin/envs-effect$ ]]
+          sudo mkdir -p /nix/store
+          sudo tar -x -C / -f "$art/content/envs-effect.tar" nix/store
+          test -x "$entry"
+          echo "artifact: run=$run_id id=$id digest=$digest entry=$entry"
+          echo "ENVS_EFFECT_BIN=${entry%/envs-effect}" >>"$GITHUB_ENV"
+          echo "ENVS_EFFECT_DIGEST=$digest" >>"$GITHUB_ENV"
+          echo "ENVS_EFFECT_ZIP=$art/envs-effect.zip" >>"$GITHUB_ENV"
+
+      - name: Record effect toolchain identity
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" toolchain'
+
+      # Standard OpenTofu applies the token's own root on its own state path in the same encrypted ref; the refresh-only
+      # plan after it answers whether the token the API holds still has exactly the declared policies. The token stays
+      # in this process and leaves it only as the sealed envelope for the read's one recipient.
+      - name: Issue the read's token and seal its envelope
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}
+          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          ZONE_READ_AGE_RECIPIENT: ${{ vars.ZONE_READ_AGE_RECIPIENT }}
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-zone-read-token'
+
+      - name: Verify candidate tree
+        run: '"$ENVS_EFFECT_BIN/python3" -I checks/repository.py'
+
+      - name: Open ciphertext handoff PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tool="$ENVS_EFFECT_BIN"
+          branch="handoff/dev-zone-read-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          "$tool/git" switch -c "$branch"
+          "$tool/git" add ciphertexts/dev-zone-read.sops.yaml
+          "$tool/git" diff --cached --check
+          "$tool/git" config user.name "roccho"
+          "$tool/git" config user.email "40359643+roccho-dev@users.noreply.github.com"
+          "$tool/git" commit -m "chore: hand off the dev zone read token ciphertext"
+          "$tool/git" push origin "HEAD:refs/heads/$branch"
+          "$tool/gh" pr create \
+            --base proposals \
+            --head "$branch" \
+            --title "chore: hand off the dev zone read token ciphertext" \
+            --body "Generated by the manual issuing dispatch. Contains the read's Cloudflare token, sealed for the read's one age recipient, with no plaintext value, API token, state key or private age identity. The token's policies are the declaration in its own root, and placement and the first read are not proven here."
 
   drift:
     # Ingress R1, read-only: the zone's entrances (an Access application and a name whose record is a tunnel's CNAME)
@@ -195,7 +295,7 @@ jobs:
       # whole word, public names only: no token, account, zone identifier or response body.
       - name: Read the zone's entrances against the declaration and stop on a difference
         env:
-          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-ingress-drift --gate --output "$RUNNER_TEMP/versa-ingress.json"'
