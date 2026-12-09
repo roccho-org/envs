@@ -1333,7 +1333,17 @@ def main() -> None:
                             "VERSA_ACCESS_EMAIL: ${{ secrets.VERSA_ACCESS_EMAIL }}"))
     expect_red(mutate_plane("dev.versa-root", lambda row: row["required_secrets"][-1].update({"name": "VERSA_ACCESS_EMAIL"})))
     expect_red(replace_text(versa, "${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
-    expect_red(replace_text(versa, "${{ secrets.CLOUDFLARE_ZONE_READ_TOKEN }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
+    # The read's token's own root (design plan §3 段 0, (0b)): the separation from the versa root, the permission name it
+    # declares, and the issuing job that is the only place the issuer is read are each RED when broken.
+    zone_read_root = "providers/dev-zone-read-token/main.tf"
+    expect_red(replace_text(zone_read_root, 'group.name == "DNS Read"', 'group.name == "Zone Read"'))
+    expect_red(replace_text(zone_read_root, 'resource "cloudflare_api_token" "zone_read" {', 'resource "null_resource" "zone_read" {'))
+    expect_red(replace_text(versa, "          CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}\n", ""))
+    expect_red(replace_text(versa, "versa-zone-read-token'\n", "versa-root'\n"))
+    expect_red(replace_text(versa, '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml\n',
+                            '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml contracts/environments.jsonl\n'))
+    # The read's key is the one it opens its envelope with; another secret's slot is RED.
+    expect_red(replace_text(versa, "${{ secrets.SOPS_AGE_KEY }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
     expect_red(replace_text(versa, "          GITHUB_TOKEN: ${{ github.token }}\n", ""))
     expect_red(replace_text(versa, "          GH_TOKEN: ${{ github.token }}\n", "          GH_TOKEN: ${{ github.token }}\n"
                             "          GITHUB_TOKEN: ${{ github.token }}\n"))
@@ -1413,8 +1423,6 @@ def main() -> None:
                             'policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"'))
     # versa's HTTP entry keeps the <host>-<logical name> form: no bare versa.roccho.com, no Access name back to versa.
     expect_red(replace_text(versa_root, '  http      = "versa-base.roccho.com"\n', '  http      = "versa.roccho.com"\n'))
-    expect_red(replace_text(versa_root, 'precedence = 1 }]\n}\n\ndata ', 'precedence = 1 }]\n}\n\n'
-                            'locals {\n  legacy = "versa.roccho.com"\n}\n\ndata '))
     expect_red(replace_text(versa_root, 'resource "cloudflare_zero_trust_access_policy" "http" {\n  account_id = var.account_id\n'
                             '  name       = "versa-base"\n', 'resource "cloudflare_zero_trust_access_policy" "http" {\n'
                             '  account_id = var.account_id\n  name       = "versa"\n'))

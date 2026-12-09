@@ -207,7 +207,9 @@ THIRD_PARTY_NOTICES.md
 | `dev-projection/RENT_STATE_BUCKET` | variable | opaque | persistent |
 | `dev-projection/RENT_STATE_KEY` | variable | opaque | persistent |
 | `dev-projection/RENT_CLIENT_AGE_RECIPIENT` | variable | age_recipient | persistent |
-| `dev-projection/CLOUDFLARE_ZONE_READ_TOKEN` | secret | opaque | persistent |
+| `dev-projection/SOPS_AGE_KEY` | secret | age_identity | persistent |
+| `dev-projection/ZONE_READ_AGE_RECIPIENT` | variable | age_recipient | persistent |
+| `dev-projection/CLOUDFLARE_TOKEN_ISSUER` | secret | opaque | transient |
 | `dev-projection/VERSA_CLOUDFLARE_API_TOKEN` | secret | opaque | persistent |
 | `dev-projection/VERSA_STATE_PASSPHRASE` | secret | opaque | persistent |
 | `dev-projection/VERSA_ACCESS_EMAILS` | secret | opaque | persistent |
@@ -586,16 +588,26 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   world that differs from its declaration, so a gate in front of it would stop the one change that clears the
   difference (the stage that drops `local.rent.oci` could never run). Both runs pass `--gate`, so a difference is RED.
 - The receipt is written **in every case**, and its `status` says which: `GREEN` (no difference), `RED` (the difference's
-  lines) or `REFUSED` — the read could not be made, and the names of the inputs it lacks are there (`missing`, with a
-  closed `reason` such as `access_apps_http_auth`), never their values. Its two inputs are the Environment's
-  `CLOUDFLARE_ZONE_READ_TOKEN` (a read-only token: Zone:Read and Access:Read) and `CLOUDFLARE_ZONE_ID` (with the shared
-  `CLOUDFLARE_ACCOUNT_ID` for the Access applications). The read never maps the apply's `VERSA_CLOUDFLARE_API_TOKEN`: that
-  one is placed in `dev-projection` for the dispatch that applies and is not kept there between dispatches, so a read that
-  mapped it would stop whenever no apply is being prepared. While the read token is not placed, the read is REFUSED and R1
-  cannot be called true, and placing it is not this repository's agent's step. The artifact step keeps the receipt when it exists
-  and never fails for want of one (`No files were found` is not a red anyone can act on). Tests:
-  `checks/test_versa_ingress_read.py` (both roots' declarations, today's world, the world that drops `local.rent.oci`, a
-  refusal from the zone, and each missing input).
+  lines) or `REFUSED` — the read could not be made, and the names of what it lacks are there (`missing`, with a closed
+  `reason` such as `access_apps_http_auth`), never their values.
+- **The read's token is declared, issued and sealed, in a root of its own.** `providers/dev-zone-read-token/main.tf`
+  declares a `cloudflare_api_token` (`versa-zone-read`: `DNS Read` on this zone and `Access: Apps and Policies Read` — the
+  two GETs the read takes, and nothing that writes). It is a separate root from the versa root because its permission
+  groups are resolved from the provider by name at plan time (a data source read), and the versa root is proved by a plan
+  with the network closed; this root is planned and applied online by the issuing dispatch alone (`versa-zone-read-token`,
+  the `issue_zone_read_token` input of `project-dev-versa-tunnel.yml`), and CI only validates it. Its own state path
+  (`state/dev-zone-read-token.json`) sits on the same encrypted ref and passphrase as the versa root. After the apply, a
+  refresh-only plan answers whether the token the API holds still has exactly the declared policies, and the entry seals
+  it into `ciphertexts/dev-zone-read.sops.yaml` for the recipient named by `ZONE_READ_AGE_RECIPIENT`: one envelope, one
+  recipient. The read opens that envelope with the Environment's `SOPS_AGE_KEY` and never maps the apply's
+  `VERSA_CLOUDFLARE_API_TOKEN`. What remains hand-placed on Cloudflare's side is one root token whose only permission is
+  the one that creates tokens: the User keeps it, and it is placed as `CLOUDFLARE_TOKEN_ISSUER` in `dev-projection` for the
+  issuing dispatch, then removed — no token lives in an Environment between dispatches. While the envelope is absent, the
+  read is `REFUSED` with `ciphertexts/dev-zone-read.sops.yaml` in `missing`, and R1 cannot be called true. The artifact
+  step keeps the receipt when it exists and never fails for want of one (`No files were found` is not a red anyone can
+  act on). Tests: `checks/test_versa_ingress_read.py` (both roots' declarations, today's world, the world that drops
+  `local.rent.oci`, a refusal from the zone, and each missing input) and `checks/test_versa_root.py` (the closed plan of
+  the versa root, and the validate-only reading of the token's root).
 
 - Secrets reach only the OpenTofu and SOPS children, by environment; the root output exists only in captured process memory. No value enters argv, the outer log, the result JSON, a plain file, a PR or an artifact; a failure prints `RENT_ROOT=RED: <kind> at <stage>`, nothing else.
 - `RENT_STATE_PASSPHRASE` must be 64 lowercase hex characters, the format `secrets.token_hex(32)` produces. That is a format check, not proof of strength or of a recoverable copy: the owner keeps its recovery custody, the name `k0` is fixed for the state's life, and rotation is not part of this entry.

@@ -166,6 +166,9 @@ EFFECT_WORKFLOWS = {
 }
 RENT_CONFIG = "providers/dev-rent-cloudflare/main.tf"
 VERSA_CONFIG = "providers/dev-versa-cloudflare/main.tf"
+# The small root that issues the read's token (design plan §3 段 0, (0b)): a root of its own because its permission
+# groups are a plan-time data source, and the versa root is proved by a plan with the network closed.
+ZONE_READ_CONFIG = "providers/dev-zone-read-token/main.tf"
 # R1-min: the versa root reads the dev-projection shared Cloudflare coordinates under their one name; the retired
 # VERSA_-prefixed copies of them must not come back, as a slot or as a fallback. The service token lifetime is a
 # per-token security policy: it stays versa's own VERSA_SERVICE_TOKEN_DURATION and must not be promoted to a shared
@@ -252,6 +255,7 @@ CIPHERTEXTS = {
     "ciphertexts/dev-jev-api.sops.yaml", "ciphertexts/dev-rent-tunnel.sops.yaml", "ciphertexts/dev-jev-api.oci-dev.sops.yaml",
     "ciphertexts/dev-rent-client.sops.yaml",
     "ciphertexts/dev-versa-cloudflare.sops.yaml",
+    "ciphertexts/dev-zone-read.sops.yaml",
     "ciphertexts/dev-opencode-go.versapro-own-oci.sops.yaml",
     "ciphertexts/dev-opencode-go.rent.sops.yaml",
     "ciphertexts/dev-opencode-go.rent-oci.sops.yaml",
@@ -413,7 +417,7 @@ def check_shape(root: Path) -> None:
         require(bool(ciphertexts) and set(ciphertexts) <= CIPHERTEXTS, f"unexpected ciphertexts: {ciphertexts}")
 
     providers = sorted(path.relative_to(root).as_posix() for path in (root / "providers").rglob("*") if path.is_file())
-    require(providers == [RENT_CONFIG, VERSA_CONFIG],
+    require(providers == [RENT_CONFIG, VERSA_CONFIG, ZONE_READ_CONFIG],
             f"unexpected provider files (state or lock files are never committed): {providers}")
     for retired in RETIRED_PATHS:
         require(not (root / retired).exists(), f"retired probe/state-proof path survives: {retired}")
@@ -958,8 +962,10 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
         if name == "project-dev-jev-api.yml":
             declared |= declared_inputs(environments["dev.pi-opencode-projection"])
         if name == "project-dev-versa-tunnel.yml":
-            # The apply reads its own plane's inputs; the ingress read (in the same workflow) reads its own plane's.
+            # The apply reads its own plane's inputs; the ingress read (in the same workflow) reads its own plane's; and
+            # the issuing job reads the issuing root's, which is a third plane in the same workflow.
             declared |= declared_inputs(environments["dev.ingress-read"])
+            declared |= declared_inputs(environments["dev.zone-read-token"])
         if name == "probe-dev-mail-routing.yml":
             # P v2 explicitly permits this ONE existing non-secret account
             # locator at the native vars-to-runtime boundary. It is not a
@@ -1067,18 +1073,20 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     # keeps only its closed receipt; the apply job runs the same read after itself, and nothing runs in front of it.
     versa = texts["project-dev-versa-tunnel.yml"]
     versa_jobs = versa[versa.find("\njobs:\n"):]
-    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa_jobs) == ["project", "drift"],
-            "versa workflow must hold the apply job, then the ingress read's job")
-    project_job = versa_jobs[versa_jobs.index("\n  project:\n"):versa_jobs.index("\n  drift:\n")]
+    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa_jobs) == ["project", "issue-zone-read-token", "drift"],
+            "versa workflow must hold the apply job, then the issuing job, then the ingress read's job")
+    project_job = versa_jobs[versa_jobs.index("\n  project:\n"):versa_jobs.index("\n  issue-zone-read-token:\n")]
+    issuing_job = versa_jobs[versa_jobs.index("\n  issue-zone-read-token:\n"):versa_jobs.index("\n  drift:\n")]
     drift = versa_jobs[versa_jobs.index("\n  drift:\n"):]
     require(versa.count(RENT_INSPECT_GATE) == 1
             and versa.find(RENT_INSPECT_GATE) < versa.find("    runs-on:") < versa.find("    environment: dev-projection\n")
-            and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", versa)) == {"expected_source_sha"}
+            and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", versa)) == {"expected_source_sha",
+                                                                              "issue_zone_read_token"}
             and versa.count(f"run: '{EFFECT_ENTRY} versa-root'\n") == 1
             and project_job.count("GITHUB_TOKEN") == 1 and "          GITHUB_TOKEN: ${{ github.token }}\n" in project_job
             and project_job.find("GITHUB_TOKEN") < project_job.find(f"{EFFECT_ENTRY} versa-root")
             and '"$tool/git" add ciphertexts/dev-versa-cloudflare.sops.yaml contracts/environments.jsonl\n' in versa
-            and versa.count('"$tool/git" add ') == 1,
+            and versa.count('"$tool/git" add ') == 2,
             "versa workflow must gate the native caller before its Environment, run only versa-root and hand off its envelope")
     # Nothing reads the zone before an apply: a name-changing apply always starts from a world that differs from its
     # declaration, so a gate in front of it would stop the change that clears the difference. The apply reads after
@@ -1097,6 +1105,15 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             and project_job.find(f"- name: {INGRESS_POST}\n") > project_job.find(f"{EFFECT_ENTRY} versa-root")
             and f"        {INGRESS_RUN}" in project_job[project_job.find(f"- name: {INGRESS_POST}\n"):],
             "the versa apply must read the zone after itself and its handoff, and nothing may precede it on a read")
+    # The issuing job (design plan §3 段 0, (0b)): a dispatch input of its own, the issuer token read only here and only
+    # for that run, the entry that applies the token's own root, and the handoff of its envelope alone.
+    require(f"    environment: {plane_environment}\n" in issuing_job
+            and issuing_job.find("    environment:") < issuing_job.find("    permissions:\n")
+            and f"run: '{EFFECT_ENTRY} versa-zone-read-token'\n" in issuing_job
+            and issuing_job.count("${{ secrets.") == 2 and issuing_job.count("${{ vars.") == 2
+            and '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml\n' in issuing_job
+            and "ZONE_READ" not in project_job and "CLOUDFLARE_TOKEN_ISSUER" not in project_job,
+            "the issuing job must run the token root alone and hand off its one envelope")
     require("  schedule:\n    - cron: '" in versa, "the ingress read must run on a schedule")
     require(drift.count(INGRESS_GATE) == 1 and drift.find(INGRESS_GATE) < drift.find("    runs-on:")
             < drift.find("    environment: dev-projection\n")
@@ -1124,11 +1141,13 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     post_step = project_job.split(f"  - name: {INGRESS_POST}\n")[1].split("      - name: ")[0]
     # The read has its own token (Zone:Read, Access:Read): the apply's is placed for a dispatch and is not kept in GitHub,
     # so a read that mapped it would stop whenever no apply is being prepared.
+    # The read maps the two coordinates and the age key that opens the envelope the apply sealed; it never maps the
+    # apply's token (placed only for a dispatch) and never a passphrase.
     require(all("VERSA_CLOUDFLARE_API_TOKEN" not in step for step in (daily_step, post_step))
             and all(set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", step))
-                == {"CLOUDFLARE_ZONE_READ_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"}
+                == {"SOPS_AGE_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"}
                 for step in (daily_step, post_step)),
-            "the ingress read maps the three slots it reads and no passphrase")
+            "the ingress read maps its two coordinates and the key that opens its envelope, and nothing else")
     # No fallback on a bound input: an Environment slot is mapped to itself alone. The jobs' own `if:` expressions may
     # hold one, so this reads the mapped lines rather than the whole file.
     mapped = [line for line in versa.splitlines() if line.startswith("          ")
@@ -1765,6 +1784,30 @@ def check_ingress_declaration(root: Path) -> None:
     # place would also hit sentences about other planes' applies, with a reason that is not the reader's.
 
 
+def check_zone_read_token(root: Path) -> None:
+    """The read's token is a declaration in source, in a root of its own, and the versa root does not declare it.
+
+    Design plan §3 段 0, (0b) (e1): the permission groups are read from the provider by name — never a hand-copied id,
+    whose meaning source cannot show — so this root is planned online by the issuing dispatch and CI only validates it.
+    The separation is what keeps the versa root's closed plan able to run.
+    """
+    source = (root / ZONE_READ_CONFIG).read_text(encoding="utf-8")
+    versa = (root / VERSA_CONFIG).read_text(encoding="utf-8")
+    require('resource "cloudflare_api_token" "zone_read"' in source, "the token root does not declare the read's token")
+    require('data "cloudflare_api_token_permission_groups_list" "all"' in source,
+            "the token root does not resolve its permission groups by name")
+    for name in ("DNS Read", "Access: Apps and Policies Read"):
+        require(f'group.name == "{name}"' in source, f"the token root does not declare the permission {name}")
+    # A permission group is named, never written as an id: an id in source would be a value whose meaning source cannot
+    # show, and a wrong-but-existing one would grant more than the declaration says.
+    require(re.search(r"\b[0-9a-f]{32}\b", source) is None, "the token root writes a permission group id")
+    require('jsonencode({ "com.cloudflare.api.account.zone.${var.zone_id}" = "*" })' in source,
+            "the token root's policies are not scoped to the one zone")
+    require('output "zone_read" {\n  sensitive = true' in source, "the token root's token output is not sensitive")
+    require("cloudflare_api_token" not in versa and "DNS Read" not in versa,
+            "the versa root declares the read's token: its closed plan cannot resolve the permission groups")
+
+
 def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = False) -> dict[str, Any]:
     check_shape(root)
     check_text(root)
@@ -1778,6 +1821,7 @@ def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = Fals
         adapter.validate_org_receipt(json.loads((root / adapter.ORG_HANDOFF).read_text(encoding="utf-8")))
     check_workflows(root, environments, author_target_inputs(adapter, contracts), adapter)
     check_ingress_declaration(root)
+    check_zone_read_token(root)
     check_toolchain(root, adapter)
     check_placement(root)
     check_readme(root, environments)
