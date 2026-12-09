@@ -1424,8 +1424,13 @@ def main() -> None:
     # versa's HTTP entry keeps the <host>-<logical name> form: no bare versa.roccho.com, no Access name back to versa,
     # and no second locals block: the names are one declaration, and the read refuses a root that splits them.
     expect_red(replace_text(versa_root, '  http      = "versa-base.roccho.com"\n', '  http      = "versa.roccho.com"\n'))
+    # A second `locals` block splits the declaration, and the read refuses a root whose names are not one block; the
+    # oracle holds the same rule, so such a tree is RED here whatever it holds (a name, or nothing at all).
     expect_red(replace_text(versa_root, 'precedence = 1 }]\n}\n\ndata ', 'precedence = 1 }]\n}\n\n'
                             'locals {\n  legacy = "versa.roccho.com"\n}\n\ndata '))
+    expect_red(replace_text(versa_root, 'precedence = 1 }]\n}\n\ndata ', 'precedence = 1 }]\n}\n\n'
+                            'locals {\n  legacy = 1\n}\n\ndata '))
+    expect_red(replace_text(rent_path, 'locals {\n', 'locals {\n  legacy = 1\n}\n\nlocals {\n'))
     expect_red(replace_text(versa_root, 'resource "cloudflare_zero_trust_access_policy" "http" {\n  account_id = var.account_id\n'
                             '  name       = "versa-base"\n', 'resource "cloudflare_zero_trust_access_policy" "http" {\n'
                             '  account_id = var.account_id\n  name       = "versa"\n'))

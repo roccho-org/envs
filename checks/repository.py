@@ -388,6 +388,15 @@ def load_adapter(root: Path):
     return module
 
 
+def load_ingress_read(root: Path):
+    path = root / "adapters/versa_ingress_read.py"
+    spec = importlib.util.spec_from_file_location("envs_versa_ingress_read", path)
+    require(spec is not None and spec.loader is not None, "cannot load the ingress read")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def check_shape(root: Path) -> None:
     actual = relative_files(root)
     missing = sorted(REQUIRED_FILES - actual)
@@ -1781,6 +1790,15 @@ def check_ingress_declaration(root: Path) -> None:
     # The read's place is held by the steps themselves (the apply job's own, after its handoff; the daily job's, schedule
     # only; no `needs`), not by the words around them: those are prose, and a list of phrases that describe the retired
     # place would also hit sentences about other planes' applies, with a reason that is not the reader's.
+    # The read's own rule for a root's names, held here too: one `locals` block is the declaration, and the read refuses
+    # a root that splits its names over several blocks. Without this the oracle passes such a tree and only the read
+    # refuses it at run time — a tree every check calls PASS that cannot do the read.
+    ingress = load_ingress_read(root)
+    for relative in (VERSA_CONFIG, RENT_CONFIG):
+        source = (root / relative).read_text(encoding="utf-8")
+        blocks = ingress.LOCALS.findall(source)
+        require(len(blocks) == 1 and blocks[0].strip() != "",
+                f"the read refuses {relative}: the root declares no single locals block")
 
 
 def check_zone_read_token(root: Path) -> None:
