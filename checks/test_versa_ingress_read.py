@@ -264,7 +264,7 @@ def main() -> None:
         # inputs are absent or not of their shape — the receipt says REFUSED and names them, and it is written, so the
         # run's artifact exists. Its values, the token's and the zone's are not in it.
         receipt = cli / "refused.json"
-        for absent in (("VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID"), ("VERSA_CLOUDFLARE_API_TOKEN",),
+        for absent in (("CLOUDFLARE_ZONE_READ_TOKEN", "CLOUDFLARE_ZONE_ID"), ("CLOUDFLARE_ZONE_READ_TOKEN",),
                        ("CLOUDFLARE_ZONE_ID",)):
             kept = {name: os.environ.pop(name) for name in absent}
             try:
@@ -320,7 +320,7 @@ def main() -> None:
         jev.versa_ingress_drift(ROOT, api=stand_in([], []))  # an undeclared slot is not this read's
         os.environ[jev.VERSA_INGRESS_INPUTS[0]] = "bad token"
         refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "missing its inputs")
-        assert jev.versa_ingress_missing() == ["VERSA_CLOUDFLARE_API_TOKEN"]
+        assert jev.versa_ingress_missing() == ["CLOUDFLARE_ZONE_READ_TOKEN"]
         os.environ[jev.VERSA_INGRESS_INPUTS[0]] = TOKEN
         os.environ[jev.VERSA_INGRESS_INPUTS[2]] = "short"
         refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "missing its inputs")

@@ -1328,6 +1328,7 @@ def main() -> None:
                             "VERSA_ACCESS_EMAIL: ${{ secrets.VERSA_ACCESS_EMAIL }}"))
     expect_red(mutate_plane("dev.versa-root", lambda row: row["required_secrets"][-1].update({"name": "VERSA_ACCESS_EMAIL"})))
     expect_red(replace_text(versa, "${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
+    expect_red(replace_text(versa, "${{ secrets.CLOUDFLARE_ZONE_READ_TOKEN }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
     expect_red(replace_text(versa, "          GITHUB_TOKEN: ${{ github.token }}\n", ""))
     expect_red(replace_text(versa, "          GH_TOKEN: ${{ github.token }}\n", "          GH_TOKEN: ${{ github.token }}\n"
                             "          GITHUB_TOKEN: ${{ github.token }}\n"))
@@ -1366,6 +1367,9 @@ def main() -> None:
                             "    needs: drift\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20\n"))
     expect_red(replace_text(versa, post, "      - name: Read the zone's entrances against the declaration after the apply\n"
                                          "        env:\n          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}\n"))
+    # The read has its own token; mapping the apply's would stop it whenever no dispatch is being prepared.
+    expect_red(replace_text(versa, post, "      - name: Read the zone's entrances against the declaration after the apply\n"
+                                         "        env:\n          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}\n"))
     expect_red(replace_text(versa, "versa-ingress-drift --gate --output", "versa-ingress-drift --output"))
     expect_red(replace_text(versa, "  schedule:\n    - cron: '17 4 * * *'\n", ""))
     expect_red(replace_text(versa, "      - name: Keep the closed ingress receipt\n        if: always()\n"

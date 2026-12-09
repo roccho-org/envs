@@ -207,6 +207,7 @@ THIRD_PARTY_NOTICES.md
 | `dev-projection/RENT_STATE_BUCKET` | variable | opaque | persistent |
 | `dev-projection/RENT_STATE_KEY` | variable | opaque | persistent |
 | `dev-projection/RENT_CLIENT_AGE_RECIPIENT` | variable | age_recipient | persistent |
+| `dev-projection/CLOUDFLARE_ZONE_READ_TOKEN` | secret | opaque | persistent |
 | `dev-projection/VERSA_CLOUDFLARE_API_TOKEN` | secret | opaque | persistent |
 | `dev-projection/VERSA_STATE_PASSPHRASE` | secret | opaque | persistent |
 | `dev-projection/VERSA_ACCESS_EMAILS` | secret | opaque | persistent |
@@ -587,8 +588,11 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
 - The receipt is written **in every case**, and its `status` says which: `GREEN` (no difference), `RED` (the difference's
   lines) or `REFUSED` — the read could not be made, and the names of the inputs it lacks are there (`missing`, with a
   closed `reason` such as `access_apps_http_auth`), never their values. Its two inputs are the Environment's
-  `VERSA_CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ZONE_ID`; while they are not placed, the read is REFUSED and R1 cannot be
-  called true, and placing them is not this repository's agent's step. The artifact step keeps the receipt when it exists
+  `CLOUDFLARE_ZONE_READ_TOKEN` (a read-only token: Zone:Read and Access:Read) and `CLOUDFLARE_ZONE_ID` (with the shared
+  `CLOUDFLARE_ACCOUNT_ID` for the Access applications). The read never maps the apply's `VERSA_CLOUDFLARE_API_TOKEN`: that
+  one is placed in `dev-projection` for the dispatch that applies and is not kept there between dispatches, so a read that
+  mapped it would stop whenever no apply is being prepared. While the read token is not placed, the read is REFUSED and R1
+  cannot be called true, and placing it is not this repository's agent's step. The artifact step keeps the receipt when it exists
   and never fails for want of one (`No files were found` is not a red anyone can act on). Tests:
   `checks/test_versa_ingress_read.py` (both roots' declarations, today's world, the world that drops `local.rent.oci`, a
   refusal from the zone, and each missing input).

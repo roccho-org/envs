@@ -138,6 +138,8 @@ VERSA_CONFIG = Path("providers/dev-versa-cloudflare/main.tf")
 VERSA_CIPHERTEXT = Path("ciphertexts/dev-versa-cloudflare.sops.yaml")
 VERSA_KEYS = ("VERSA_TUNNEL_TOKEN", "MUSE_ACCESS_CLIENT_ID", "MUSE_ACCESS_CLIENT_SECRET")
 VERSA_SECRETS = ("VERSA_CLOUDFLARE_API_TOKEN", "VERSA_STATE_PASSPHRASE", "VERSA_ACCESS_EMAILS")
+# The read's own token, declared beside them: read-only scope (Zone:Read, Access:Read) and its own name.
+VERSA_INGRESS_SECRETS = ("CLOUDFLARE_ZONE_READ_TOKEN",)
 # The emails the versa HTTP application admits (the owner and whoever they invite): one Secret holding one email or
 # several separated by commas or newlines (LF or CRLF). Each entry is trimmed and must be one plain ASCII address: a
 # local part of atext and dots, exactly one "@", and a domain of two or more letter/digit/hyphen labels. An empty entry
@@ -825,7 +827,8 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
         # lifetime (a per-token security policy) and handoff recipient (its storage boundary) its own Variables. Each
         # is one declared name: no fallback to another slot.
         VERSA_PLANE: {
-            "required_secrets": entries(*((name, "opaque", "persistent") for name in VERSA_SECRETS)),
+            # The apply's three Secrets, and the ingress read's own token: the read never maps the apply's.
+            "required_secrets": entries(*((name, "opaque", "persistent") for name in VERSA_SECRETS + VERSA_INGRESS_SECRETS)),
             "required_variables": entries(
                 ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
                 ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
@@ -2802,13 +2805,15 @@ def source_module(name: str):
 # stops the caller is the caller's: the daily read stops on it, and the read that runs beside an apply records it (a
 # difference between the declaration and the world is what that apply is about to change, so stopping it would stop the
 # change that resolves it).
-VERSA_INGRESS_INPUTS = ("VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID")
+# The read's own token (Zone:Read and Access:Read): the apply's is not kept in GitHub between dispatches, and a
+# comparison does not need to write. The account and the zone are the environment's shared coordinates.
+VERSA_INGRESS_INPUTS = ("CLOUDFLARE_ZONE_READ_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID")
 
 
 # The shapes the read's three slots must have. An absent or ill-formed one is not a difference in the world: the read
 # cannot be made, and the receipt says so by name (the design's stage 0: GREEN, RED, or REFUSED with the missing names).
 VERSA_INGRESS_SHAPES = {
-    "VERSA_CLOUDFLARE_API_TOKEN": BEARER,
+    "CLOUDFLARE_ZONE_READ_TOKEN": BEARER,
     "CLOUDFLARE_ACCOUNT_ID": CLOUDFLARE_ACCOUNT_ID,
     "CLOUDFLARE_ZONE_ID": CLOUDFLARE_ACCOUNT_ID,
 }
@@ -2834,7 +2839,7 @@ def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: 
     require(not missing, "versa ingress read is missing its inputs")
     token, account, zone = (os.environ[name] for name in VERSA_INGRESS_INPUTS)
     progress["stage"] = "secret_live"
-    reject_live_values(root, "VERSA_CLOUDFLARE_API_TOKEN", [token])
+    reject_live_values(root, "CLOUDFLARE_ZONE_READ_TOKEN", [token])
     progress["stage"] = "read"
     module = source_module("versa_ingress_read")
     try:

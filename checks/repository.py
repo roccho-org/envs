@@ -1119,8 +1119,11 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             and drift_rest.rfind("${{ secrets.") < drift_rest.find(f"- name: {INGRESS_STEPS[-1]}\n"),
             "the ingress read may keep its closed receipt and map its three inputs on its own step alone")
     post_step = project_job.split(f"  - name: {INGRESS_POST}\n")[1].split("      - name: ")[0]
-    require(all(set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", step))
-                == {"VERSA_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"}
+    # The read has its own token (Zone:Read, Access:Read): the apply's is placed for a dispatch and is not kept in GitHub,
+    # so a read that mapped it would stop whenever no apply is being prepared.
+    require(all("VERSA_CLOUDFLARE_API_TOKEN" not in step for step in (daily_step, post_step))
+            and all(set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", step))
+                == {"CLOUDFLARE_ZONE_READ_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"}
                 for step in (daily_step, post_step)),
             "the ingress read maps the three slots it reads and no passphrase")
     # No fallback on a bound input: an Environment slot is mapped to itself alone. The jobs' own `if:` expressions may
