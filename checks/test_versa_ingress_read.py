@@ -106,10 +106,11 @@ def main() -> None:
     assert read.ingress_names(nested + "\n" + read.RECORD_DERIVATION) == ["rent-oci.roccho.com",
                                                                          "rent-sandbox.roccho.com", "versa-ssh.roccho.com"]
     refused(lambda: read.ingress_names('locals {\n  ssh = "no-dot"\n}\n'), "no ingress name")
-    # A root may keep several locals blocks (a permission group beside the names): every DNS-shaped literal in all of
-    # them is a name, and a root with no locals at all is refused.
-    assert read.ingress_names('locals {\n  ssh = "a.roccho.com"\n}\nlocals {\n  other = "x"\n}\n') == ["a.roccho.com"]
-    refused(lambda: read.ingress_names('resource "x" "y" {}\n'), "no locals block")
+    # One locals block is the declaration: a root that splits its names over two blocks is refused (a second block is a
+    # second place), and so is a root with none.
+    refused(lambda: read.ingress_names('locals {\n  ssh = "a.roccho.com"\n}\nlocals {\n  other = "x"\n}\n'),
+            "no single locals block")
+    refused(lambda: read.ingress_names('resource "x" "y" {}\n'), "no single locals block")
     # The real roots: each declaration is one file, and a root that stops deriving its entrance from its locals is
     # refused. The declared side is the union of both roots (R1: a name has one place in source).
     sources, names = read.declared(ROOT)

@@ -591,18 +591,26 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   lines) or `REFUSED` — the read could not be made, and the names of what it lacks are there (`missing`, with a closed
   `reason` such as `access_apps_http_auth`), never their values.
 - **The read's token is declared, issued and sealed, in a root of its own.** `providers/dev-zone-read-token/main.tf`
-  declares a `cloudflare_api_token` (`versa-zone-read`: `DNS Read` on this zone and `Access: Apps and Policies Read` — the
-  two GETs the read takes, and nothing that writes). It is a separate root from the versa root because its permission
+  declares a `cloudflare_api_token` (`versa-zone-read`) whose two policies are the two endpoints the read actually takes and
+  nothing that writes: `GET /accounts/{account}/access/apps` gets `Access: Apps and Policies Read` scoped to the account,
+  and `GET /zones/{zone}/dns_records` gets `DNS Read` scoped to the zone. Each group is chosen by name **and** scope
+  (`Access: Apps and Policies Read` is in both tables), and a declaration that resolves no group stops at a precondition
+  before anything is issued. It is a separate root from the versa root because its permission
   groups are resolved from the provider by name at plan time (a data source read), and the versa root is proved by a plan
   with the network closed; this root is planned and applied online by the issuing dispatch alone (`versa-zone-read-token`,
   the `issue_zone_read_token` input of `project-dev-versa-tunnel.yml`), and CI only validates it. Its own state path
   (`state/dev-zone-read-token.json`) sits on the same encrypted ref and passphrase as the versa root. After the apply, a
   refresh-only plan answers whether the token the API holds still has exactly the declared policies, and the entry seals
   it into `ciphertexts/dev-zone-read.sops.yaml` for the recipient named by `ZONE_READ_AGE_RECIPIENT`: one envelope, one
-  recipient. The read opens that envelope with the Environment's `SOPS_AGE_KEY` and never maps the apply's
-  `VERSA_CLOUDFLARE_API_TOKEN`. What remains hand-placed on Cloudflare's side is one root token whose only permission is
+  recipient. Before the envelope is written, the entry reads the read's own two GETs with the issued token: a scope too
+  narrow fails closed there (`..._http_auth`), so the read never runs with a token that cannot do its job. The read opens
+  the envelope with the Environment's `SOPS_AGE_KEY` and never maps the apply's `VERSA_CLOUDFLARE_API_TOKEN`. What remains hand-placed on Cloudflare's side is one root token whose only permission is
   the one that creates tokens: the User keeps it, and it is placed as `CLOUDFLARE_TOKEN_ISSUER` in `dev-projection` for the
-  issuing dispatch, then removed — no token lives in an Environment between dispatches. While the envelope is absent, the
+  issuing dispatch, then removed — no token lives in an Environment between dispatches. `ZONE_READ_AGE_RECIPIENT` is a
+  public age recipient, not a secret: it is the public half of the key the read opens the envelope with, so it appears in
+  the `recipient:` line of any existing envelope that same key already opens, or the User derives it with
+  `age-keygen -y` from the key. A different recipient is not a difference in the world: the read's decryption refuses and
+  the receipt says `REFUSED` with a closed reason, never a wrong answer. While the envelope is absent, the
   read is `REFUSED` with `ciphertexts/dev-zone-read.sops.yaml` in `missing`, and R1 cannot be called true. The artifact
   step keeps the receipt when it exists and never fails for want of one (`No files were found` is not a red anyone can
   act on). Tests: `checks/test_versa_ingress_read.py` (both roots' declarations, today's world, the world that drops

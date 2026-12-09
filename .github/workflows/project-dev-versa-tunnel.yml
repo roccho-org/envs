@@ -203,6 +203,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}
           VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
           ZONE_READ_AGE_RECIPIENT: ${{ vars.ZONE_READ_AGE_RECIPIENT }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-zone-read-token'

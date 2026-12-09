@@ -62,6 +62,7 @@ ZONE_VALUES = {
     "ENVS_EFFECT_TOOLCHAIN": fixtures.MANIFEST,
     jev.ZONE_READ_ISSUER: "cf-" + secrets.token_urlsafe(24),
     "VERSA_STATE_PASSPHRASE": secrets.token_hex(32),
+    "CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
     "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
     jev.ZONE_READ_RECIPIENT: RECIPIENT,
     jev.ROOT_STATE_GIT_TOKEN: REF_TOKEN,
@@ -183,7 +184,7 @@ def operate(root: Path, children: Children, backend: Backend, values: dict[str, 
 def test_apply() -> None:
     # First handoff and a later one, on a missing and an existing state ref: the same converging operation.
     for make, ref in ((fresh_root, 2), (retained_root, 2), (fresh_root, 0), (retained_root, 0)):
-        root, children, backend = make(), Children(ref=ref), Backend()
+        root, children, backend, api = make(), Children(ref=ref), Backend(), ZoneApi()
         before = {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)}
         result, stage = operate(root, children, backend, VALUES)
         assert result == {"kind": "envs.versaRootResult.v1", "status": "PASS",
@@ -343,13 +344,28 @@ NATIVE = {"CLOUDFLARE_ACCOUNT_ID": "TF_VAR_account_id", "CLOUDFLARE_ZONE_ID": "T
           "VERSA_SERVICE_TOKEN_DURATION": "TF_VAR_service_token_duration"}
 
 
-def operate_zone(root: Path, children: Children, backend: Backend, values: dict[str, str]) -> tuple[dict | None, str]:
+class ZoneApi:
+    # The two GETs the read takes, answered from one page each: the scope check the issuing entry runs before sealing.
+    def __init__(self, status: int = 200) -> None:
+        self.status, self.paths = status, []
+
+    def __call__(self, method: str, path: str, token: str, body: object) -> tuple[int, object]:
+        assert method == "GET" and token.startswith("cf-"), (method, token[:4])
+        self.paths.append(path.split("?")[0])
+        if self.status != 200:
+            return self.status, {"success": False, "errors": [{"code": 9109}]}
+        # One empty page: the shape the read's inventory expects, and nothing to compare.
+        return 200, {"success": True, "result": [], "result_info": {"page": 1, "count": 0, "total_count": 0}}
+
+
+def operate_zone(root: Path, children: Children, backend: Backend, values: dict[str, str],
+                 api: ZoneApi | None = None) -> tuple[dict | None, str]:
     progress: dict[str, str] = {}
     result = None
     with fixtures.environment(values):
         try:
-            result = jev.versa_zone_read_token(root, runner=children, spawn=backend.spawn, local_get=backend.get,
-                                              sleep=lambda _: None, progress=progress)
+            result = jev.versa_zone_read_token(root, api=api or ZoneApi(), runner=children, spawn=backend.spawn,
+                                              local_get=backend.get, sleep=lambda _: None, progress=progress)
         except jev.EnvsError as exc:
             assert not any(value in str(exc) for value in PRIVATE), str(exc)
     assert not {"import", "destroy", "force-unlock"} & set(children.steps()), children.steps()
@@ -361,13 +377,14 @@ def test_zone_read_token() -> None:
     # The issuing entry (design plan §3 段 0, (0b) and (iv)): its own root, its own state path on the same ref, the
     # issuer reaching OpenTofu alone, a refresh-only plan after the apply, and one envelope for one recipient.
     for make, ref in ((fresh_root, 2), (retained_root, 0)):
-        root, children, backend = make(), Children(ref=ref), Backend()
+        root, children, backend, api = make(), Children(ref=ref), Backend(), ZoneApi()
         before = {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)}
         assert not (root / jev.ZONE_READ_CIPHERTEXT).exists()
-        result, stage = operate_zone(root, children, backend, ZONE_VALUES)
+        result, stage = operate_zone(root, children, backend, ZONE_VALUES, api)
         assert result == {"kind": "envs.zoneReadTokenResult.v1", "status": "PASS",
                           "ciphertext": jev.ZONE_READ_CIPHERTEXT.as_posix(), "recipient_count": 1,
-                          "issued_permissions": "DECLARATION", "state_ref": jev.ZONE_READ_STATE_BACKEND["ref"]}, result
+                          "read_scope": "PASS", "issued_permissions": "DECLARATION",
+                          "state_ref": jev.ZONE_READ_STATE_BACKEND["ref"]}, result
         assert stage == "write_zone_read", stage
         created = ["commit-tree", "push"] if ref == 2 else []
         assert children.steps() == ["ls-remote", *created, "init", "apply", "output", "plan", "sops"], children.steps()
@@ -376,9 +393,12 @@ def test_zone_read_token() -> None:
         tofu = [(argv, env) for argv, _, env in children.calls if argv[0] == TOOLS["tofu"]]
         assert tofu and all(env["CLOUDFLARE_API_TOKEN"] == ZONE_VALUES[jev.ZONE_READ_ISSUER]
                             and env["TF_VAR_zone_id"] == ZONE_VALUES["CLOUDFLARE_ZONE_ID"]
+                            and env["TF_VAR_account_id"] == ZONE_VALUES["CLOUDFLARE_ACCOUNT_ID"]
                             and f'key_provider "pbkdf2" "{jev.ZONE_READ_ROOT_KEY}"' in env["TF_ENCRYPTION"]
                             for _, env in tofu), tofu
         assert all("CLOUDFLARE_API_TOKEN" not in env for argv, _, env in children.calls if argv[0] != TOOLS["tofu"])
+        assert sorted(api.paths) == ["/accounts/" + ZONE_VALUES["CLOUDFLARE_ACCOUNT_ID"] + "/access/apps",
+                                      "/zones/" + ZONE_VALUES["CLOUDFLARE_ZONE_ID"] + "/dns_records"], api.paths
         plan, = [argv for argv, _, _ in children.calls if argv[0] == TOOLS["tofu"] and argv[2] == "plan"]
         assert "-refresh=true" in plan and "-detailed-exitcode" in plan, plan
         sealed = (root / jev.ZONE_READ_CIPHERTEXT).read_bytes()
@@ -393,7 +413,8 @@ def test_zone_read_token_gate() -> None:
     # and a token whose policies the API no longer matches (a plan that would change something) stops at its stage.
     row = jev.validate_contracts(fresh_root())["environments"][jev.ZONE_READ_PLANE]
     names = [entry["name"] for entry in row["required_secrets"] + row["required_variables"]]
-    assert names == [jev.ZONE_READ_ISSUER, "VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ZONE_ID", jev.ZONE_READ_RECIPIENT], names
+    assert names == [jev.ZONE_READ_ISSUER, "VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID",
+                     jev.ZONE_READ_RECIPIENT], names
     for declared in names:
         for value in ("", None):
             values = {key: item for key, item in ZONE_VALUES.items() if key != declared}
@@ -408,6 +429,12 @@ def test_zone_read_token_gate() -> None:
     root, children, backend = fresh_root(), Children(plan_exit=2), Backend()
     assert operate_zone(root, children, backend, ZONE_VALUES) == (None, "issued_permissions")
     assert not (root / jev.ZONE_READ_CIPHERTEXT).exists(), "a drifted token was sealed anyway"
+    # A token whose scope is too narrow cannot read what the read must: the two GETs fail closed, at the route's stage,
+    # and no envelope is written — so the read never runs with a token that cannot do its job.
+    for status, stage_name in ((403, "access_apps_http_auth"), (401, "access_apps_http_auth")):
+        root, children, backend = fresh_root(), Children(), Backend()
+        assert operate_zone(root, children, backend, ZONE_VALUES, ZoneApi(status)) == (None, stage_name)
+        assert not (root / jev.ZONE_READ_CIPHERTEXT).exists(), "an unreadable token was sealed anyway"
 
 
 def test_zone_read_token_root() -> None:

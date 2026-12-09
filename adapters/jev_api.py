@@ -138,8 +138,8 @@ VERSA_CONFIG = Path("providers/dev-versa-cloudflare/main.tf")
 VERSA_CIPHERTEXT = Path("ciphertexts/dev-versa-cloudflare.sops.yaml")
 VERSA_KEYS = ("VERSA_TUNNEL_TOKEN", "MUSE_ACCESS_CLIENT_ID", "MUSE_ACCESS_CLIENT_SECRET")
 VERSA_SECRETS = ("VERSA_CLOUDFLARE_API_TOKEN", "VERSA_STATE_PASSPHRASE", "VERSA_ACCESS_EMAILS")
-# The ingress read's own plane (a read-only probe plane, as the Linode one is): its token is Zone:Read and Access:Read, and
-# the apply's plane does not carry it.
+# The ingress read's own plane (a read-only probe plane, as the Linode one is): it holds the age key that opens the
+# read's envelope and the two coordinates, and the apply's plane does not carry the read's token.
 INGRESS_READ_PLANE = "dev.ingress-read"
 # The read's token is declared in a root of its own, `providers/dev-zone-read-token`, and issued by that root's apply
 # (design plan §3 段 0, (0b) (e1)): its permission groups are resolved from the provider at plan time, so it is planned
@@ -153,8 +153,9 @@ ZONE_READ_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-zone-r
                            "lock_ref": "refs/heads/locks/state/dev-zone-read-token.json"}
 ZONE_READ_ROOT_KEY = "kr"
 ZONE_READ_ISSUER = "CLOUDFLARE_TOKEN_ISSUER"
-# The read's token is declared in the versa root and issued by its apply; the apply seals it into this envelope for the
-# recipient the operator places (a public age recipient, a Variable), and the read opens it with SOPS_AGE_KEY.
+# The read's token is declared in its own root (ZONE_READ_CONFIG above) and issued by that root's apply, which seals it
+# into this envelope for the recipient the operator places (a public age recipient, a Variable); the read opens it with
+# SOPS_AGE_KEY. The versa root neither declares nor seals it.
 ZONE_READ_CIPHERTEXT = Path("ciphertexts/dev-zone-read.sops.yaml")
 ZONE_READ_RECIPIENT = "ZONE_READ_AGE_RECIPIENT"
 ZONE_READ_KEY = "SOPS_AGE_KEY"
@@ -863,6 +864,7 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
                 ("VERSA_STATE_PASSPHRASE", "opaque", "persistent"),
             ),
             "required_variables": entries(
+                ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
                 ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
                 (ZONE_READ_RECIPIENT, "age_recipient", "persistent"),
             ),
@@ -872,8 +874,9 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             "required_secrets": entries(("LINODE_API_TOKEN", "opaque", "persistent")),
             "required_variables": entries(),
         },
-        # The ingress read's own plane, read-only like the Linode probe: one read token (Zone:Read, Access:Read) and the
-        # environment's shared coordinates. Its own plane, because the apply must not be asked for a token it does not use.
+        # The ingress read's own plane, read-only like the Linode probe: the age key that opens the read's envelope and
+        # the environment's shared coordinates. Its own plane, because the apply must not be asked for a token it does
+        # not use.
         INGRESS_READ_PLANE: {
             # The read holds no token it was given: it opens the envelope the issuing root sealed, with the age key the
             # environment already holds. The recipient and the issuer are the issuing plane's, not the reader's.
@@ -2230,8 +2233,9 @@ def seal_zone_read_output(root: Path, tools: Mapping[str, str], token: Any, reci
     return ZONE_READ_CIPHERTEXT.as_posix()
 
 
-def versa_zone_read_token(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
-                          local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
+def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner: Runner = default_runner,
+                          spawn: Spawn = default_spawn, local_get: LocalGet = default_local_get,
+                          sleep: Callable[[float], None] = time.sleep,
                           progress: dict[str, str] | None = None) -> dict[str, Any]:
     """Applies the root that issues the read's token, reads what the API says it may do, and seals it.
 
@@ -2257,7 +2261,7 @@ def versa_zone_read_token(root: Path = ROOT, *, runner: Runner = default_runner,
     env = clean_env(tools, {
         "CLOUDFLARE_API_TOKEN": issuer,
         "TF_ENCRYPTION": encryption_config(ZONE_READ_ROOT_KEY, inputs["VERSA_STATE_PASSPHRASE"]),
-        "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
+        "TF_VAR_account_id": inputs["CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
         "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
     })
     progress["stage"] = "state_ref"
@@ -2271,6 +2275,20 @@ def versa_zone_read_token(root: Path = ROOT, *, runner: Runner = default_runner,
         tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true")
         progress["stage"] = "output"
         value = output(tools, work, env, runner, "zone_read", ("token",))["token"]
+        progress["stage"] = "read_scope"
+        # What the token may do is proved where it is created: the read's own two GETs, with the issued token, before the
+        # envelope exists. A refusal here is a declaration whose scope is wrong or too narrow, and it fails closed — no
+        # envelope is written, so the read never runs with a token that cannot read what it must. The receipt itself is
+        # not kept: this step proves reach, not the difference the daily read reports.
+        module = source_module("versa_ingress_read")
+        try:
+            # Its own progress: a refusal names the route and the closed reason (access_apps_http_auth, dns_http_rate, …),
+            # which is the stage the failure line carries.
+            module.read(root, default_api if api is None else api,
+                        {"account": inputs["CLOUDFLARE_ACCOUNT_ID"], "zone": inputs["CLOUDFLARE_ZONE_ID"]}, value,
+                        progress)
+        except module.IngressError as exc:
+            raise EnvsError(str(exc)) from None
         progress["stage"] = "issued_permissions"
         # (iv) the issued token's permissions are the declaration: a refresh reads the token back from the API, and a plan
         # that finds nothing to change (0) is that equality. A drift (2) or a failed read stops here, at this stage.
@@ -2281,7 +2299,7 @@ def versa_zone_read_token(root: Path = ROOT, *, runner: Runner = default_runner,
     progress["stage"] = "seal"
     sealed = seal_zone_read_output(root, tools, value, inputs[ZONE_READ_RECIPIENT], str(home), runner, progress)
     return {"kind": "envs.zoneReadTokenResult.v1", "status": "PASS", "ciphertext": sealed, "recipient_count": 1,
-            "issued_permissions": "DECLARATION", "state_ref": ZONE_READ_STATE_BACKEND["ref"]}
+            "read_scope": "PASS", "issued_permissions": "DECLARATION", "state_ref": ZONE_READ_STATE_BACKEND["ref"]}
 
 
 def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,

@@ -1110,7 +1110,7 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     require(f"    environment: {plane_environment}\n" in issuing_job
             and issuing_job.find("    environment:") < issuing_job.find("    permissions:\n")
             and f"run: '{EFFECT_ENTRY} versa-zone-read-token'\n" in issuing_job
-            and issuing_job.count("${{ secrets.") == 2 and issuing_job.count("${{ vars.") == 2
+            and issuing_job.count("${{ secrets.") == 2 and issuing_job.count("${{ vars.") == 3
             and '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml\n' in issuing_job
             and "ZONE_READ" not in project_job and "CLOUDFLARE_TOKEN_ISSUER" not in project_job,
             "the issuing job must run the token root alone and hand off its one envelope")
@@ -1139,10 +1139,9 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             and drift_rest.rfind("${{ secrets.") < drift_rest.find(f"- name: {INGRESS_STEPS[-1]}\n"),
             "the ingress read may keep its closed receipt and map its three inputs on its own step alone")
     post_step = project_job.split(f"  - name: {INGRESS_POST}\n")[1].split("      - name: ")[0]
-    # The read has its own token (Zone:Read, Access:Read): the apply's is placed for a dispatch and is not kept in GitHub,
-    # so a read that mapped it would stop whenever no apply is being prepared.
-    # The read maps the two coordinates and the age key that opens the envelope the apply sealed; it never maps the
-    # apply's token (placed only for a dispatch) and never a passphrase.
+    # The read has no token of its own to be given: it opens the envelope the issuing root sealed, with the age key, so
+    # a read maps the two coordinates and that key and never the apply's token (placed only for a dispatch) or a
+    # passphrase.
     require(all("VERSA_CLOUDFLARE_API_TOKEN" not in step for step in (daily_step, post_step))
             and all(set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", step))
                 == {"SOPS_AGE_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"}
@@ -1801,8 +1800,18 @@ def check_zone_read_token(root: Path) -> None:
     # A permission group is named, never written as an id: an id in source would be a value whose meaning source cannot
     # show, and a wrong-but-existing one would grant more than the declaration says.
     require(re.search(r"\b[0-9a-f]{32}\b", source) is None, "the token root writes a permission group id")
-    require('jsonencode({ "com.cloudflare.api.account.zone.${var.zone_id}" = "*" })' in source,
-            "the token root's policies are not scoped to the one zone")
+    # The scopes are the two endpoints the read takes, and each is chosen with its group: the zone's records, and the
+    # account's Access applications. A policy that is scoped to the wrong one cannot read one of the two.
+    for scope in ('"${local.zone_scope}.${var.zone_id}" = "*"', '"${local.account_scope}.${var.account_id}" = "*"'):
+        require(scope in source, f"the token root's policies do not name the scope {scope}")
+    require('GET /accounts/{account}/access/apps' in source and 'GET /zones/{zone}/dns_records' in source,
+            "the token root does not name the two GETs its scopes are for")
+    # A name alone can be ambiguous (Access: Apps and Policies Read is in both tables), so each group is chosen by name
+    # and scope, and a declaration that resolves none of them stops before anything is issued.
+    require(source.count("contains(group.scopes, local.") == 2 and "precondition" in source,
+            "the token root resolves a permission group by name alone")
+    require('variable "account_id"' in source and 'variable "zone_id"' in source,
+            "the token root does not take both coordinates")
     require('output "zone_read" {\n  sensitive = true' in source, "the token root's token output is not sensitive")
     require("cloudflare_api_token" not in versa and "DNS Read" not in versa,
             "the versa root declares the read's token: its closed plan cannot resolve the permission groups")
