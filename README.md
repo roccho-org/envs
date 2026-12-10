@@ -604,7 +604,12 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   it into `ciphertexts/dev-zone-read.sops.yaml` for the recipient named by `ZONE_READ_AGE_RECIPIENT`: one envelope, one
   recipient. Before the envelope is written, the entry reads the read's own two GETs with the issued token: a scope too
   narrow fails closed there (`..._http_auth`), so the read never runs with a token that cannot do its job. The read opens
-  the envelope with the Environment's `SOPS_AGE_KEY` and never maps the apply's `VERSA_CLOUDFLARE_API_TOKEN`. What remains hand-placed on Cloudflare's side is one root token whose only permission is
+  the envelope with the Environment's `SOPS_AGE_KEY` and never maps the apply's `VERSA_CLOUDFLARE_API_TOKEN`. A refusal
+  at the entry's inputs says which input it was and one closed reason — `VERSA_ZONE_READ_TOKEN=RED: envs at gate:
+  CLOUDFLARE_TOKEN_ISSUER missing`, with `missing`, `shape` (not the form its plane declares), `stored` (the value is in a
+  tracked file) or `target` (a well-formed account that is not its binding's) — and carries no value, part of one or its
+  length. A failure that is not about an input names the stage instead (`contracts`, `toolchain`).
+  What remains hand-placed on Cloudflare's side is one root token whose only permission is
   the one that creates tokens: the User keeps it, and it is placed as `CLOUDFLARE_TOKEN_ISSUER` in `dev-projection` for the
   issuing dispatch, then removed — no token lives in an Environment between dispatches. `ZONE_READ_AGE_RECIPIENT` is a
   public age recipient, not a secret: it is the public half of the key the read opens the envelope with, so it appears in

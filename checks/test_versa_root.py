@@ -464,6 +464,74 @@ def test_zone_read_token_gate_account_home() -> None:
             raise AssertionError("an account id outside its home is accepted")
 
 
+def test_zone_read_token_gate_names_the_input() -> None:
+    # The two dispatch runs stopped at `VERSA_ZONE_READ_TOKEN=RED: envs at gate`: a stage, and nothing about which of the
+    # six inputs the entry reads was wrong, so nobody could say which Secret to place again. A refusal that is about an
+    # input now names it and one closed reason, and carries nothing else: no value, part of one, or its length (the run's
+    # log is public). A failure that is not about an input is the stage's (`contracts`, `toolchain`) and carries no fact.
+    base = dict(ZONE_VALUES)
+    issuer, passphrase = base[jev.ZONE_READ_ISSUER], base["VERSA_STATE_PASSPHRASE"]
+    recipient, zone = base[jev.ZONE_READ_RECIPIENT], base["CLOUDFLARE_ZONE_ID"]
+
+    def line(root: Path, values: dict[str, str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with fixtures.environment(values), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = jev.main(["--root", str(root), "versa-zone-read-token"])
+        return code, out.getvalue(), err.getvalue()
+
+    def appended(text: str):
+        def mutate(root: Path) -> None:
+            readme = root / "README.md"
+            readme.write_bytes(readme.read_bytes() + f"\n{text}\n".encode())
+
+        return mutate
+
+    cases = []
+    for name in (jev.ZONE_READ_ISSUER, "VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID",
+                 jev.ZONE_READ_RECIPIENT, jev.ROOT_STATE_GIT_TOKEN):
+        cases.append((None, {key: item for key, item in base.items() if key != name}, name, "missing"))
+    cases += [
+        (None, {**base, "CLOUDFLARE_ACCOUNT_ID": base["CLOUDFLARE_ACCOUNT_ID"][:-1]}, "CLOUDFLARE_ACCOUNT_ID", "shape"),
+        (None, {**base, "CLOUDFLARE_ZONE_ID": "zone"}, "CLOUDFLARE_ZONE_ID", "shape"),
+        (None, {**base, jev.ZONE_READ_RECIPIENT: "age1short"}, jev.ZONE_READ_RECIPIENT, "shape"),
+        (None, {**base, "VERSA_STATE_PASSPHRASE": "abc"}, "VERSA_STATE_PASSPHRASE", "shape"),
+        (None, {**base, jev.ZONE_READ_ISSUER: f" {issuer}"}, jev.ZONE_READ_ISSUER, "shape"),
+        (appended(jev.WORKER_GO_TARGET["account_id"]),
+         {**base, "CLOUDFLARE_ACCOUNT_ID": jev.WORKER_GO_TARGET["account_id"]}, "CLOUDFLARE_ACCOUNT_ID", "stored"),
+        (appended(zone), base, "CLOUDFLARE_ZONE_ID", "stored"),
+        (appended(recipient), base, jev.ZONE_READ_RECIPIENT, "stored"),
+        (appended(issuer), base, jev.ZONE_READ_ISSUER, "stored"),
+        (appended(REF_TOKEN), base, jev.ROOT_STATE_GIT_TOKEN, "stored"),
+    ]
+    for mutate, values, name, reason in cases:
+        root = fresh_root()
+        if mutate is not None:
+            mutate(root)
+        code, out, err = line(root, values)
+        assert (code, out, err) == (1, "", f"VERSA_ZONE_READ_TOKEN=RED: envs at gate: {name} {reason}\n"), (name, reason, err)
+        assert not any(value and value in err for value in values.values()), (name, reason, err)
+    # A failure that is not about an input names the stage it is in, and carries no fact.
+    root = fresh_root()
+    (root / "contracts/environments.jsonl").write_text("", encoding="utf-8")
+    assert line(root, base) == (1, "", "VERSA_ZONE_READ_TOKEN=RED: envs at contracts\n"), line(root, base)
+    assert line(fresh_root(), {key: item for key, item in base.items() if key != "ENVS_EFFECT_TOOLCHAIN"}) == \
+        (1, "", "VERSA_ZONE_READ_TOKEN=RED: envs at toolchain\n")
+    # `target` is the fourth reason: a well-formed account that is not the one its binding declares. This entry's binding
+    # target is a Pages project, so it cannot reach it; the Worker's plane is where that refusal is made, and it names
+    # the input there too.
+    progress: dict[str, str] = {}
+    worker = {"SOPS_AGE_KEY": fixtures.AGE_KEY, "PI_CLOUDFLARE_API_TOKEN": "fixture",
+              "CLOUDFLARE_ACCOUNT_ID": jev.WORKER_GO_TARGET["account_id"][:-1] + ("0" if jev.WORKER_GO_TARGET["account_id"][-1] != "0" else "1")}
+    with fixtures.environment(worker):
+        try:
+            jev.gate(fresh_root(), jev.validate_contracts(fresh_root()), jev.WORKER_GO_PLANE, progress=progress)
+        except jev.EnvsError:
+            pass
+        else:
+            raise AssertionError("a worker account that is not its target's was accepted")
+    assert progress == {"input": "CLOUDFLARE_ACCOUNT_ID", "reason": "target"}, progress
+
+
 def test_zone_read_token_root() -> None:
     # The token's root is its own file, declares the token by permission-group name (never a hand-copied id), and the
     # versa root does not declare it: the separation the closed plan depends on.
@@ -783,6 +851,7 @@ def main() -> None:
         test_zone_read_token()
         test_zone_read_token_gate()
         test_zone_read_token_gate_account_home()
+        test_zone_read_token_gate_names_the_input()
         test_main()
         if args.tools is None:
             print("real versa roundtrip: NOT RUN (the check workflow runs it with --tools and --age-keygen)")

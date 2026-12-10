@@ -1227,8 +1227,33 @@ def repository_files(root: Path) -> list[Path]:
     )
 
 
+# An input the gate refuses is named on the public failure line, with one of these reasons and nothing else: `missing`
+# is unset or empty, `shape` is a value without the form its plane declares, `stored` is a value in a tracked file, and
+# `target` is a well-formed account that is not the one its binding declares. No value, part of one or its length
+# leaves: the line is read in a public log, and the operator needs to know which input to replace, not what it held.
+GATE_REASONS = ("missing", "shape", "stored", "target")
+GATE_INPUT_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def gate_fact(progress: dict[str, str] | None, name: str, reason: str) -> None:
+    # `progress` is absent when the caller prints no such line, so nothing is recorded and nothing can be printed.
+    if progress is None:
+        return
+    require(reason in GATE_REASONS, "a gate reason is not one of the closed reasons")
+    require(GATE_INPUT_NAME.fullmatch(name) is not None, "a gate input name is not a declared name")
+    progress["input"], progress["reason"] = name, reason
+
+
+def require_input(progress: dict[str, str] | None, condition: bool, name: str, reason: str, message: str) -> None:
+    # `require`, for a refusal that is about one input: the fact is recorded before the closed failure line is made.
+    if not condition:
+        gate_fact(progress, name, reason)
+        raise EnvsError(message)
+
+
 def reject_live_values(root: Path, name: str, values: list[str],
-                       allowed_paths: tuple[str, ...] = ()) -> None:
+                       allowed_paths: tuple[str, ...] = (),
+                       progress: dict[str, str] | None = None) -> None:
     for path in repository_files(root):
         relative = path.relative_to(root).as_posix()
         data = path.read_bytes()
@@ -1237,12 +1262,14 @@ def reject_live_values(root: Path, name: str, values: list[str],
             data = without_recipient_metadata(data.decode("utf-8", errors="replace")).encode()
         for value in values:
             if value.encode() in data:
-                require(relative in allowed_paths, f"{relative}: live {name} value is stored in Git")
+                require_input(progress, relative in allowed_paths, name, "stored",
+                              f"{relative}: live {name} value is stored in Git")
 
 
 def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str,
-         only: Iterable[str] | None = None) -> dict[str, str]:
+         only: Iterable[str] | None = None, progress: dict[str, str] | None = None) -> dict[str, str]:
     # `only` reads a declared subset of the plane's inputs (an output plane uses its producer's declaration).
+    # `progress`, when the caller prints a failure line, carries which input was refused and the closed reason.
     row = contracts["environments"][plane]
     selected = None if only is None else set(only)
     declared = [entry for entry in row["required_secrets"] + row["required_variables"]
@@ -1252,8 +1279,8 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
     for entry in declared:
         name, kind = entry["name"], entry["type"]
         value = os.environ.get(name, "")
-        require(value != "", f"{plane}: {name} is missing")
-        require(INPUT_TYPES[kind](value), f"{plane}: {name} is not a valid {kind}")
+        require_input(progress, value != "", name, "missing", f"{plane}: {name} is missing")
+        require_input(progress, INPUT_TYPES[kind](value), name, "shape", f"{plane}: {name} is not a valid {kind}")
         values[name] = value
     for entry in row["required_variables"]:
         if entry["name"] not in values:
@@ -1265,8 +1292,8 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
             target = contracts["bindings"]["jev-api"]["target"]
             if target.get("provider") == "cloudflare-workers":
                 # Only the projection account must be the Workers target's; the rent slot is never assumed equal.
-                require(entry["name"] != "CLOUDFLARE_ACCOUNT_ID" or value == target["account_id"],
-                        "Workers target account differs from projection account")
+                require_input(progress, entry["name"] != "CLOUDFLARE_ACCOUNT_ID" or value == target["account_id"],
+                              entry["name"], "target", "Workers target account differs from projection account")
                 # Account ID is a non-secret target identifier. It may occur only in the
                 # closed selected binding and its non-secret handoff receipt; every other
                 # repository occurrence remains rejected.
@@ -1276,9 +1303,10 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
         # receipt and the adapter's own declaration of the target) is the value's, not one plane's privilege: a plane
         # that took the shared Variable without this refused the tree the Environment really holds, at gate.
         if plane in (WORKER_GO_PLANE, VERSA_PLANE, ZONE_READ_PLANE) and entry["name"] == "CLOUDFLARE_ACCOUNT_ID":
-            require(plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"], "OpenCode Worker account differs")
+            require_input(progress, plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"],
+                          entry["name"], "target", "OpenCode Worker account differs")
             allowed_paths = (BINDINGS.as_posix(), WORKER_GO_HANDOFF.as_posix(), "adapters/jev_api.py")
-        reject_live_values(root, entry["name"], live or [], allowed_paths)
+        reject_live_values(root, entry["name"], live or [], allowed_paths, progress=progress)
     return values
 
 
@@ -2037,10 +2065,12 @@ def root_backend_config(url: str) -> list[str]:
             "-backend-config=unlock_method=UNLOCK"]
 
 
-def root_ref_principal(root: Path) -> str:
+def root_ref_principal(root: Path, progress: dict[str, str] | None = None) -> str:
     token = os.environ.get(ROOT_STATE_GIT_TOKEN, "")
-    require(BEARER.fullmatch(token) is not None, "rent-root state ref principal is not bound")
-    reject_live_values(root, ROOT_STATE_GIT_TOKEN, [token])
+    require_input(progress, token != "", ROOT_STATE_GIT_TOKEN, "missing", "rent-root state ref principal is not bound")
+    require_input(progress, BEARER.fullmatch(token) is not None, ROOT_STATE_GIT_TOKEN, "shape",
+                  "rent-root state ref principal is not bound")
+    reject_live_values(root, ROOT_STATE_GIT_TOKEN, [token], progress=progress)
     return token
 
 
@@ -2248,16 +2278,23 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
     token is sealed into its own envelope for the one recipient; nothing is printed but this result.
     """
     progress = {} if progress is None else progress
-    progress["stage"] = "gate"
+    # The stage names where a failure is, and `gate` names the input: the contract and the toolchain are not inputs, so a
+    # failure in them is the stage's, and every input the entry reads is named with its closed reason (missing, shape,
+    # stored, target). The line never carries a value, a part of one or its length.
+    progress["stage"] = "contracts"
     contracts = validate_contracts(root)
+    progress["stage"] = "toolchain"
     tools = toolchain(root)
-    inputs = gate(root, contracts, ZONE_READ_PLANE)
-    require(ROOT_PASSPHRASE.fullmatch(inputs["VERSA_STATE_PASSPHRASE"]) is not None,
-            f"{ZONE_READ_PLANE}: VERSA_STATE_PASSPHRASE is not 64 lowercase hex")
+    progress["stage"] = "gate"
+    inputs = gate(root, contracts, ZONE_READ_PLANE, progress=progress)
+    require_input(progress, ROOT_PASSPHRASE.fullmatch(inputs["VERSA_STATE_PASSPHRASE"]) is not None,
+                  "VERSA_STATE_PASSPHRASE", "shape",
+                  f"{ZONE_READ_PLANE}: VERSA_STATE_PASSPHRASE is not 64 lowercase hex")
     issuer = inputs[ZONE_READ_ISSUER]
-    require(BEARER.fullmatch(issuer) is not None, f"{ZONE_READ_PLANE}: {ZONE_READ_ISSUER} is not a token")
-    reject_live_values(root, ZONE_READ_ISSUER, [issuer])
-    token = root_ref_principal(root)
+    require_input(progress, BEARER.fullmatch(issuer) is not None, ZONE_READ_ISSUER, "shape",
+                  f"{ZONE_READ_PLANE}: {ZONE_READ_ISSUER} is not a token")
+    reject_live_values(root, ZONE_READ_ISSUER, [issuer], progress=progress)
+    token = root_ref_principal(root, progress=progress)
     home, work = root_scratch("envs-zone-read-token-")
     (work / "main.tf").write_bytes((root / ZONE_READ_CONFIG).read_bytes())
     env = clean_env(tools, {
@@ -3212,13 +3249,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "versa-zone-read-token":
-            # Only a closed kind and stage leave on failure: never a message, child output or value.
+            # Only a closed kind, stage and, when an input is the one that was refused, its declared name and one closed
+            # reason leave on failure: never a message, child output, value, part of one or its length.
             progress = {}
             try:
                 result = versa_zone_read_token(root, progress=progress)
             except Exception as exc:
                 kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
-                print(f"VERSA_ZONE_READ_TOKEN=RED: {kind} at {progress.get('stage', 'gate')}", file=sys.stderr)
+                refused = f": {progress['input']} {progress['reason']}" if "input" in progress else ""
+                print(f"VERSA_ZONE_READ_TOKEN=RED: {kind} at {progress.get('stage', 'gate')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "versa-ingress-drift":
