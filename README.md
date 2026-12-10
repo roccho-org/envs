@@ -550,7 +550,7 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, RENT_CLOUDFLARE_ACCOUNT_ID, RENT_TUNNE
 
 The disposable Access SSH probe (`dev.rent-access-probe`, its manual workflow, provider root, adapter entries and fake/real-ssh checks) is retired from source. It never became a current operation; its earlier runs and their exact-ID cleanup facts remain only in their own run history. Retirement neither deletes nor proves the absence of any provider resource it may have created; any such cleanup is a separate owner decision. `check` still asserts the closure `cloudflared` version and its service-token flags.
 
-Not proven here, and not owned by envs: a real provider retrieval or dispatch of this workflow, the Cloudflare API token scope it needs, whether Actions may open the handoff PR and whether `check` then runs for it, the target's age identity, applying the ciphertext on the target, the client credential, and unattended SSH.
+Not proven here, and not owned by envs: a real provider retrieval or dispatch of this workflow, the Cloudflare API token scope it needs, the target's age identity, applying the ciphertext on the target, the client credential, and unattended SSH. (Actions may not open the handoff pull request: the workflow pushes the branch and a person opens it.)
 
 ## Dev rent persistent Cloudflare root (windows #14-E)
 
@@ -635,9 +635,9 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
 
 - Secrets reach only the OpenTofu and SOPS children, by environment; the root output exists only in captured process memory. No value enters argv, the outer log, the result JSON, a plain file, a PR or an artifact; a failure prints `RENT_ROOT=RED: <kind> at <stage>`, nothing else.
 - `RENT_STATE_PASSPHRASE` must be 64 lowercase hex characters, the format `secrets.token_hex(32)` produces. That is a format check, not proof of strength or of a recoverable copy: the owner keeps its recovery custody, the name `k0` is fixed for the state's life, and rotation is not part of this entry.
-- Failures: before the first write (init, apply, output, parse, either seal), existing ciphertext and plane-state files are unchanged. At or after a write, a filesystem, plane-update or validation failure can leave an unpublished partial diff; the run fails, no handoff PR is opened and nothing is claimed. Nothing is cleaned up or rolled back, and a successful apply's provider resources and encrypted remote state stay as they are: no destroy, import, adoption or retry.
+- Failures: before the first write (init, apply, output, parse, either seal), existing ciphertext and plane-state files are unchanged. At or after a write, a filesystem, plane-update or validation failure can leave an unpublished partial diff; the run fails, no handoff branch is pushed and nothing is claimed. Nothing is cleaned up or rolled back, and a successful apply's provider resources and encrypted remote state stay as they are: no destroy, import, adoption or retry.
 - `ACTIVE` records only that the envelopes were sealed (declared plane state); it does not prove that the Environment, the provider or the backend is configured.
-- The handoff commit names the repository owner (roccho); the pushing actor is the workflow token and the commit is unsigned. GitHub documents that a pull request opened by the workflow token gets `check` runs that wait for approval. Before merge, the handoff's exact head must have successful `check` runs, from that approval or, only if no such run exists after reconciliation, from a separately authorized `check` dispatch on that branch, never both.
+- The handoff commit names the repository owner (roccho); the pushing actor is the workflow token and the commit is unsigned. **A handoff ends with its branch pushed and named** (`echo "handoff branch: …"`, the run's own `git push` reply also offers the compare URL): this repository does not let a workflow create a pull request (`can_approve_pull_request_reviews` is false), so the job asks for no `pull-requests` permission and runs no `gh`, and a person opens the pull request from the run — the same person who reads and merges it. The words for that pull request (title, body) are the comment above each handoff step. Before merge, the handoff's exact head must have successful `check` runs: a pull request opened by a person runs them without an approval, and a head that has none after reconciliation gets a separately authorized `check` dispatch on that branch, never both.
 - `checks/test_rent_tunnel.py` proves the entry's routing, refusals, ordering, scoped environments, redaction and failure semantics with fakes; in `check` the closure `tofu` applies an encrypted schema-only fixture root whose synthetic credentials arrive only as `TF_VAR_credentials`, and the production sealer turns its real output into both envelopes with the real sops.
 
 Not proven here: a real Cloudflare apply, the R2 backend's existence, ownership, locking and durability, the state key's recovery, real issued values, credential rotation, any dispatch or approval, and anything on a target. The existing owned bucket, a least-scoped principal, the backend credential, the state-key custody and each target's own age identity are owner prerequisites of the effect grant. The retired disposable R2 proof was design evidence only; a denied connection still needs provider Access evidence, and the exact Windows client, reboot and cutover are later windows #14/#8 gates.
@@ -748,8 +748,8 @@ dev-projection shared coordinate Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZO
   a loopback Git server: the missing ref created once, only `encrypted_data` anywhere in its history (no email either),
   the lock ref released, and the envelope opened only by its own throwaway identity.
 
-Not proven here: a real Cloudflare apply, the token's scope, any dispatch, the handoff PR's checks, and placement or
-use on versa or muse.
+Not proven here: a real Cloudflare apply, the token's scope, any dispatch, the handoff pull request's checks (a person
+opens it from the run's branch), and placement or use on versa or muse.
 
 ## Effect toolchain
 
