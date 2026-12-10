@@ -1355,6 +1355,19 @@ def main() -> None:
     # A job-level permissions block that swallowed its `steps:` key is RED: the text patterns above would not see it,
     # and GitHub's own workflow validation is where this happened once.
     expect_red(replace_text(versa, "      contents: write\n    steps:\n", "      contents: write\n        steps:\n"))
+    # The push is the handoff: a handoff that only adds, commits and names a branch leaves a branch that is not there.
+    expect_red(replace_text(".github/workflows/project-dev-rent-tunnel.yml",
+                            '          "$tool/git" push origin "HEAD:refs/heads/$branch"\n', ""))
+
+    def rename_apply_handoff(root: Path) -> None:
+        # Only the apply job's copy of the step name: `find` on a name that is not there answers -1, and `-1 < position`
+        # passes while the workflow-wide rule is satisfied by the issuing job's copy.
+        path = root / versa
+        text = path.read_text()
+        path.write_text(text.replace("      - name: Push the ciphertext handoff branch\n",
+                                     "      - name: Open ciphertext handoff PR\n", 1))
+
+    expect_red(rename_apply_handoff)
     # The issuing dispatch starts no apply, and an apply starts no issuing: each gate's own half is RED when dropped.
     expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'no'", ""))
     expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'yes'", ""))

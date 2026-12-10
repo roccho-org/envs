@@ -365,6 +365,7 @@ ALLOWED_COMMAND = re.compile(
 )
 # What a handoff is: the branch pushed and named, and no pull request created by the workflow (the repository does not
 # permit it, so a person opens it from the run). The step's name says what it does, not what a person does next.
+HANDOFF_PUSH = '"$tool/git" push origin "HEAD:refs/heads/$branch"\n'
 HANDOFF_ECHO = 'echo "handoff branch: $branch"\n'
 HANDOFF_STEP = "Push the {} handoff branch"
 HANDOFF_STEPS = {"project-dev-jev-api.yml": ["non-secret"], "project-dev-rent-tunnel.yml": ["ciphertext"],
@@ -1028,6 +1029,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             require("pr create" not in text and "tool/gh" not in text,
                     f"{name}: a handoff must not create a pull request")
             require("pull-requests" not in text, f"{name}: a handoff must not ask for pull-requests permission")
+            require(text.count(HANDOFF_PUSH) == len(HANDOFF_STEPS[name]),
+                    f"{name}: each handoff must push its branch")
             require(text.count(HANDOFF_ECHO) == len(HANDOFF_STEPS[name]),
                     f"{name}: each handoff must name the branch it pushed")
             require(all(f"      - name: {HANDOFF_STEP.format(kind)}\n" in text for kind in HANDOFF_STEPS[name]),
@@ -1077,7 +1080,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     require(rent.count(f"{EFFECT_ENTRY} rent-") == 2 and project.count(apply_entry) == 1
             and inspect_entry not in project
             and project.find("Record effect toolchain identity") < project.find(apply_entry)
-            < project.find(f"      - name: {HANDOFF_STEP.format('ciphertext')}\n"),
+            < project.find(f"      - name: {HANDOFF_STEP.format('ciphertext')}\n")
+            and project.find(f"      - name: {HANDOFF_STEP.format('ciphertext')}\n") >= 0,
             "rent apply and handoff must stay only in the hard-inactive project job")
     require("on:\n  workflow_dispatch:\n    inputs:\n      expected_source_sha:\n" in rent
             and "        type: string\n        required: true\n\npermissions:\n" in rent
@@ -1142,12 +1146,15 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     require(f"    environment: {plane_environment}\n" in project_job
             and f"    environment: {plane_environment}\n" in drift,
             "the versa apply and its read must select the plane's Environment")
+    # A name that is not in the job is not "before" a step in it: `find` answers -1 and every comparison against it
+    # passes, so the position is opened from zero (the step exists somewhere in the workflow) and closed on the read.
+    apply_handoff = project_job.find(f"      - name: {HANDOFF_STEP.format('ciphertext')}\n")
+    require(0 <= apply_handoff, "the versa apply's handoff step is not named for what it does")
     require({name for _, name in declared_inputs(environments["dev.versa-root"])}
             <= set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", project_job)),
             "the versa apply must map every input its plane declares")
     require("    needs:" not in project_job and project_job.count(f"- name: {INGRESS_POST}\n") == 1
-            and project_job.find(f"- name: {INGRESS_POST}\n") > project_job.find(
-                f"      - name: {HANDOFF_STEP.format('ciphertext')}\n")
+            and project_job.find(f"- name: {INGRESS_POST}\n") > apply_handoff
             and project_job.find(f"- name: {INGRESS_POST}\n") > project_job.find(f"{EFFECT_ENTRY} versa-root")
             and f"        {INGRESS_RUN}" in project_job[project_job.find(f"- name: {INGRESS_POST}\n"):],
             "the versa apply must read the zone after itself and its handoff, and nothing may precede it on a read")
