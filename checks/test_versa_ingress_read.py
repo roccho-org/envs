@@ -137,18 +137,63 @@ def main() -> None:
     finally:
         shutil.rmtree(root.parent)
 
-    # The entrances: a self-hosted Access application's own name, and a name whose record is a tunnel's CNAME; nothing
-    # else — another application type (a client, a launcher, a SaaS integration) is not an entrance on a name.
+    # The entrances: a self-hosted Access application's host, and a name whose record is a CNAME to a tunnel; nothing
+    # else. Another application type (a client, a launcher, a SaaS integration) is not an entrance on a name; a
+    # self-hosted application's path is not part of its name; and a wildcard host is an entrance, compared as the world
+    # writes it, rather than refused (the declaration cannot hold it, so the difference shows it).
     assert read.domains([app("a.roccho.com"), app("a.roccho.com")]) == ["a.roccho.com"]
     assert read.domains([app("a.roccho.com"), {"type": "app_launcher", "name": "launcher"},
                          {"type": "saas", "domain": "other.example"}]) == ["a.roccho.com"]
+    assert read.domains([app("a.roccho.com/admin"), app("*.wild.roccho.com"), app("A.Roccho.com.")]) == [
+        "*.wild.roccho.com", "a.roccho.com"]
     assert read.tunnels([tunnel("a.roccho.com"), record("b.roccho.com", "A", "192.0.2.1"),
                          record("c.roccho.com", "CNAME", "elsewhere.example")]) == ["a.roccho.com"]
-    refused(lambda: read.domains([{"type": "self_hosted", "domain": ""}]), "not bound to one name")
-    refused(lambda: read.domains([{"type": "self_hosted", "domain": "*.roccho.com"}]), "not bound to one name")
+    # The zone's other records are not entrances, and their names are never read: a zone that carries mail has `_dmarc`,
+    # `_domainkey` and MX records, and a wildcard and a validation name are real names, not a reason to refuse.
+    assert read.tunnels([record("_dmarc.roccho.com", "TXT", "v=DMARC1; p=none"),
+                         record("x._domainkey.roccho.com", "TXT", "v=DKIM1; k=rsa; p=x"),
+                         record("roccho.com", "MX", "10 mail.roccho.com"),
+                         record("_sip._tcp.roccho.com", "SRV", "0 5 5060 sip.roccho.com"),
+                         record("*.roccho.com", "A", "192.0.2.10")]) == []
+    # The spelling is the zone's, not the fixture's: a trailing dot and a different case are the same name, and a tunnel's
+    # content is matched the same way (a record spelled with its dot is still an entrance).
+    assert read.tunnels([record("tunnel.roccho.com.", "CNAME", "abc.cfargotunnel.com."),
+                         record("*.wild.roccho.com", "CNAME", "def.cfargotunnel.com")]) == [
+        "*.wild.roccho.com", "tunnel.roccho.com"]
+    refused(lambda: read.domains([{"type": "self_hosted", "domain": ""}]), "has no host")
+    refused(lambda: read.domains([{"type": "self_hosted", "domain": "/only-a-path"}]), "has no host")
     refused(lambda: read.domains([{"domain": "a.roccho.com"}]), "no type")
     refused(lambda: read.tunnels([{"name": "a.roccho.com", "type": "CNAME"}]), "no type or content")
     refused(lambda: read.domains(["a.roccho.com"]), "not an object")
+
+    # The real zone's shapes, end to end: mail, validation and wildcard records, applications that are not self-hosted, a
+    # path and a wildcard self-hosted one. The read is GREEN on the entrances the declaration holds, and the one entrance
+    # the declaration cannot hold (a wildcard tunnel's CNAME) is a difference — not a refusal, and not a name that
+    # vanishes. No other record in this fixture is a reason to stop.
+    real_root = temporary_root({read.VERSA_ROOT.as_posix(): declaration(["a.roccho.com"]),
+                                read.RENT_ROOT.as_posix(): RENT_SOURCE})
+    try:
+        applications = [app("a.roccho.com"), app("rent.roccho.com/ssh"), {"type": "app_launcher", "name": "launcher"},
+                        {"type": "saas", "domain": "other.example"}]
+        records = [tunnel("a.roccho.com"), tunnel("rent.roccho.com"),
+                   record("_dmarc.roccho.com", "TXT", "v=DMARC1; p=none"),
+                   record("x._domainkey.roccho.com", "TXT", "v=DKIM1; k=rsa; p=x"),
+                   record("roccho.com", "MX", "10 mail.roccho.com"),
+                   record("_sip._tcp.roccho.com", "SRV", "0 5 5060 sip.roccho.com"),
+                   record("*.roccho.com", "A", "192.0.2.10"),
+                   record("WWW.ROCCHO.COM.", "A", "192.0.2.11")]
+        progress = {}
+        value = read.read(real_root, stand_in(applications, records), COORDINATES, TOKEN, progress)
+        assert value["status"] == "GREEN" and progress["stage"] == "complete", (value, progress)
+        assert value["published"] == {"access_applications": ["a.roccho.com", "rent.roccho.com"],
+                                      "tunnel_names": ["a.roccho.com", "rent.roccho.com"]}, value["published"]
+        wildcard = read.read(real_root, stand_in(applications, [*records, tunnel("*.roccho.com")]), COORDINATES, TOKEN,
+                             {})
+        assert wildcard["status"] == "RED", wildcard
+        assert wildcard["difference"] == {"published_not_declared": ["*.roccho.com"], "declared_not_published": []}, \
+            wildcard["difference"]
+    finally:
+        shutil.rmtree(real_root.parent)
 
     # The receipt: both directions, and each entrance as the world has it.
     value = read.receipt(["a.roccho.com", "b.roccho.com"], ["a.roccho.com", "c.roccho.com"], ["c.roccho.com"])
@@ -186,14 +231,45 @@ def main() -> None:
         refused(lambda: read.inventory("access_apps", "/accounts/{account}/access/apps", COORDINATES, TOKEN, api,
                                        progress), "ingress read")
         assert progress["stage"].startswith("access_apps_"), progress
-    refused(lambda: read.inventory("dns", "/zones/{zone}/dns_records", COORDINATES, "", stand_in([], []), {}),
-            "token shape")
+    # The token is the read's one credential, checked once before either route, with its own scope and reason.
+    token_progress: dict[str, str] = {}
+    refused(lambda: read.read(ROOT, stand_in([], []), COORDINATES, "", token_progress), "token shape")
+    assert token_progress["stage"] == "token_shape", token_progress
     # A page that is not the whole inventory is refused, and pages are followed while the count says more.
     two_pages = [tunnel(f"n{i:03d}.roccho.com") for i in range(read.PAGE_SIZE + 5)]
     calls: list[str] = []
     assert read.inventory("dns", "/zones/{zone}/dns_records", COORDINATES, TOKEN,
                           stand_in([], two_pages, calls), {}) == two_pages
     assert len(calls) == 2 and "page=2" in calls[1]
+
+    # Every refusal's stage is `<scope>_<reason>` from the two closed sets, and carries nothing about the world: the run's
+    # line and the receipt carry that pair alone. Before this, `inventory` was one word over ten checks (round 3's
+    # readback: `VERSA_ZONE_READ_TOKEN=RED: envs at inventory`).
+    world_names = ("_dmarc.roccho.com", "x._domainkey.roccho.com", "*.roccho.com", "a.roccho.com", "WWW.ROCCHO.COM.")
+    staged = [
+        (lambda progress: read.domains([{"type": "self_hosted", "domain": ""}], progress), "access_apps", "row"),
+        (lambda progress: read.domains(["a.roccho.com"], progress), "access_apps", "row"),
+        (lambda progress: read.tunnels([{"name": "a.roccho.com", "type": "CNAME"}], progress), "dns", "row"),
+        (lambda progress: read.tunnels([{"name": None, "type": "CNAME", "content": "a.cfargotunnel.com"}], progress),
+         "dns", "row"),
+        (lambda progress: read.ingress_names('resource "x" "y" {}', progress), "declaration", "locals"),
+        (lambda progress: read.declared(Path("/nonexistent"), progress), "declaration", "missing"),
+    ]
+    for action, scope, reason in staged:
+        progress = {}
+        refused(lambda: action(progress), "")
+        assert progress["stage"] == f"{scope}_{reason}", (scope, reason, progress)
+        # A scope's own name may hold an underscore (`access_apps`), so the scope is the prefix, not the first word.
+        assert progress["stage"][len(scope) + 1:] in read.REASONS and progress["stage"][:len(scope) + 1] == f"{scope}_", \
+            progress
+        assert not any(name in progress["stage"] for name in world_names), progress
+    # A page-count refusal is the route's, and the receipt's own reason is one of those stages (never a name).
+    progress = {}
+    refused(lambda: read.inventory("dns", "/zones/{zone}/dns_records", COORDINATES, TOKEN,
+                                   lambda m, p, t, b: (200, {"success": True, "result": [], "result_info": {
+                                       "page": 1, "count": 0, "total_count": read.PAGE_SIZE * read.MAX_PAGES + 1}}),
+                                   progress), "bound")
+    assert progress["stage"] == "dns_bound", progress
 
     # The read end to end: equal, and each direction of a drift.
     root = temporary_root({read.VERSA_ROOT.as_posix(): declaration(["a.roccho.com", "b.roccho.com"]),

@@ -2,15 +2,24 @@
 """The ingress read: the zone's entrances against the two roots' declarations.
 
 Read-only. Two GET-only inventories, each one bounded set of pages: the account's Access applications and the zone's
-DNS records. An entrance is a name with a self-hosted Access application, or a name whose record is a tunnel's CNAME;
-every other record of the zone is not an entrance and is not compared. The declared side is both roots' `locals` —
-versa's and rent's — each root keeping its names in one place in source, so the two are one declaration and its world.
-A tunnel's ingress is not read: a name that lives in one place has nothing to be compared against in a config.
+DNS records. An entrance is a name with a self-hosted Access application, or a name whose record is a CNAME to a tunnel;
+every other record of the zone is not an entrance, is not compared and is not a reason to refuse — whatever its type or
+its name. A zone that carries mail has `_dmarc`, `_domainkey` and MX records; a zone for a host has wildcards and
+validation names; none of them is this read's question, and refusing on them would refuse the zone itself. The declared
+side is both roots' `locals` — versa's and rent's — each root keeping its names in one place in source, so the two are
+one declaration and its world. A tunnel's ingress is not read: a name that lives in one place has nothing to be compared
+against in a config.
+
+An entrance's name is compared as the world writes it: case-folded, without a trailing dot. What the name is made of is
+not checked either, because a wildcard or an underscore name is an entrance all the same when a tunnel's CNAME or a
+self-hosted application carries it. The declaration cannot hold such a name, so it reads as published and not declared —
+the difference the design wants to see. Dropping it would hide the entrance; refusing the read would hide all the others.
 
 The result is one closed receipt: the declared names, the published ones, which of them carry which entrance, and both
 directions of the difference. A drift is a result, not a failure: the caller decides what a difference stops. No API
 response body, token, account or zone identifier, request URL, exception message or traceback leaves here; a refusal
-names its route and a closed reason only.
+names its scope and one closed reason as its stage (`access_apps_http_auth`, `dns_row`, `declaration_derivation`), and
+neither a record's name nor anything else about the world.
 """
 from __future__ import annotations
 
@@ -41,9 +50,19 @@ ROUTES = (("access_apps", "/accounts/{account}/access/apps"), ("dns", "/zones/{z
 
 Api = Callable[[str, str, str, Any], "tuple[int, Any]"]
 
+# A refusal's stage is `<scope>_<reason>`, both from these closed sets: the run's line and the receipt carry the pair and
+# nothing about what was read. A reason is never a value, a name, a part of either or a length.
+SCOPES = ("declaration", "token", "access_apps", "dns")
+REASONS = ("http_auth", "http_not_found", "http_rate", "http_other", "response", "page_shape", "moving", "bound",
+           "row", "shape", "locals", "derivation", "missing")
+
 
 class IngressError(ValueError):
-    """A refusal: its text names what could not be read, never a value read from it."""
+    """A refusal: its text names what could not be read, never a value read from it; its stage is a scope and a reason."""
+
+    def __init__(self, message: str, scope: str = "", reason: str = "") -> None:
+        super().__init__(message)
+        self.scope, self.reason = scope, reason
 
 
 def require(condition: bool, message: str) -> None:
@@ -51,46 +70,67 @@ def require(condition: bool, message: str) -> None:
         raise IngressError(message)
 
 
-def refused(progress: dict[str, str], route: str, reason: str, message: str) -> "IngressError":
-    progress["stage"] = f"{route}_{reason}"
-    return IngressError(message)
+def refused(progress: dict[str, str] | None, scope: str, reason: str,
+            message: str) -> "IngressError":
+    require(scope in SCOPES and reason in REASONS, "a refusal scope or reason is not closed")
+    if progress is not None:
+        progress["stage"] = f"{scope}_{reason}"
+    return IngressError(message, scope=scope, reason=reason)
 
 
-def ingress_names(source: str) -> list[str]:
+def normalized(name: Any) -> str:
+    """A name as the zone writes it: case-folded, without its trailing dot or surrounding blanks.
+
+    The alphabet is not checked: `_dmarc` and `*.roccho.com` are real names, and whether one is an entrance is decided by
+    the record or the application that carries it, never by its spelling.
+    """
+    return name.strip().rstrip(".").lower() if isinstance(name, str) else ""
+
+
+def ingress_names(source: str, progress: dict[str, str] | None = None) -> list[str]:
     """The names the root declares: every DNS name in its one `locals` block, sorted and without a duplicate."""
     blocks = LOCALS.findall(source)
-    require(len(blocks) == 1 and blocks[0].strip() != "", "the root declares no single locals block")
+    if not (len(blocks) == 1 and blocks[0].strip() != ""):
+        raise refused(progress, "declaration", "locals", "the root declares no single locals block")
     names = sorted({value for value in QUOTED.findall(blocks[0]) if DNS_NAME.fullmatch(value) is not None})
-    require(1 <= len(names) <= MAX_NAMES, "the root declares no ingress name")
+    if not names:
+        raise refused(progress, "declaration", "locals", "the root declares no ingress name")
+    if len(names) > MAX_NAMES:
+        raise refused(progress, "declaration", "bound", "the root declares more names than the read bounds")
     return names
 
 
-def declared(root: Path) -> tuple[list[str], list[str]]:
+def declared(root: Path, progress: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """Both roots' declared names, and the files they are read from, behind each root's own derivation."""
     versa, rent = root / VERSA_ROOT, root / RENT_ROOT
-    require(versa.is_file(), "the versa root is missing")
-    require(rent.is_file(), "the rent root is missing")
+    if not versa.is_file():
+        raise refused(progress, "declaration", "missing", "the versa root is missing")
+    if not rent.is_file():
+        raise refused(progress, "declaration", "missing", "the rent root is missing")
     versa_source, rent_source = versa.read_text(encoding="utf-8"), rent.read_text(encoding="utf-8")
-    require(RECORD_DERIVATION in versa_source and ACCESS_DERIVATION in versa_source,
-            "the versa root no longer derives its records and its rent applications from its locals")
+    if not (RECORD_DERIVATION in versa_source and ACCESS_DERIVATION in versa_source):
+        raise refused(progress, "declaration", "derivation",
+                      "the versa root no longer derives its records and its rent applications from its locals")
     # The rent root declares its one name and its origin in source, and derives its ingress, its record and its
     # application from them; a variable would put the name in a second place (the caller's binding), which R1(a) refuses.
     blocks = LOCALS.findall(rent_source)
-    require(len(blocks) == 1, "the rent root declares no single locals block")
+    if len(blocks) != 1:
+        raise refused(progress, "declaration", "locals", "the rent root declares no single locals block")
     for name in ("hostname", "origin"):
-        require(re.search(rf'(?m)^\s*{name}\s*=\s*"', blocks[0]) is not None
-                and f"local.{name}" in rent_source,
-                f"the rent root does not declare its {name} in its locals")
-    require('variable "hostname"' not in rent_source and 'variable "origin_service"' not in rent_source,
-            "the rent root still takes its name or its origin from a variable")
-    names = sorted(set(ingress_names(versa_source)) | set(ingress_names(rent_source)))
+        if not (re.search(rf'(?m)^\s*{name}\s*=\s*"', blocks[0]) is not None
+                and f"local.{name}" in rent_source):
+            raise refused(progress, "declaration", "derivation",
+                          f"the rent root does not declare its {name} in its locals")
+    if 'variable "hostname"' in rent_source or 'variable "origin_service"' in rent_source:
+        raise refused(progress, "declaration", "derivation",
+                      "the rent root still takes its name or its origin from a variable")
+    names = sorted(set(ingress_names(versa_source, progress)) | set(ingress_names(rent_source, progress)))
     return [VERSA_ROOT.as_posix(), RENT_ROOT.as_posix()], names
 
 
 def inventory(route: str, template: str, coordinates: dict[str, str], token: str, api: Api,
-              progress: dict[str, str]) -> list[Any]:
+              progress: dict[str, str] | None = None) -> list[Any]:
     """One route's whole inventory, page by page, each page a complete one and the count the route reports reached."""
-    require(token.isascii() and token.isprintable() and token != "", "ingress read token shape is invalid")
     values: list[Any] = []
     total: int | None = None
     for page in range(1, MAX_PAGES + 1):
@@ -109,48 +149,65 @@ def inventory(route: str, template: str, coordinates: dict[str, str], token: str
             raise refused(progress, route, "page_shape", f"ingress read of {route} answers another page")
         if total is None:
             total = page_info["total_count"]
-            require(0 <= total <= PAGE_SIZE * MAX_PAGES, "ingress read bound is too small for the inventory")
+            if not 0 <= total <= PAGE_SIZE * MAX_PAGES:
+                raise refused(progress, route, "bound", "the ingress read's bound is too small for the inventory")
         elif page_info["total_count"] != total:
             raise refused(progress, route, "moving", f"ingress read of {route} changes while it is read")
         values.extend(rows)
         if len(values) >= total:
             break
-    require(total is not None and len(values) == total, "ingress read is not the whole inventory")
+    if not (total is not None and len(values) == total):
+        raise refused(progress, route, "bound", "the ingress read is not the whole inventory")
     return values
 
 
-def domains(values: Iterable[Any]) -> list[str]:
+def domains(values: Iterable[Any], progress: dict[str, str] | None = None) -> list[str]:
     """The names the account's self-hosted Access applications are bound to, sorted and without a duplicate.
 
     An application of another type (a client, a launcher, a SaaS integration) is not an entrance on a name, so it is not
-    one of these; a self-hosted application on anything but one plain name is refused rather than read as an entrance.
+    one of these. A self-hosted application is on a host and may carry a path (`a.roccho.com/admin`): the host is the
+    entrance, and a wildcard host is an entrance too, compared as it is rather than refused.
     """
     names = set()
     for row in values:
-        require(isinstance(row, dict), "an Access application is not an object")
+        if not isinstance(row, dict):
+            raise refused(progress, "access_apps", "row", "an Access application is not an object")
         kind = row.get("type")
-        require(isinstance(kind, str) and kind != "", "an Access application has no type")
+        if not (isinstance(kind, str) and kind != ""):
+            raise refused(progress, "access_apps", "row", "an Access application has no type")
         if kind != "self_hosted":
             continue
         domain = row.get("domain")
-        require(isinstance(domain, str) and DNS_NAME.fullmatch(domain) is not None,
-                "a self-hosted Access application is not bound to one name")
-        names.add(domain)
-    require(len(names) <= MAX_NAMES, "the Access applications exceed their bound")
+        host = normalized(domain.split("/", 1)[0]) if isinstance(domain, str) else ""
+        if not host:
+            raise refused(progress, "access_apps", "row", "a self-hosted Access application has no host")
+        names.add(host)
+    if len(names) > MAX_NAMES:
+        raise refused(progress, "access_apps", "bound", "the Access applications exceed their bound")
     return sorted(names)
 
 
-def tunnels(values: Iterable[Any]) -> list[str]:
-    """The names whose record is a tunnel's CNAME, sorted and without a duplicate: the zone's other records are not."""
+def tunnels(values: Iterable[Any], progress: dict[str, str] | None = None) -> list[str]:
+    """The names whose record is a CNAME to a tunnel, sorted and without a duplicate.
+
+    The zone's other records are not entrances and their names are not read at all: mail puts `_dmarc` and `_domainkey`
+    names and MX records in the zone, wildcards and validation records are real names, and none of them is compared.
+    """
     names = set()
     for row in values:
-        require(isinstance(row, dict), "a DNS record is not an object")
-        name, kind, content = row.get("name"), row.get("type"), row.get("content")
-        require(isinstance(name, str) and DNS_NAME.fullmatch(name) is not None, "a DNS record is not bound to one name")
-        require(isinstance(kind, str) and isinstance(content, str), "a DNS record has no type or content")
-        if kind.upper() == "CNAME" and content.lower().endswith(TUNNEL_SUFFIX):
-            names.add(name)
-    require(len(names) <= MAX_NAMES, "the zone's tunnel names exceed their bound")
+        if not isinstance(row, dict):
+            raise refused(progress, "dns", "row", "a DNS record is not an object")
+        kind, content = row.get("type"), row.get("content")
+        if not (isinstance(kind, str) and isinstance(content, str)):
+            raise refused(progress, "dns", "row", "a DNS record has no type or content")
+        if kind.upper() != "CNAME" or not normalized(content).endswith(TUNNEL_SUFFIX):
+            continue
+        name = normalized(row.get("name"))
+        if not name:
+            raise refused(progress, "dns", "row", "a tunnel's CNAME is not named")
+        names.add(name)
+    if len(names) > MAX_NAMES:
+        raise refused(progress, "dns", "bound", "the zone's tunnel names exceed their bound")
     return sorted(names)
 
 
@@ -201,13 +258,16 @@ def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
          progress: dict[str, str] | None = None) -> dict[str, Any]:
     """The whole read: both declarations, the two inventories, and the receipt that compares them."""
     state = {} if progress is None else progress
+    # The token is the read's one credential and no route's business, so it is checked once, before either GET.
+    if not (isinstance(token, str) and token.isascii() and token.isprintable() and token != ""):
+        raise refused(state, "token", "shape", "ingress read token shape is invalid")
     state["stage"] = "declaration"
-    sources, declared_names = declared(root)
+    sources, declared_names = declared(root, state)
     state["stage"] = "inventory"
     inventories = {}
     for route, template in ROUTES:
         inventories[route] = inventory(route, template, coordinates, token, api, state)
-    applications, records = domains(inventories["access_apps"]), tunnels(inventories["dns"])
+    applications, records = domains(inventories["access_apps"], state), tunnels(inventories["dns"], state)
     state["stage"] = "difference"
     value = receipt(declared_names, applications, records)
     value["declared"]["sources"] = sources
