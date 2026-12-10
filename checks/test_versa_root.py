@@ -109,11 +109,14 @@ def snapshot(root: Path) -> dict[str, bytes]:
 
 
 class Children:
-    # Fake git, OpenTofu and sops. ref is the ls-remote exit; fail names one step that returns non-zero.
+    # Fake git, OpenTofu and sops. ref is the ls-remote exit; fail names one step that returns non-zero; zone_outputs
+    # is one answer per `tofu output -json zone_read`, so a root can be made to answer a value twice or not at all.
     def __init__(self, ref: int = 2, fail: str | None = None, output: bytes | None = None,
-                 recipient: str | None = None, plan_exit: int = 0) -> None:
+                 recipient: str | None = None, plan_exit: int = 0,
+                 zone_outputs: list[bytes] | None = None) -> None:
         self.ref, self.fail, self.output, self.recipient = ref, fail, credentials() if output is None else output, recipient
         self.plan_exit = plan_exit
+        self.zone_outputs = [] if zone_outputs is None else list(zone_outputs)
         self.calls: list[tuple[list[str], bytes | None, dict[str, str]]] = []
 
     @staticmethod
@@ -130,8 +133,12 @@ class Children:
         if step == "plan":
             code = self.plan_exit
         name = argv[4] if argv[0] == TOOLS["tofu"] and argv[2] == "output" else ""
+        if step == "output" and name != "credentials":
+            zone = self.zone_outputs.pop(0) if self.zone_outputs else json.dumps({"token": ZONE_TOKEN}).encode() + b"\n"
+        else:
+            zone = b""
         body = {"commit-tree": COMMIT.encode() + b"\n",
-                "output": self.output if name == "credentials" else json.dumps({"token": ZONE_TOKEN}).encode() + b"\n",
+                "output": self.output if name == "credentials" else zone,
                 "sops": envelope((self.recipient or env.get("SOPS_AGE_RECIPIENTS", ""),))}.get(step, b"")
         return subprocess.CompletedProcess(argv, code, stdout=body if code == 0 else b"", stderr=b"synthetic")
 
@@ -406,6 +413,64 @@ def test_zone_read_token() -> None:
         # What the entry writes is its envelope and its plane's state; the plane's record itself is unchanged.
         assert {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)} == before
         jev.validate_contracts(root)
+
+
+def test_zone_read_token_replace() -> None:
+    # A dispatch is the operator's whole retry path, so a second one finishes a first that stopped after the apply. The
+    # state keeps the token's value (the failed run's own `output` step returned it, and stopped later), and only a value
+    # that is not there any more makes the entry replace the token: the old one is destroyed and the new one's value is
+    # taken, then the same read, plan and seal follow. With a value in state the apply is the plain no-op (above).
+    root, backend = fresh_root(), Backend()
+    children = Children(zone_outputs=[json.dumps({"token": None}).encode() + b"\n",
+                                      json.dumps({"token": ZONE_TOKEN}).encode() + b"\n"])
+    progress: dict[str, str] = {}
+    with fixtures.environment(ZONE_VALUES):
+        result = jev.versa_zone_read_token(root, api=ZoneApi(), runner=children, spawn=backend.spawn,
+                                           local_get=backend.get, sleep=lambda _: None, progress=progress)
+    assert result["status"] == "PASS" and progress["stage"] == "write_zone_read", progress
+    applies = [argv for argv, _, _ in children.calls if argv[0] == TOOLS["tofu"] and argv[2] == "apply"]
+    assert len(applies) == 2, applies
+    assert applies[0][3:] == ["-input=false", "-auto-approve", "-no-color", "-lock=true"], applies[0]
+    assert applies[1][3:] == [*applies[0][3:], f"-replace={jev.ZONE_READ_RESOURCE}"], applies[1]
+    sealed = (root / jev.ZONE_READ_CIPHERTEXT).read_bytes()
+    assert sealed.count(b"- recipient: ") == 1 and ZONE_TOKEN.encode() not in sealed, sealed
+    # A root that answers no token even after the replace stops at `output`, and writes no envelope.
+    root, backend = fresh_root(), Backend()
+    children = Children(zone_outputs=[json.dumps({"token": None}).encode() + b"\n"] * 2)
+    progress = {}
+    with fixtures.environment(ZONE_VALUES):
+        try:
+            jev.versa_zone_read_token(root, api=ZoneApi(), runner=children, spawn=backend.spawn,
+                                      local_get=backend.get, sleep=lambda _: None, progress=progress)
+        except jev.EnvsError:
+            pass
+        else:
+            raise AssertionError("a root with no token output was finished")
+    assert progress["stage"] == "output" and not (root / jev.ZONE_READ_CIPHERTEXT).exists(), progress
+
+
+class BadRows:
+    # The two routes answer one row each: a self-hosted application on one name, and a record without its content, which
+    # the read refuses at its own route.
+    def __init__(self, record_row: dict) -> None:
+        self.record_row, self.paths = record_row, []
+
+    def __call__(self, method: str, path: str, token: str, body) -> tuple[int, dict]:
+        assert method == "GET" and body is None
+        self.paths.append(path)
+        rows = [{"type": "self_hosted", "domain": "a.roccho.com"}] if "access/apps" in path else [self.record_row]
+        return 200, {"success": True, "result": rows, "result_info": {"page": 1, "count": 1, "total_count": 1}}
+
+
+def test_zone_read_token_read_refusal() -> None:
+    # A refusal from the read reaches the issuing entry as its own scope and reason, which is the stage the failure line
+    # prints and the reason the daily receipt carries — the same pair on both surfaces, and never one word over the
+    # whole inventory (round 3's `VERSA_ZONE_READ_TOKEN=RED: envs at inventory`).
+    root, children, backend = fresh_root(), Children(), Backend()
+    result, stage = operate_zone(root, children, backend, ZONE_VALUES,
+                                 BadRows({"name": "a.roccho.com", "type": "CNAME"}))
+    assert result is None and stage == "dns_row", stage
+    assert not (root / jev.ZONE_READ_CIPHERTEXT).exists(), "a refused read sealed an envelope"
 
 
 def test_zone_read_token_gate() -> None:
@@ -849,6 +914,8 @@ def main() -> None:
         test_shared_variables()
         test_zone_read_token_root()
         test_zone_read_token()
+        test_zone_read_token_replace()
+        test_zone_read_token_read_refusal()
         test_zone_read_token_gate()
         test_zone_read_token_gate_account_home()
         test_zone_read_token_gate_names_the_input()

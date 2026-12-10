@@ -575,9 +575,12 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
 - The same workflow's second job, `drift`, is the ingress read (R1): read-only, and on the daily schedule alone (the
   apply job runs the same read after its apply; see below). It reads the account's Access applications and the zone's DNS records
   with the Environment's existing token (no new Secret, and the passphrase is not mapped), takes an entrance to be a name
-  with a self-hosted Access application or a record that is a tunnel's CNAME (every other record of the zone is not
-  compared), and compares both directions with the root's `locals`, the block the records and the rent applications are
-  derived from. The receipt (`envs.versaIngressDrift.v1`) names the declared names, the published ones, each entrance
+  with a self-hosted Access application or a record that is a CNAME to a tunnel, and compares both directions with the
+  root's `locals`, the block the records and the rent applications are derived from. Every other record of the zone —
+  whatever its type, and whatever its name: `_dmarc`, `x._domainkey`, MX, SRV, a wildcard, an uppercase or trailing-dot
+  spelling — is not an entrance, is not compared, and is not a reason to refuse; a self-hosted application's host is the
+  name (a path is not part of it), and a wildcard or underscore name that carries an entrance is compared as the world
+  writes it, so it reads as published and not declared rather than stopping the read or vanishing from it. The receipt (`envs.versaIngressDrift.v1`) names the declared names, the published ones, each entrance
   and the difference, and holds no token, account or zone identifier and no response body; it is kept as the run's
   artifact `envs-versa-ingress-<sha>`.
 - The declared side is **both roots' `locals`** — versa's and rent's — because a name lives in one place in source and
@@ -589,7 +592,10 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   difference (the stage that drops `local.rent.oci` could never run). Both runs pass `--gate`, so a difference is RED.
 - The receipt is written **in every case**, and its `status` says which: `GREEN` (no difference), `RED` (the difference's
   lines) or `REFUSED` — the read could not be made, and the names of what it lacks are there (`missing`, with a closed
-  `reason` such as `access_apps_http_auth`), never their values.
+  `reason` such as `access_apps_http_auth`), never their values. A reason is `<scope>_<reason>` from two closed sets
+  (`declaration`, `token`, `access_apps`, `dns`; `http_auth`, `http_not_found`, `http_rate`, `http_other`, `response`,
+  `page_shape`, `moving`, `bound`, `row`, `shape`, `locals`, `derivation`, `missing`), so one word does not stand for ten
+  checks: no record's name and nothing else about the world is in it.
 - **The read's token is declared, issued and sealed, in a root of its own.** `providers/dev-zone-read-token/main.tf`
   declares a `cloudflare_api_token` (`versa-zone-read`) whose two policies are the two endpoints the read actually takes and
   nothing that writes: `GET /accounts/{account}/access/apps` gets `Access: Apps and Policies Read` scoped to the account,
