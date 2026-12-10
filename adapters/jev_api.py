@@ -153,6 +153,9 @@ ZONE_READ_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-zone-r
                            "lock_ref": "refs/heads/locks/state/dev-zone-read-token.json"}
 ZONE_READ_ROOT_KEY = "kr"
 ZONE_READ_ISSUER = "CLOUDFLARE_TOKEN_ISSUER"
+# The one resource the token root declares. The API shows a token's value once, when it is created, so a state that holds
+# the token without its value can be finished only by replacing it (see `versa_zone_read_token`).
+ZONE_READ_RESOURCE = "cloudflare_api_token.zone_read"
 # The read's token is declared in its own root (ZONE_READ_CONFIG above) and issued by that root's apply, which seals it
 # into this envelope for the recipient the operator places (a public age recipient, a Variable); the read opens it with
 # SOPS_AGE_KEY. The versa root neither declares nor seals it.
@@ -2276,6 +2279,10 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
     secret, whose only permission is the one that creates tokens — then a refresh-only plan answers whether the token the
     API holds still has exactly the policies the declaration gives it (no changes = equal; never a printed value). The
     token is sealed into its own envelope for the one recipient; nothing is printed but this result.
+
+    A dispatch is the operator's whole retry path, so a second one finishes a first that stopped after the apply: the
+    value the API shows only once is taken from the state the apply wrote, and only when it is not there (the state was
+    refreshed without it) is the token replaced, destroying the old one and taking the new one's value.
     """
     progress = {} if progress is None else progress
     # The stage names where a failure is, and `gate` names the input: the contract and the toolchain are not inputs, so a
@@ -2314,6 +2321,17 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
         tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true")
         progress["stage"] = "output"
         value = output(tools, work, env, runner, "zone_read", ("token",))["token"]
+        if not (isinstance(value, str) and BEARER.fullmatch(value) is not None):
+            # The value is shown once, when the token is created; a state that keeps the token but not the value (a
+            # dispatch that applied and then stopped before sealing) is finished by replacing it. The old token is
+            # destroyed and the new one's value is taken here, so the second dispatch ends where the first would have.
+            progress["stage"] = "replace"
+            tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true",
+                 f"-replace={ZONE_READ_RESOURCE}")
+            progress["stage"] = "output"
+            value = output(tools, work, env, runner, "zone_read", ("token",))["token"]
+            require(isinstance(value, str) and BEARER.fullmatch(value) is not None,
+                    "root output has no valid zone read token")
         progress["stage"] = "read_scope"
         # What the token may do is proved where it is created: the read's own two GETs, with the issued token, before the
         # envelope exists. A refusal here is a declaration whose scope is wrong or too narrow, and it fails closed — no
