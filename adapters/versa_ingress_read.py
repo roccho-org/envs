@@ -90,6 +90,9 @@ def normalized(name: Any) -> str:
 def zone_of(declared_names: list[str], progress: dict[str, str] | None = None) -> str:
     """The zone this read compares in: the longest suffix (by label) every declared name shares.
 
+    `read` pins it against the zone's own records (`zone in names` and every name in the zone) before it classifies any
+    application, so a suffix deeper than the zone cannot quietly narrow the compared set.
+
     The design's unit of an entrance is a name in the zone (`公開名`: a name the zone answers). The declaration holds
     names in one zone, so the zone is their shared suffix — read from the same place the names are, and not kept a second
     time in a Variable that could disagree with the zone id. A declaration that does not share two labels (names in two
@@ -303,12 +306,16 @@ def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
     for route, template in ROUTES:
         inventories[route] = inventory(route, template, coordinates, token, api, state)
     applications, records = domains(inventories["access_apps"], state), tunnels(inventories["dns"], state)
-    # The records come from the zone-scoped route, so every one of them is a name the zone answers. One that is not means
-    # the zone this read derived from the declaration is not the zone it read: fail closed rather than compare two zones.
+    # The records come from the zone-scoped route, so they are the zone's own names. That pins the derived zone two
+    # ways, and both must hold before anything is classified: the zone's own name has a record in it (every zone answers
+    # at its apex), and every record is a name in it. A declaration that shares a *deeper* suffix than the zone (every
+    # name under `a.roccho.com`, while the zone is `roccho.com`) fails the first test, so an in-zone application outside
+    # that suffix is never moved out of the difference; a record of another zone fails the second. Either way the read
+    # refuses (`dns_zone`) rather than compare names of two zones or hide one.
     names_in_the_zone = [normalized(row.get("name")) for row in inventories["dns"]
                          if isinstance(row, dict) and normalized(row.get("name"))]
-    if not all(in_zone(name, zone) for name in names_in_the_zone):
-        raise refused(state, "dns", "zone", "the zone's records are not names in the declared zone")
+    if zone not in names_in_the_zone or not all(in_zone(name, zone) for name in names_in_the_zone):
+        raise refused(state, "dns", "zone", "the zone's records do not pin the declared zone")
     # An Access application is an entrance on a name only where that name is in this zone: the account's application
     # list also holds applications on other domains (a Worker's dev hostname), which no root of this zone can declare, so
     # counting them would put a difference in the receipt that nothing can ever clear. They are named, not compared.

@@ -372,8 +372,11 @@ class ZoneApi:
         self.paths.append(path.split("?")[0])
         if self.status != 200:
             return self.status, {"success": False, "errors": [{"code": 9109}]}
-        # One empty page: the shape the read's inventory expects, and nothing to compare.
-        return 200, {"success": True, "result": [], "result_info": {"page": 1, "count": 0, "total_count": 0}}
+        # One page: the shape the read's inventory expects and nothing to compare, with the zone's own apex record (which
+        # is what pins the zone the read derives from the declaration), and no application.
+        rows = ([{"name": "roccho.com", "type": "TXT", "content": "v=spf1 -all"}] if "dns_records" in path else [])
+        return 200, {"success": True, "result": rows,
+                     "result_info": {"page": 1, "count": len(rows), "total_count": len(rows)}}
 
 
 def operate_zone(root: Path, children: Children, backend: Backend, values: dict[str, str],
