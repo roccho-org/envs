@@ -186,14 +186,44 @@ def main() -> None:
         value = read.read(real_root, stand_in(applications, records), COORDINATES, TOKEN, progress)
         assert value["status"] == "GREEN" and progress["stage"] == "complete", (value, progress)
         assert value["published"] == {"access_applications": ["a.roccho.com", "rent.roccho.com"],
-                                      "tunnel_names": ["a.roccho.com", "rent.roccho.com"]}, value["published"]
+                                      "tunnel_names": ["a.roccho.com", "rent.roccho.com"],
+                                      "outside_the_zone": []}, value["published"]
+        assert value["zone"] == "roccho.com", value["zone"]
         wildcard = read.read(real_root, stand_in(applications, [*records, tunnel("*.roccho.com")]), COORDINATES, TOKEN,
                              {})
         assert wildcard["status"] == "RED", wildcard
         assert wildcard["difference"] == {"published_not_declared": ["*.roccho.com"], "declared_not_published": []}, \
             wildcard["difference"]
+        # An application on another domain (a Worker's dev hostname) is named and not compared: no root of this zone can
+        # declare it, so a difference carrying it could never clear — and leaving it unnamed would hide an entrance.
+        outside = read.read(real_root, stand_in([*applications, app("pi.roccho.workers.dev")], records), COORDINATES,
+                            TOKEN, {})
+        assert outside["status"] == "GREEN", outside
+        assert outside["published"]["outside_the_zone"] == ["pi.roccho.workers.dev"], outside["published"]
+        assert "pi.roccho.workers.dev" not in [row["name"] for row in outside["entrances"]], outside["entrances"]
+        # The apex is a name in the zone, so a tunnel's CNAME at it is a difference like any other in-zone entrance.
+        apex = read.read(real_root, stand_in(applications, [*records, tunnel("ROCCHO.COM.")]), COORDINATES, TOKEN, {})
+        assert apex["difference"] == {"published_not_declared": ["roccho.com"], "declared_not_published": []}, apex
+        # A record of another zone means the derived zone is not the zone that was read: fail closed, do not compare.
+        other_zone_progress: dict[str, str] = {}
+        refused(lambda: read.read(real_root, stand_in(applications, [tunnel("b.example.com")]), COORDINATES, TOKEN,
+                                  other_zone_progress), "not names in the declared zone")
+        assert other_zone_progress["stage"] == "dns_zone", other_zone_progress
     finally:
         shutil.rmtree(real_root.parent)
+
+    # The zone: the suffix the declaration's names share, so a name has one place in source and the zone is not kept a
+    # second time in a Variable. A declaration in two zones, or of one name only, is refused instead of guessed.
+    assert read.zone_of(["a.roccho.com", "rent.roccho.com"]) == "roccho.com"
+    assert read.zone_of(["roccho.com", "a.roccho.com", "b.c.roccho.com"]) == "roccho.com"
+    refused(lambda: read.zone_of(["a.example.com", "b.other.example"]), "not names in one zone")
+    # One declared name gives itself as the suffix: right for an apex, and for a name that is not one the record check
+    # refuses the read (`dns_zone`) rather than comparing two zones.
+    assert read.zone_of(["roccho.com"]) == "roccho.com"
+    assert read.zone_of(["versa-ssh.roccho.com"]) == "versa-ssh.roccho.com"
+    assert read.in_zone("roccho.com", "roccho.com") and read.in_zone("a.roccho.com", "roccho.com")
+    assert not read.in_zone("pi.roccho.workers.dev", "roccho.com")
+    assert not read.in_zone("evil-roccho.com", "roccho.com")
 
     # The receipt: both directions, and each entrance as the world has it.
     value = read.receipt(["a.roccho.com", "b.roccho.com"], ["a.roccho.com", "c.roccho.com"], ["c.roccho.com"])

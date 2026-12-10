@@ -54,7 +54,7 @@ Api = Callable[[str, str, str, Any], "tuple[int, Any]"]
 # nothing about what was read. A reason is never a value, a name, a part of either or a length.
 SCOPES = ("declaration", "token", "access_apps", "dns")
 REASONS = ("http_auth", "http_not_found", "http_rate", "http_other", "response", "page_shape", "moving", "bound",
-           "row", "shape", "locals", "derivation", "missing")
+           "row", "shape", "locals", "derivation", "missing", "zone")
 
 
 class IngressError(ValueError):
@@ -85,6 +85,33 @@ def normalized(name: Any) -> str:
     the record or the application that carries it, never by its spelling.
     """
     return name.strip().rstrip(".").lower() if isinstance(name, str) else ""
+
+
+def zone_of(declared_names: list[str], progress: dict[str, str] | None = None) -> str:
+    """The zone this read compares in: the longest suffix (by label) every declared name shares.
+
+    The design's unit of an entrance is a name in the zone (`公開名`: a name the zone answers). The declaration holds
+    names in one zone, so the zone is their shared suffix — read from the same place the names are, and not kept a second
+    time in a Variable that could disagree with the zone id. A declaration that does not share two labels (names in two
+    zones, or one) is refused: this read compares one zone and cannot say which.
+    """
+    labels = [name.split(".") for name in declared_names]
+    if not labels or any(len(parts) < 2 for parts in labels):
+        raise refused(progress, "declaration", "zone", "the declared names are not names in one zone")
+    shared: list[str] = []
+    for column in zip(*(reversed(parts) for parts in labels)):
+        if len(set(column)) != 1:
+            break
+        shared.insert(0, column[0])
+    zone = ".".join(shared)
+    if len(shared) < 2 or DNS_NAME.fullmatch(zone) is None:
+        raise refused(progress, "declaration", "zone", "the declared names are not names in one zone")
+    return zone
+
+
+def in_zone(name: str, zone: str) -> bool:
+    """A name the zone answers: the zone itself, or a subdomain of it."""
+    return name == zone or name.endswith("." + zone)
 
 
 def ingress_names(source: str, progress: dict[str, str] | None = None) -> list[str]:
@@ -211,8 +238,13 @@ def tunnels(values: Iterable[Any], progress: dict[str, str] | None = None) -> li
     return sorted(names)
 
 
-def receipt(declared_names: list[str], application_names: list[str], tunnel_names: list[str]) -> dict[str, Any]:
-    """Both directions of the difference, and each entrance as the world has it."""
+def receipt(declared_names: list[str], application_names: list[str], tunnel_names: list[str],
+            outside: list[str] | None = None, zone: str | None = None) -> dict[str, Any]:
+    """Both directions of the difference, and each entrance as the world has it.
+
+    `outside` is the Access applications the account has on names this zone does not answer: they are entrances somewhere,
+    but not here, so they are named and not compared (`not_in_the_zone`). `zone` is the zone the comparison was made in.
+    """
     declared_set, access_set, tunnel_set = set(declared_names), set(application_names), set(tunnel_names)
     published = access_set | tunnel_set
     entrances = [
@@ -226,8 +258,10 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
     return {
         "kind": "envs.versaIngressDrift.v1",
         "status": "RED" if any(difference.values()) else "GREEN",
+        "zone": zone,
         "declared": {"sources": [VERSA_ROOT.as_posix()], "names": declared_names},
-        "published": {"access_applications": application_names, "tunnel_names": tunnel_names},
+        "published": {"access_applications": application_names, "tunnel_names": tunnel_names,
+                      "outside_the_zone": sorted(outside or [])},
         "difference": difference,
         "entrances": entrances,
         "not_read": [
@@ -263,13 +297,25 @@ def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
         raise refused(state, "token", "shape", "ingress read token shape is invalid")
     state["stage"] = "declaration"
     sources, declared_names = declared(root, state)
+    zone = zone_of(declared_names, state)
     state["stage"] = "inventory"
     inventories = {}
     for route, template in ROUTES:
         inventories[route] = inventory(route, template, coordinates, token, api, state)
     applications, records = domains(inventories["access_apps"], state), tunnels(inventories["dns"], state)
+    # The records come from the zone-scoped route, so every one of them is a name the zone answers. One that is not means
+    # the zone this read derived from the declaration is not the zone it read: fail closed rather than compare two zones.
+    names_in_the_zone = [normalized(row.get("name")) for row in inventories["dns"]
+                         if isinstance(row, dict) and normalized(row.get("name"))]
+    if not all(in_zone(name, zone) for name in names_in_the_zone):
+        raise refused(state, "dns", "zone", "the zone's records are not names in the declared zone")
+    # An Access application is an entrance on a name only where that name is in this zone: the account's application
+    # list also holds applications on other domains (a Worker's dev hostname), which no root of this zone can declare, so
+    # counting them would put a difference in the receipt that nothing can ever clear. They are named, not compared.
+    states = [name for name in applications if not in_zone(name, zone)]
+    applications = [name for name in applications if in_zone(name, zone)]
     state["stage"] = "difference"
-    value = receipt(declared_names, applications, records)
+    value = receipt(declared_names, applications, records, states, zone)
     value["declared"]["sources"] = sources
     state["stage"] = "complete"
     return value
