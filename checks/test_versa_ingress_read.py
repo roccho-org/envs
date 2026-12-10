@@ -344,8 +344,10 @@ def main() -> None:
         # inputs are absent or not of their shape — the receipt says REFUSED and names them, and it is written, so the
         # run's artifact exists. Its values, the token's and the zone's are not in it.
         receipt = cli / "refused.json"
-        # Without the stand-in token the read needs the apply's envelope and the key that opens it; a copy of the tree has
-        # neither, so each case below names exactly what it lacks.
+        # Without the stand-in token the read needs the apply's envelope and the key that opens it. The checkout may carry
+        # the envelope (after its handoff) and the key is never in a tree, so the copy models the state before the
+        # handoff here: this group is about what a read with nothing to open names.
+        (cli / jev.ZONE_READ_CIPHERTEXT).unlink(missing_ok=True)
         os.environ.pop(jev.VERSA_INGRESS_TOKEN, None)
         os.environ.setdefault(jev.ZONE_READ_KEY, "AGE-SECRET-KEY-1TEST")
         for absent in (("CLOUDFLARE_ZONE_ID",), ("SOPS_AGE_KEY",)):
@@ -364,6 +366,26 @@ def main() -> None:
                 assert secret not in dumped, (absent, secret)
             print("VERSA_INGRESS_REFUSED=no-token+" + "+".join(absent) + f" exit {code}, missing "
                   + ", ".join(expected) + ", receipt written")
+        # With the envelope present and no key, the envelope is not what it lacks: the key is. And with the key present
+        # but not the one that opens it, the decryption fails and the receipt says the token's stage — never a value.
+        os.environ[jev.VERSA_INGRESS_TOKEN] = ""
+        (cli / jev.ZONE_READ_CIPHERTEXT).write_bytes((ROOT / jev.ZONE_READ_CIPHERTEXT).read_bytes()
+                                                    if (ROOT / jev.ZONE_READ_CIPHERTEXT).is_file() else b"")
+        os.environ.pop("SOPS_AGE_KEY", None)
+        code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(receipt)])
+        value = json.loads(receipt.read_text(encoding="utf-8"))
+        assert code == 1 and value["status"] == "REFUSED" and value["missing"] == ["SOPS_AGE_KEY"], value
+        assert value["reason"] == "inputs", value
+        print(f"VERSA_INGRESS_REFUSED=envelope-no-key exit {code}, missing SOPS_AGE_KEY, receipt written")
+        os.environ[jev.ZONE_READ_KEY] = "AGE-SECRET-KEY-1NEVER-THE-ONE"
+        code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(receipt)])
+        value = json.loads(receipt.read_text(encoding="utf-8"))
+        assert code == 1 and value["status"] == "REFUSED" and value["missing"] == [], value
+        assert value["reason"] == "token", value
+        assert not any(secret in json.dumps(value) for secret in (TOKEN, ACCOUNT, ZONE)), value
+        print(f"VERSA_INGRESS_REFUSED=wrong-key exit {code}, reason {value['reason']}, receipt written")
+        os.environ[jev.VERSA_INGRESS_TOKEN] = TOKEN
+
         # and a tree that has the envelope, the key and the coordinates but no sops to open it with: the refusal names
         # the stage, and the receipt is still written.
         os.environ[jev.VERSA_INGRESS_TOKEN] = TOKEN
@@ -426,13 +448,21 @@ def main() -> None:
         refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "missing its inputs")
         assert jev.versa_ingress_missing(ROOT) == ["CLOUDFLARE_ZONE_ID"]
         os.environ["CLOUDFLARE_ZONE_ID"] = ZONE
-        # without a stand-in token, the read needs the apply's envelope and the key that opens it
+        # Without a stand-in token, the read needs the apply's envelope and the key that opens it. Whether the checkout
+        # carries the envelope depends on the branch (it arrives with its handoff), so the envelope's own name is
+        # expected exactly when the file is absent.
         os.environ.pop(jev.VERSA_INGRESS_TOKEN)
         os.environ.pop(jev.ZONE_READ_KEY, None)
-        assert jev.versa_ingress_missing(ROOT) == ["ciphertexts/dev-zone-read.sops.yaml", "SOPS_AGE_KEY"], \
-            jev.versa_ingress_missing(ROOT)
+        missing = jev.versa_ingress_missing(ROOT)
+        assert (jev.ZONE_READ_CIPHERTEXT.as_posix() in missing) == (not (ROOT / jev.ZONE_READ_CIPHERTEXT).is_file()), \
+            (missing, (ROOT / jev.ZONE_READ_CIPHERTEXT).is_file())
+        assert [name for name in missing if name != jev.ZONE_READ_CIPHERTEXT.as_posix()] == ["SOPS_AGE_KEY"], missing
         os.environ[jev.ZONE_READ_KEY] = "AGE-SECRET-KEY-1TEST"
-        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "missing its inputs")
+        # With the key set the read goes on to the token: without the envelope it still lacks an input, and with it the
+        # envelope has to be opened through the repository's toolchain, which this test's environment does not have. Both
+        # are refusals of a step, and neither is a difference.
+        refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])),
+                "effect toolchain is missing" if (ROOT / jev.ZONE_READ_CIPHERTEXT).is_file() else "missing its inputs")
         os.environ[jev.VERSA_INGRESS_TOKEN] = TOKEN
     finally:
         for name, value in previous.items():
