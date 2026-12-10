@@ -608,7 +608,12 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   (`state/dev-zone-read-token.json`) sits on the same encrypted ref and passphrase as the versa root. After the apply, a
   refresh-only plan answers whether the token the API holds still has exactly the declared policies, and the entry seals
   it into `ciphertexts/dev-zone-read.sops.yaml` for the recipient named by `ZONE_READ_AGE_RECIPIENT`: one envelope, one
-  recipient. Before the envelope is written, the entry reads the read's own two GETs with the issued token: a scope too
+  recipient, read the way every envelope here is read (the recipient's metadata through the same `RECIPIENT_METADATA`,
+  which is what the closure sops actually writes — the recipient is the second key of the age item, without a `-`) and
+  with the key set, the one recipient and the absence of plaintext checked there. A refusal at the seal names its check
+  (`token`, `live`, `recipient`, `sops`, `plaintext`, `metadata`), the way the gate names its input. `apply` is a no-op
+  on a second dispatch, and the result's `token_source` says whether the value came from the state (`STATE`) or had to be
+  taken from a replaced token (`REPLACED`). Before the envelope is written, the entry reads the read's own two GETs with the issued token: a scope too
   narrow fails closed there (`..._http_auth`), so the read never runs with a token that cannot do its job. The read opens
   the envelope with the Environment's `SOPS_AGE_KEY` and never maps the apply's `VERSA_CLOUDFLARE_API_TOKEN`. A refusal
   at the entry's inputs says which input it was and one closed reason — `VERSA_ZONE_READ_TOKEN=RED: envs at gate:

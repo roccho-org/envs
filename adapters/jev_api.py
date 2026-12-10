@@ -1210,6 +1210,18 @@ def validate_versa_ciphertext(data: bytes, values: Sequence[bytes] | None, recip
     require(set(re.findall(r"(?m)^([^\s#][^:]*):", text)) == {*VERSA_KEYS, "sops"}, "versa ciphertext fields differ")
 
 
+def validate_zone_read_ciphertext(data: bytes, token: bytes | None, recipient: str | None) -> None:
+    # The read's envelope is read the one way this repository reads an envelope: the recipient's metadata through
+    # RECIPIENT_METADATA (the closure sops writes it as the second key of the age list, so its `-` is absent), one
+    # recipient and it is the placed one, the token's own key and `sops` and nothing else, and no plaintext or private
+    # material. A second, hand-written reading of the same file is what refused a real envelope at `seal`.
+    validate_ciphertext(data, token, None if recipient is None else [recipient], key=VERSA_INGRESS_TOKEN)
+    text = data.decode("utf-8", errors="strict")
+    require(len(RECIPIENT_METADATA.findall(text)) == 1, "the zone read ciphertext must have exactly one recipient")
+    require(set(re.findall(r"(?m)^([^\s#][^:]*):", text)) == {VERSA_INGRESS_TOKEN, "sops"},
+            "the zone read ciphertext fields differ")
+
+
 def validate_oci_ciphertext(data: bytes, secret: bytes | None, recipient: str | None,
                             key: str = "JEV_API_KEY") -> None:
     require(key in {"JEV_API_KEY", GO_KEY, TYPELLM_KEY, COMMAND_CODE_KEY, OPENDESIGN_KEY}, "OCI dev ciphertext key unsupported")
@@ -1252,6 +1264,18 @@ def require_input(progress: dict[str, str] | None, condition: bool, name: str, r
     if not condition:
         gate_fact(progress, name, reason)
         raise EnvsError(message)
+
+
+# The seal's refusals are about the envelope, not about one declared input, so each carries its reason alone: which check
+# refused, never a value, a recipient, a plaintext or a length.
+SEAL_REASONS = ("token", "live", "recipient", "sops", "plaintext", "metadata")
+
+
+def refuse_seal(progress: dict[str, str] | None, reason: str, message: str) -> None:
+    require(reason in SEAL_REASONS, "a seal reason is not one of the closed reasons")
+    if progress is not None:
+        progress["reason"] = reason
+    raise EnvsError(message)
 
 
 def reject_live_values(root: Path, name: str, values: list[str],
@@ -2249,19 +2273,33 @@ def seal_versa_output(root: Path, tools: Mapping[str, str], value: Any, recipien
 
 def seal_zone_read_output(root: Path, tools: Mapping[str, str], token: Any, recipient: str, home: str,
                           runner: Runner, progress: dict[str, str]) -> str:
-    """The read's token as its own envelope: one key, one recipient, and nothing written before sops returns it."""
-    require(isinstance(token, str) and BEARER.fullmatch(token) is not None, "root output has no valid zone read token")
-    reject_live_values(root, "zone read token", [token])
-    require(AGE_RECIPIENT.fullmatch(recipient) is not None, "the zone read recipient is not an age recipient")
+    """The read's token as its own envelope: one key, one recipient, and nothing written before sops returns it.
+
+    Every refusal here names its check by one of SEAL_REASONS, so the failure line says which one it was; the envelope is
+    then read the way this repository reads every envelope (`validate_zone_read_ciphertext`), not by a second opinion.
+    """
+    progress["stage"] = "seal"
+    if not (isinstance(token, str) and BEARER.fullmatch(token) is not None):
+        refuse_seal(progress, "token", "root output has no valid zone read token")
+    try:
+        reject_live_values(root, "zone read token", [token])
+    except EnvsError:
+        refuse_seal(progress, "live", "the zone read token is stored in a tracked file")
+    if AGE_RECIPIENT.fullmatch(recipient) is None:
+        refuse_seal(progress, "recipient", "the zone read recipient is not an age recipient")
     payload = json.dumps({VERSA_INGRESS_TOKEN: token}, separators=(",", ":")).encode() + b"\n"
-    data = run_checked([tools["sops"], "--encrypt", "--input-type", "json", "--output-type", "yaml", "/dev/stdin"],
-                       input_data=payload, env=clean_env(tools, {"SOPS_AGE_RECIPIENTS": recipient, "HOME": home}),
-                       runner=runner, label="SOPS encryption").stdout
-    lines = data.decode("utf-8", "replace")
-    require(token not in lines and token not in data.decode("latin-1", "replace"),
-            "the zone read envelope carries its value in plaintext")
-    require(f"- recipient: {recipient}" in lines and lines.count("- recipient:") == 1,
-            "the zone read envelope is not sealed to its one recipient")
+    try:
+        data = run_checked([tools["sops"], "--encrypt", "--input-type", "json", "--output-type", "yaml", "/dev/stdin"],
+                           input_data=payload, env=clean_env(tools, {"SOPS_AGE_RECIPIENTS": recipient, "HOME": home}),
+                           runner=runner, label="SOPS encryption").stdout
+    except EnvsError:
+        refuse_seal(progress, "sops", "the zone read envelope could not be encrypted")
+    if token in data.decode("utf-8", "replace") or token in data.decode("latin-1", "replace"):
+        refuse_seal(progress, "plaintext", "the zone read envelope carries its value in plaintext")
+    try:
+        validate_zone_read_ciphertext(data, token.encode(), recipient)
+    except (EnvsError, UnicodeDecodeError):
+        refuse_seal(progress, "metadata", "the zone read envelope is not one key sealed to its one recipient")
     progress["stage"] = "write_zone_read"
     (root / ZONE_READ_CIPHERTEXT).parent.mkdir(parents=True, exist_ok=True)
     (root / ZONE_READ_CIPHERTEXT).write_bytes(data)
@@ -2321,6 +2359,9 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
         tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true")
         progress["stage"] = "output"
         value = output(tools, work, env, runner, "zone_read", ("token",))["token"]
+        # Which way the value came says, after the run, whether the second dispatch sealed the token the first one created
+        # or had to replace it; the result carries the word and no value.
+        source = "STATE"
         if not (isinstance(value, str) and BEARER.fullmatch(value) is not None):
             # The value is shown once, when the token is created; a state that keeps the token but not the value (a
             # dispatch that applied and then stopped before sealing) is finished by replacing it. The old token is
@@ -2332,6 +2373,7 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
             value = output(tools, work, env, runner, "zone_read", ("token",))["token"]
             require(isinstance(value, str) and BEARER.fullmatch(value) is not None,
                     "root output has no valid zone read token")
+            source = "REPLACED"
         progress["stage"] = "read_scope"
         # What the token may do is proved where it is created: the read's own two GETs, with the issued token, before the
         # envelope exists. A refusal here is a declaration whose scope is wrong or too narrow, and it fails closed — no
@@ -2356,7 +2398,8 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
     progress["stage"] = "seal"
     sealed = seal_zone_read_output(root, tools, value, inputs[ZONE_READ_RECIPIENT], str(home), runner, progress)
     return {"kind": "envs.zoneReadTokenResult.v1", "status": "PASS", "ciphertext": sealed, "recipient_count": 1,
-            "read_scope": "PASS", "issued_permissions": "DECLARATION", "state_ref": ZONE_READ_STATE_BACKEND["ref"]}
+            "read_scope": "PASS", "issued_permissions": "DECLARATION", "token_source": source,
+            "state_ref": ZONE_READ_STATE_BACKEND["ref"]}
 
 
 def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
@@ -3274,7 +3317,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result = versa_zone_read_token(root, progress=progress)
             except Exception as exc:
                 kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
-                refused = f": {progress['input']} {progress['reason']}" if "input" in progress else ""
+                if "input" in progress:
+                    # A refused input: its declared name and one closed reason.
+                    refused = f": {progress['input']} {progress['reason']}"
+                elif "reason" in progress:
+                    # A refused check that is not about an input (the seal's): the closed reason alone.
+                    refused = f": {progress['reason']}"
+                else:
+                    refused = ""
                 print(f"VERSA_ZONE_READ_TOKEN=RED: {kind} at {progress.get('stage', 'gate')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
