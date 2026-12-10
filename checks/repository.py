@@ -218,6 +218,15 @@ RELOCATION_STEPS = [
 ]
 # The rent inspect job admits the same one native controller dispatch as the relocation, before its Environment.
 RENT_INSPECT_GATE = RELOCATION_GATE
+# The versa workflow's two dispatch jobs are one per dispatch: the apply's gate excludes the issuing input and the
+# issuing job's requires it. With only the owner's half, one dispatch does both — an issuing dispatch would apply the
+# versa root the day its token is placed, and an apply would issue a token it never asked for.
+VERSA_APPLY_GATE = RELOCATION_GATE.replace(
+    " && github.sha == inputs.expected_source_sha",
+    " && inputs.issue_zone_read_token == 'no' && github.sha == inputs.expected_source_sha")
+VERSA_ISSUING_GATE = RELOCATION_GATE.replace(
+    " && github.sha == inputs.expected_source_sha",
+    " && inputs.issue_zone_read_token == 'yes' && github.sha == inputs.expected_source_sha")
 RENT_INSPECT_STEPS = [
     "Checkout exact canonical revision", "Obtain provided effect artifact", "Record effect toolchain identity",
     "Inspect old S3 state/lock and Cloudflare world",
@@ -1087,8 +1096,9 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     project_job = versa_jobs[versa_jobs.index("\n  project:\n"):versa_jobs.index("\n  issue-zone-read-token:\n")]
     issuing_job = versa_jobs[versa_jobs.index("\n  issue-zone-read-token:\n"):versa_jobs.index("\n  drift:\n")]
     drift = versa_jobs[versa_jobs.index("\n  drift:\n"):]
-    require(versa.count(RENT_INSPECT_GATE) == 1
-            and versa.find(RENT_INSPECT_GATE) < versa.find("    runs-on:") < versa.find("    environment: dev-projection\n")
+    require(project_job.count(VERSA_APPLY_GATE) == 1
+            and project_job.find(VERSA_APPLY_GATE) < project_job.find("    runs-on:")
+            < project_job.find("    environment: dev-projection\n")
             and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", versa)) == {"expected_source_sha",
                                                                               "issue_zone_read_token"}
             and versa.count(f"run: '{EFFECT_ENTRY} versa-root'\n") == 1
@@ -1116,7 +1126,9 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             "the versa apply must read the zone after itself and its handoff, and nothing may precede it on a read")
     # The issuing job (design plan §3 段 0, (0b)): a dispatch input of its own, the issuer token read only here and only
     # for that run, the entry that applies the token's own root, and the handoff of its envelope alone.
-    require(f"    environment: {plane_environment}\n" in issuing_job
+    require(issuing_job.count(VERSA_ISSUING_GATE) == 1
+            and issuing_job.find(VERSA_ISSUING_GATE) < issuing_job.find("    runs-on:")
+            and f"    environment: {plane_environment}\n" in issuing_job
             and issuing_job.find("    environment:") < issuing_job.find("    permissions:\n")
             and f"run: '{EFFECT_ENTRY} versa-zone-read-token'\n" in issuing_job
             and issuing_job.count("${{ secrets.") == 2 and issuing_job.count("${{ vars.") == 3

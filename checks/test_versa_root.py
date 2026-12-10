@@ -437,6 +437,33 @@ def test_zone_read_token_gate() -> None:
         assert not (root / jev.ZONE_READ_CIPHERTEXT).exists(), "an unreadable token was sealed anyway"
 
 
+def test_zone_read_token_gate_account_home() -> None:
+    # The one input whose value is also in the tree. Every other test passes an account id generated per run, so it is in
+    # no file and a gate that refuses the value the Environment actually holds stays green: that is how the issuing
+    # dispatch failed at gate (VERSA_ZONE_READ_TOKEN=RED: envs at gate) while this file passed. The value's home is read
+    # from the tree here, not named, and the same value outside its home is still RED.
+    root = fresh_root()
+    account = jev.WORKER_GO_TARGET["account_id"]
+    holders = sorted(path.relative_to(root).as_posix() for path in jev.repository_files(root)
+                     if account.encode() in path.read_bytes())
+    assert holders == ["adapters/jev_api.py", jev.BINDINGS.as_posix()], holders
+    contracts = jev.validate_contracts(root)
+    names = [entry["name"] for entry in contracts["environments"][jev.ZONE_READ_PLANE]["required_secrets"]
+             + contracts["environments"][jev.ZONE_READ_PLANE]["required_variables"]]
+    values = {**ZONE_VALUES, "CLOUDFLARE_ACCOUNT_ID": account}
+    with fixtures.environment(values):
+        assert sorted(jev.gate(root, contracts, jev.ZONE_READ_PLANE)) == sorted(names), "the tree's own account is refused"
+    readme = root / "README.md"
+    readme.write_bytes(readme.read_bytes() + f"\n{account}\n".encode())
+    with fixtures.environment(values):
+        try:
+            jev.gate(root, contracts, jev.ZONE_READ_PLANE)
+        except jev.EnvsError:
+            pass
+        else:
+            raise AssertionError("an account id outside its home is accepted")
+
+
 def test_zone_read_token_root() -> None:
     # The token's root is its own file, declares the token by permission-group name (never a hand-copied id), and the
     # versa root does not declare it: the separation the closed plan depends on.
@@ -755,6 +782,7 @@ def main() -> None:
         test_zone_read_token_root()
         test_zone_read_token()
         test_zone_read_token_gate()
+        test_zone_read_token_gate_account_home()
         test_main()
         if args.tools is None:
             print("real versa roundtrip: NOT RUN (the check workflow runs it with --tools and --age-keygen)")

@@ -1271,10 +1271,12 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
                 # closed selected binding and its non-secret handoff receipt; every other
                 # repository occurrence remains rejected.
                 allowed_paths = (BINDINGS.as_posix(), HANDOFF.as_posix())
-        if plane in (WORKER_GO_PLANE, VERSA_PLANE) and entry["name"] == "CLOUDFLARE_ACCOUNT_ID":
+        # The dev-projection account is one non-secret target identifier, and every plane that maps the same
+        # CLOUDFLARE_ACCOUNT_ID Variable reads that one value. Its home in the tree (the closed binding, the Worker's
+        # receipt and the adapter's own declaration of the target) is the value's, not one plane's privilege: a plane
+        # that took the shared Variable without this refused the tree the Environment really holds, at gate.
+        if plane in (WORKER_GO_PLANE, VERSA_PLANE, ZONE_READ_PLANE) and entry["name"] == "CLOUDFLARE_ACCOUNT_ID":
             require(plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"], "OpenCode Worker account differs")
-            # This fixed public account identifier is allowed only in the declared target, adapter and receipt. The
-            # versa root reads the same shared dev-projection Variable, so it may be that account too.
             allowed_paths = (BINDINGS.as_posix(), WORKER_GO_HANDOFF.as_posix(), "adapters/jev_api.py")
         reject_live_values(root, entry["name"], live or [], allowed_paths)
     return values
