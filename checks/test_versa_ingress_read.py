@@ -373,7 +373,7 @@ def main() -> None:
     previous = {name: os.environ.get(name) for name in slots}
     os.environ.update(dict(zip(slots, (ACCOUNT, ZONE, TOKEN))))
     original_api = jev.default_api
-    # The world of those three runs: the seven names, and the zone's own apex record (which the read pins the zone to).
+    # The world of those three runs: the seven names, as applications and as tunnel records.
     jev.default_api = stand_in([app(name) for name in world],
                                [*[tunnel(name) for name in world]])
     try:

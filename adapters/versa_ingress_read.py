@@ -97,8 +97,9 @@ def normalized(name: Any) -> str:
 def zone_of(declared_names: list[str], progress: dict[str, str] | None = None) -> str:
     """The zone this read compares in: the longest suffix (by label) every declared name shares.
 
-    `read` pins it against the zone's own records (`zone in names` and every name in the zone) before it classifies any
-    application, so a suffix deeper than the zone cannot quietly narrow the compared set.
+    `read` guards the derivation one way against the zone's own records: every record of the zone must be a name in the
+    derived zone, or the read refuses. That catches a suffix deeper than the zone whenever the zone has a record outside
+    it; it does not prove the suffix *is* the zone, and the receipt says so in `not_read`.
 
     The design's unit of an entrance is a name in the zone (`公開名`: a name the zone answers). The declaration holds
     names in one zone, so the zone is their shared suffix — read from the same place the names are, and not kept a second
@@ -227,8 +228,9 @@ def domains(values: Iterable[Any], progress: dict[str, str] | None = None) -> li
 def tunnels(values: Iterable[Any], progress: dict[str, str] | None = None) -> list[str]:
     """The names whose record is a CNAME to a tunnel, sorted and without a duplicate.
 
-    The zone's other records are not entrances and their names are not read at all: mail puts `_dmarc` and `_domainkey`
-    names and MX records in the zone, wildcards and validation records are real names, and none of them is compared.
+    The zone's other records are not entrances and are not compared: mail puts `_dmarc` and `_domainkey` names and MX
+    records in the zone, wildcards and validation records are real names. Every record's name is read once, for the guard
+    that keeps the derived zone from being deeper than the zone (`read`), and nothing else is asked of it.
     """
     names = set()
     for row in values:
