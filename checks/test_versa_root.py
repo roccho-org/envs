@@ -92,9 +92,11 @@ def envelope(recipients: tuple[str, ...] = (RECIPIENT,), keys: tuple[str, ...] =
 
 
 def fresh_root() -> Path:
-    # The versa plane before its first handoff, whatever the checkout holds.
+    # Both planes before their first handoff, whatever the checkout holds: the envelopes arrive with their handoffs, so a
+    # test that models "nothing sealed yet" removes them from its copy rather than assuming a branch without them.
     root = fixtures.copy_root()
     (root / jev.VERSA_CIPHERTEXT).unlink(missing_ok=True)
+    (root / jev.ZONE_READ_CIPHERTEXT).unlink(missing_ok=True)
     jev.set_dev_active(root, False, (jev.VERSA_PLANE,))
     jev.validate_contracts(root)
     return root
@@ -420,6 +422,20 @@ def test_zone_read_token() -> None:
         sealed = (root / jev.ZONE_READ_CIPHERTEXT).read_bytes()
         assert sealed and ZONE_TOKEN.encode() not in sealed, sealed
         jev.validate_zone_read_ciphertext(sealed, ZONE_TOKEN.encode(), RECIPIENT)
+        # A checkout that already carries the envelope (after its handoff) converges: the apply is a no-op, the value is
+        # the state's, and the seal writes the file again. The checkout's own envelope is not this run's answer to keep.
+        kept = fixtures.copy_root()
+        try:
+            kept_before = (kept / jev.ZONE_READ_CIPHERTEXT).read_bytes() \
+                if (kept / jev.ZONE_READ_CIPHERTEXT).is_file() else b""
+            jev.validate_contracts(kept)
+            again, again_stage = operate_zone(kept, Children(), Backend(), ZONE_VALUES, api)
+            assert again["status"] == "PASS" and again_stage == "write_zone_read", (again, again_stage)
+            kept_after = (kept / jev.ZONE_READ_CIPHERTEXT).read_bytes()
+            assert kept_after != kept_before or not kept_before, "the checkout's envelope was left as it was"
+            jev.validate_zone_read_ciphertext(kept_after, ZONE_TOKEN.encode(), RECIPIENT)
+        finally:
+            shutil.rmtree(kept.parent, ignore_errors=True)
         # What the entry writes is its envelope and its plane's state; the plane's record itself is unchanged.
         assert {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)} == before
         jev.validate_contracts(root)
