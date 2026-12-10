@@ -415,7 +415,7 @@ def main() -> None:
         project = jobs[jobs.index("\n  project:\n"):jobs.index("\n  drift:\n")]
         post = project.index("- name: Read the zone's entrances against the declaration after the apply\n")
         assert "    needs:" not in project, "the apply job waits on something"
-        assert post > project.index("Open ciphertext handoff PR\n") > project.index("versa-root'\n"), \
+        assert post > project.index("Push the ciphertext handoff branch\n") > project.index("versa-root'\n"), \
             "the read is not the apply job's last step"
         assert post > max(i for i in (project.index("Apply the versa root"), project.index("Verify candidate tree")))
     finally:

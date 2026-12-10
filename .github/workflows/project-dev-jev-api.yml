@@ -12,7 +12,6 @@ on:
 permissions:
   actions: read
   contents: write
-  pull-requests: write
 
 concurrency:
   group: project-dev-jev-api
@@ -103,9 +102,13 @@ jobs:
         if: inputs.target != 'opencode-go.pi-worker'
         run: '"$ENVS_EFFECT_BIN/git" add -- handoffs/dev-jev-api.json'
 
-      - name: Open non-secret handoff PR
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # A handoff ends with its branch pushed and named: this repository does not let a workflow create a pull
+      # request ("GitHub Actions is not permitted to create or approve pull requests"), so the run's own push reply
+      # names the branch and offers the compare URL, and a person opens the pull request from it — the same person who
+      # reads and merges it. Words for that pull request:
+      #   title: chore: record target-native auth projection
+      #   body:  Generated after provider effect and name-only readback. Contains no plaintext secret, private key, or secret-value hash.
+      - name: Push the non-secret handoff branch
         run: |
           set -euo pipefail
           tool="$ENVS_EFFECT_BIN"
@@ -116,8 +119,5 @@ jobs:
           "$tool/git" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           "$tool/git" commit -m "chore: record target-native auth projection"
           "$tool/git" push origin "HEAD:refs/heads/$branch"
-          "$tool/gh" pr create \
-            --base proposals \
-            --head "$branch" \
-            --title "chore: record target-native auth projection" \
-            --body "Generated after provider effect and name-only readback. Contains no plaintext secret, private key, or secret-value hash."
+          echo "handoff branch: $branch"
+
