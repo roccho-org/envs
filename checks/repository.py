@@ -1015,6 +1015,13 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
         for command in run_commands(rest):
             require(COMMAND_CONTROL.search(command) is None, f"{name}: command chaining or substitution: {command}")
             require(ALLOWED_COMMAND.fullmatch(command) is not None, f"{name}: non-closure executable: {command}")
+        # A job's `steps:` is one line at four spaces. A job-level `permissions` block that lost its `pull-requests`
+        # line by an over-broad edit took the key with it (`        steps:`), the patterns above still matched, and only
+        # GitHub's own workflow validation saw it.
+        jobs_block = text[text.index("\njobs:\n"):]
+        require(len(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", jobs_block))
+                == len(re.findall(r"(?m)^    steps:\n", jobs_block)),
+                f"{name}: every job must hold its own steps key")
         if name in HANDOFF_STEPS:
             # A handoff ends with its branch pushed and named; nothing here creates a pull request, and no job asks for
             # the permission that would. The push's own reply names the branch and offers the compare URL.

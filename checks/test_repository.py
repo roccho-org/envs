@@ -1352,6 +1352,9 @@ def main() -> None:
                             ''))
     expect_red(replace_text(versa, "      - name: Push the ciphertext handoff branch\n",
                             "      - name: Open ciphertext handoff PR\n"))
+    # A job-level permissions block that swallowed its `steps:` key is RED: the text patterns above would not see it,
+    # and GitHub's own workflow validation is where this happened once.
+    expect_red(replace_text(versa, "      contents: write\n    steps:\n", "      contents: write\n        steps:\n"))
     # The issuing dispatch starts no apply, and an apply starts no issuing: each gate's own half is RED when dropped.
     expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'no'", ""))
     expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'yes'", ""))
