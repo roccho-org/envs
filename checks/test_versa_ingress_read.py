@@ -81,12 +81,6 @@ def tunnel(name: str) -> dict:
     return record(name, "CNAME", secrets.token_hex(16) + ".cfargotunnel.com")
 
 
-def apex_record() -> dict:
-    # Every zone answers at its apex, and the read pins the zone it derived from the declaration against this: an
-    # inventory without a record at the derived zone refuses (`dns_zone`) instead of classifying names of two zones.
-    return record("roccho.com", "TXT", "v=spf1 -all")
-
-
 RENT_SOURCE = ('locals {\n  name     = "windows-rent-ssh"\n  hostname = "rent.roccho.com"\n'
                '  origin   = "ssh://127.0.0.1:2222"\n}\n\n'
                'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "rent" {\n'
@@ -212,22 +206,32 @@ def main() -> None:
         assert apex["difference"] == {"published_not_declared": ["roccho.com"], "declared_not_published": []}, apex
         # A record of another zone means the derived zone is not the zone that was read: fail closed, do not compare.
         other_zone_progress: dict[str, str] = {}
-        refused(lambda: read.read(real_root, stand_in(applications, [tunnel("b.example.com"), apex_record()]),
-                                  COORDINATES, TOKEN, other_zone_progress), "do not pin the declared zone")
+        refused(lambda: read.read(real_root, stand_in(applications, [tunnel("b.example.com")]),
+                                  COORDINATES, TOKEN, other_zone_progress),
+                "a record of the zone is not a name in the declared zone")
         assert other_zone_progress["stage"] == "dns_zone", other_zone_progress
-        # And the reviewer's case: a declaration that shares a deeper suffix than the zone (`a.roccho.com`) with the apex
-        # record in the inventory. Taking `a.roccho.com` as the zone would classify an application on `b.roccho.com` — a
-        # name in the zone — as outside, hiding its difference; the apex does not belong to `a.roccho.com`, so the read
-        # refuses instead of narrowing.
+        # A declaration whose names share a *deeper* suffix than the zone (`x.a.roccho.com`, `rent.a.roccho.com`) takes
+        # `a.roccho.com` as the zone. A record of the zone outside that suffix refuses the read, so an application on
+        # `b.roccho.com` is not classified as outside by a comparison in the wrong zone.
         deeper = temporary_root({read.VERSA_ROOT.as_posix(): declaration(["x.a.roccho.com"]),
                                  read.RENT_ROOT.as_posix(): RENT_SOURCE.replace("rent.roccho.com", "rent.a.roccho.com")})
         try:
             deeper_progress: dict[str, str] = {}
             refused(lambda: read.read(deeper, stand_in([app("b.roccho.com")],
                                                        [tunnel("x.a.roccho.com"), tunnel("rent.a.roccho.com"),
-                                                        apex_record()]),
-                                      COORDINATES, TOKEN, deeper_progress), "do not pin the declared zone")
+                                                        record("roccho.com", "MX", "10 mail.roccho.com")]),
+                                      COORDINATES, TOKEN, deeper_progress),
+                    "a record of the zone is not a name in the declared zone")
             assert deeper_progress["stage"] == "dns_zone", deeper_progress
+            # The limit the guard cannot cover, held by a test so it is a known property rather than a surprise: when
+            # every record of the zone lies inside the deeper suffix, the read compares there, and the application on
+            # `b.roccho.com` is named in outside_the_zone and not compared — and the receipt says it cannot tell.
+            limit = read.read(deeper, stand_in([app("b.roccho.com")],
+                                               [tunnel("x.a.roccho.com"), tunnel("rent.a.roccho.com")]),
+                              COORDINATES, TOKEN, {})
+            assert limit["difference"] == {"published_not_declared": [], "declared_not_published": []}, limit
+            assert limit["published"]["outside_the_zone"] == ["b.roccho.com"], limit["published"]
+            assert any("outside_the_zone" in line for line in limit["not_read"]), limit["not_read"]
         finally:
             shutil.rmtree(deeper.parent)
     finally:
@@ -258,11 +262,12 @@ def main() -> None:
     equal = read.receipt(["a.roccho.com"], ["a.roccho.com"], ["a.roccho.com"])
     assert equal["status"] == "GREEN" and equal["difference"] == {"published_not_declared": [], "declared_not_published": []}
     assert equal["effect"] == "NONE" and equal["world_equivalence"] == "NOT_PROVEN"
-    # The one declaration this read cannot see is named there, with why: a receipt that drops it would let a name the
-    # rent root binds at apply read as undeclared without saying so.
-    assert len(equal["not_read"]) == 1, equal["not_read"]
-    not_read = equal["not_read"][0]
-    assert "ingress" in not_read and "one place" in not_read, not_read
+    # The two things this read cannot see are named there, with why: a receipt that dropped the first would let a name
+    # the rent root binds at apply read as undeclared without saying so, and one that dropped the second would let a name
+    # it could not place look like a name it had compared.
+    assert len(equal["not_read"]) == 2, equal["not_read"]
+    assert "ingress" in equal["not_read"][0] and "one place" in equal["not_read"][0], equal["not_read"]
+    assert "outside_the_zone" in equal["not_read"][1], equal["not_read"]
 
     # A refusal names its route and a closed reason as the stage, and never a status, a body or an identifier.
     def status(code: int):
@@ -329,18 +334,18 @@ def main() -> None:
         progress = {}
         fixture = ["a.roccho.com", "b.roccho.com", "rent.roccho.com"]  # both roots' declarations
         value = read.read(root, stand_in([app(name) for name in fixture],
-                                         [*[tunnel(name) for name in fixture], apex_record()]), COORDINATES, TOKEN,
+                                         [*[tunnel(name) for name in fixture]]), COORDINATES, TOKEN,
                           progress)
         assert value["status"] == "GREEN" and progress["stage"] == "complete", value
         assert value["declared"]["sources"] == [read.VERSA_ROOT.as_posix(), read.RENT_ROOT.as_posix()], value["declared"]
         published = read.read(root, stand_in([app("a.roccho.com"), app("g6i3.roccho.com")],
-                                             [tunnel("a.roccho.com"), record("www.roccho.com", "A", "192.0.2.1"), apex_record()]),
+                                             [tunnel("a.roccho.com"), record("www.roccho.com", "A", "192.0.2.1")]),
                               COORDINATES, TOKEN, {})
         assert published["difference"] == {"published_not_declared": ["g6i3.roccho.com"],
                                           "declared_not_published": ["b.roccho.com", "rent.roccho.com"]}, published
         # An entrance is what the world has: an Access application without a tunnel record is still an entrance.
         applications_only = read.read(root, stand_in([app("a.roccho.com"), app("b.roccho.com"), app("d.roccho.com")],
-                                                     [apex_record()]), COORDINATES, TOKEN, {})
+                                                     []), COORDINATES, TOKEN, {})
         assert [row["name"] for row in applications_only["entrances"]] == [
             "a.roccho.com", "b.roccho.com", "d.roccho.com", "rent.roccho.com"], applications_only
     finally:
@@ -370,7 +375,7 @@ def main() -> None:
     original_api = jev.default_api
     # The world of those three runs: the seven names, and the zone's own apex record (which the read pins the zone to).
     jev.default_api = stand_in([app(name) for name in world],
-                               [*[tunnel(name) for name in world], apex_record()])
+                               [*[tunnel(name) for name in world]])
     try:
         for label, source, declared_now, expected in (
                 ("today", None, today_declared, ["g6i3.roccho.com"]),
@@ -487,7 +492,7 @@ def main() -> None:
     try:
         progress = {}
         value = jev.versa_ingress_drift(ROOT, api=stand_in([app(name) for name in names],
-                                                          [*[tunnel(name) for name in names], apex_record()]),
+                                                          [*[tunnel(name) for name in names]]),
                                         progress=progress)
         assert value["status"] == "GREEN" and value["declared"]["names"] == names and progress["stage"] == "complete"
         dumped = json.dumps(value)
@@ -495,7 +500,7 @@ def main() -> None:
             assert secret not in dumped
         # A slot the plane does not declare, a token of the wrong shape and a live value in the tree all stop it.
         os.environ["VERSA_STATE_PASSPHRASE"] = secrets.token_hex(32)
-        jev.versa_ingress_drift(ROOT, api=stand_in([], [apex_record()]))  # an undeclared slot is not this read's
+        jev.versa_ingress_drift(ROOT, api=stand_in([], []))  # an undeclared slot is not this read's
         os.environ[jev.VERSA_INGRESS_TOKEN] = "bad token"
         refused(lambda: jev.versa_ingress_drift(ROOT, api=stand_in([], [])), "token shape is invalid")
         os.environ[jev.VERSA_INGRESS_TOKEN] = TOKEN

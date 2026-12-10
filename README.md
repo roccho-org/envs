@@ -583,9 +583,10 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   writes it, so it reads as published and not declared rather than stopping the read or vanishing from it. The zone it
   compares in is the suffix the declared names share (the design's unit of an entrance is a name the zone answers), so an
   Access application on another domain — a Worker's dev hostname — is named in `published.outside_the_zone` and not
-  compared: no root of this zone can declare it, and a difference carrying it could never clear. A record whose name is
-  not in that zone means the derived zone is not the zone that was read, and the read refuses (`dns_zone`) instead of
-  comparing two. The receipt (`envs.versaIngressDrift.v1`) names the declared names, the published ones, each entrance
+  compared: no root of this zone can declare it, and a difference carrying it could never clear. A record of the zone that
+  is outside that suffix refuses the read (`dns_zone`) instead of comparing names of two zones; that guard is one-way, so
+  an application the read cannot place is named, never dropped, and the receipt's `not_read` says which case it cannot
+  tell apart. The receipt (`envs.versaIngressDrift.v1`) names the declared names, the published ones, each entrance
   and the difference, and holds no token, account or zone identifier and no response body; it is kept as the run's
   artifact `envs-versa-ingress-<sha>`.
 - The declared side is **both roots' `locals`** — versa's and rent's — because a name lives in one place in source and

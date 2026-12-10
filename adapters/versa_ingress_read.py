@@ -10,6 +10,13 @@ side is both roots' `locals` — versa's and rent's — each root keeping its na
 one declaration and its world. A tunnel's ingress is not read: a name that lives in one place has nothing to be compared
 against in a config.
 
+The zone this read compares in is the suffix the declared names share, and every record of the zone must be a name in
+it — a record outside it refuses the read (`dns_zone`). That guard is one-way: it catches a derivation deeper than the
+zone whenever the zone has a record outside that suffix, and a zone whose records all lie inside the suffix passes it, so
+an application on a name outside the suffix is named in `published.outside_the_zone` and not compared. The receipt says
+so in `not_read`; the read does not know the zone's name from anywhere else, and a name it cannot place is named, never
+dropped.
+
 An entrance's name is compared as the world writes it: case-folded, without a trailing dot. What the name is made of is
 not checked either, because a wildcard or an underscore name is an entrance all the same when a tunnel's CNAME or a
 self-hosted application carries it. The declaration cannot hold such a name, so it reads as published and not declared —
@@ -270,6 +277,9 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
         "not_read": [
             "the tunnels' ingress: each name is declared in one place in source and the config is derived from it, so "
             "this read compares names and not origins",
+            "whether an application named in published.outside_the_zone is on another domain or on a name of this zone "
+            "outside the suffix the declaration shares: the zone is that suffix, and a zone whose records all lie inside "
+            "it reads such a name as outside",
         ],
         "world_equivalence": "NOT_PROVEN",
         "effect": "NONE",
@@ -306,16 +316,15 @@ def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
     for route, template in ROUTES:
         inventories[route] = inventory(route, template, coordinates, token, api, state)
     applications, records = domains(inventories["access_apps"], state), tunnels(inventories["dns"], state)
-    # The records come from the zone-scoped route, so they are the zone's own names. That pins the derived zone two
-    # ways, and both must hold before anything is classified: the zone's own name has a record in it (every zone answers
-    # at its apex), and every record is a name in it. A declaration that shares a *deeper* suffix than the zone (every
-    # name under `a.roccho.com`, while the zone is `roccho.com`) fails the first test, so an in-zone application outside
-    # that suffix is never moved out of the difference; a record of another zone fails the second. Either way the read
-    # refuses (`dns_zone`) rather than compare names of two zones or hide one.
+    # The records come from the zone-scoped route, so they are all names the zone answers. A record outside the zone this
+    # read derived from the declaration means the derivation is deeper than the zone (a declaration that shares a deeper
+    # suffix, like every name under `a.roccho.com`), and the read refuses (`dns_zone`) instead of comparing names of two
+    # zones. What that proves, and what it does not, is stated in `not_read` and in this module's docstring: it is one
+    # way, and a zone whose records all lie inside the derived suffix passes it.
     names_in_the_zone = [normalized(row.get("name")) for row in inventories["dns"]
                          if isinstance(row, dict) and normalized(row.get("name"))]
-    if zone not in names_in_the_zone or not all(in_zone(name, zone) for name in names_in_the_zone):
-        raise refused(state, "dns", "zone", "the zone's records do not pin the declared zone")
+    if not all(in_zone(name, zone) for name in names_in_the_zone):
+        raise refused(state, "dns", "zone", "a record of the zone is not a name in the declared zone")
     # An Access application is an entrance on a name only where that name is in this zone: the account's application
     # list also holds applications on other domains (a Worker's dev hostname), which no root of this zone can declare, so
     # counting them would put a difference in the receipt that nothing can ever clear. They are named, not compared.
