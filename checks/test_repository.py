@@ -1340,6 +1340,9 @@ def main() -> None:
     expect_red(replace_text(zone_read_root, 'resource "cloudflare_api_token" "zone_read" {', 'resource "null_resource" "zone_read" {'))
     expect_red(replace_text(versa, "          CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}\n", ""))
     expect_red(replace_text(versa, "versa-zone-read-token'\n", "versa-root'\n"))
+    # The issuing dispatch starts no apply, and an apply starts no issuing: each gate's own half is RED when dropped.
+    expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'no'", ""))
+    expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'yes'", ""))
     expect_red(replace_text(versa, '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml\n',
                             '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml contracts/environments.jsonl\n'))
     # The read's key is the one it opens its envelope with; another secret's slot is RED.

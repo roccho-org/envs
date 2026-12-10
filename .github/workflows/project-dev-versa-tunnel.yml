@@ -28,10 +28,12 @@ concurrency:
 
 jobs:
   project:
-    # One dispatch by the declared native caller on the accepted canonical SHA, gated before the Environment.
+    # One dispatch by the declared native caller on the accepted canonical SHA, gated before the Environment. The issuing
+    # dispatch is the other one: this gate excludes it, so a run that issues the read's token applies nothing here (and a
+    # run of this job issues nothing there) — each dispatch is exactly one job's.
     # contents: write lets the entry create and update the state ref and its lock ref, and the last step push the
     # handoff branch; the state there is OpenTofu-encrypted before it leaves the runner.
-    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
+    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'no' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: dev-projection
@@ -141,7 +143,8 @@ jobs:
     # `providers/dev-zone-read-token` is planned and applied online, with the issuer token placed for this run alone —
     # a token whose only permission is the one that creates tokens, read by this job and nothing else. The token it
     # creates is sealed to the read's one recipient and handed off as a PR; CI only validates that root, because its
-    # permission groups are a plan-time read of the API and the closed plan cannot make it.
+    # permission groups are a plan-time read of the API and the closed plan cannot make it. This job's gate requires the
+    # input and the apply job's excludes it: the issuing dispatch starts no apply, and an apply starts no issuing.
     if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'yes' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
