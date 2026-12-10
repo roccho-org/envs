@@ -353,13 +353,22 @@ RETIRED_RENT_BINDINGS = ("RENT_HOSTNAME", "RENT_ORIGIN_SERVICE", "var.hostname",
                          "TF_VAR_hostname", "TF_VAR_origin_service")
 
 RUN_START = re.compile(r"^(\s*)run:\s*(.*)$")
-# Every other effect-step command is a provided store path or a fixed assignment.
+# Every other effect-step command is a provided store path, a fixed assignment, or the one handoff line that names the
+# branch a person opens the pull request from. The echo is a fixed literal and `$branch` alone: no other echo, and no
+# value, can be printed by an effect step.
 ALLOWED_COMMAND = re.compile(
     r'^(?:set -euo pipefail'
     r'|tool="\$ENVS_EFFECT_BIN"'
     r'|branch="[a-z/-]+(?:\$\{GITHUB_RUN_(?:ID|ATTEMPT)\}-?)+"'
+    r'|echo "handoff branch: \$branch"'
     r'|"\$(?:ENVS_EFFECT_BIN|tool)/[a-z0-9-]+"(?: .*)?)$'
 )
+# What a handoff is: the branch pushed and named, and no pull request created by the workflow (the repository does not
+# permit it, so a person opens it from the run). The step's name says what it does, not what a person does next.
+HANDOFF_ECHO = 'echo "handoff branch: $branch"\n'
+HANDOFF_STEP = "Push the {} handoff branch"
+HANDOFF_STEPS = {"project-dev-jev-api.yml": ["non-secret"], "project-dev-rent-tunnel.yml": ["ciphertext"],
+                 "project-dev-versa-tunnel.yml": ["ciphertext", "ciphertext"]}
 COMMAND_CONTROL = re.compile(r"[;&|<>`\n]|\$\(")
 FLAKE_NIXPKGS = re.compile(r'(?m)^\s*inputs\.nixpkgs\.url = "github:NixOS/nixpkgs/([0-9a-f]{40})";$')
 
@@ -1006,6 +1015,16 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
         for command in run_commands(rest):
             require(COMMAND_CONTROL.search(command) is None, f"{name}: command chaining or substitution: {command}")
             require(ALLOWED_COMMAND.fullmatch(command) is not None, f"{name}: non-closure executable: {command}")
+        if name in HANDOFF_STEPS:
+            # A handoff ends with its branch pushed and named; nothing here creates a pull request, and no job asks for
+            # the permission that would. The push's own reply names the branch and offers the compare URL.
+            require("pr create" not in text and "tool/gh" not in text,
+                    f"{name}: a handoff must not create a pull request")
+            require("pull-requests" not in text, f"{name}: a handoff must not ask for pull-requests permission")
+            require(text.count(HANDOFF_ECHO) == len(HANDOFF_STEPS[name]),
+                    f"{name}: each handoff must name the branch it pushed")
+            require(all(f"      - name: {HANDOFF_STEP.format(kind)}\n" in text for kind in HANDOFF_STEPS[name]),
+                    f"{name}: a handoff step is not named for what it does")
         require("workflow_dispatch:" in text, f"{name}: manual dispatch missing")
         require("\n  push:" not in text and "\n  pull_request:" not in text, f"{name}: automatic effect trigger")
         require(f"environment: {row['github_environment']}" in text, f"{name}: static Environment differs")
@@ -1051,7 +1070,7 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     require(rent.count(f"{EFFECT_ENTRY} rent-") == 2 and project.count(apply_entry) == 1
             and inspect_entry not in project
             and project.find("Record effect toolchain identity") < project.find(apply_entry)
-            < project.find("Open ciphertext handoff PR"),
+            < project.find(f"      - name: {HANDOFF_STEP.format('ciphertext')}\n"),
             "rent apply and handoff must stay only in the hard-inactive project job")
     require("on:\n  workflow_dispatch:\n    inputs:\n      expected_source_sha:\n" in rent
             and "        type: string\n        required: true\n\npermissions:\n" in rent
@@ -1120,7 +1139,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             <= set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", project_job)),
             "the versa apply must map every input its plane declares")
     require("    needs:" not in project_job and project_job.count(f"- name: {INGRESS_POST}\n") == 1
-            and project_job.find(f"- name: {INGRESS_POST}\n") > project_job.find("Open ciphertext handoff PR")
+            and project_job.find(f"- name: {INGRESS_POST}\n") > project_job.find(
+                f"      - name: {HANDOFF_STEP.format('ciphertext')}\n")
             and project_job.find(f"- name: {INGRESS_POST}\n") > project_job.find(f"{EFFECT_ENTRY} versa-root")
             and f"        {INGRESS_RUN}" in project_job[project_job.find(f"- name: {INGRESS_POST}\n"):],
             "the versa apply must read the zone after itself and its handoff, and nothing may precede it on a read")

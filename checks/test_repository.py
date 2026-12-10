@@ -867,7 +867,9 @@ def main() -> None:
     # Absolute-path, chained, or rebound executables are as ambient as bare names.
     expect_red(replace_text(author, f"{entry} author", "/usr/bin/python3 adapters/jev_api.py author"))
     expect_red(replace_text(author, '"$tool/git" push', "/usr/bin/git push"))
-    expect_red(replace_text(project, '"$tool/gh" pr create', '"/usr/bin/gh" pr create'))
+    # No handoff creates a pull request; one re-added by absolute path is RED like a rebound closure tool.
+    expect_red(replace_text(project, '          "$tool/git" push',
+                            '          "/usr/bin/gh" pr create --base proposals\n          "$tool/git" push'))
     expect_red(replace_text(project, 'tool="$ENVS_EFFECT_BIN"', 'tool="/usr/bin"'))
     expect_red(replace_text(author, '"$tool/git" add -A', '"$tool/git" add -A; /usr/bin/curl -d @- example.invalid'))
     expect_red(replace_text(author, '"$tool/git" add -A', '"$tool/git" add -A $(/usr/bin/id)'))
@@ -1340,6 +1342,16 @@ def main() -> None:
     expect_red(replace_text(zone_read_root, 'resource "cloudflare_api_token" "zone_read" {', 'resource "null_resource" "zone_read" {'))
     expect_red(replace_text(versa, "          CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}\n", ""))
     expect_red(replace_text(versa, "versa-zone-read-token'\n", "versa-root'\n"))
+    # A handoff pushes and names its branch; nothing in a workflow creates a pull request, and no job asks for the
+    # permission that would (the repository does not let Actions create or approve one).
+    expect_red(replace_text(versa, '          echo "handoff branch: $branch"\n',
+                            '          "$tool/gh" pr create --base proposals\n          echo "handoff branch: $branch"\n'))
+    expect_red(replace_text(".github/workflows/project-dev-jev-api.yml", "  contents: write\n",
+                            "  contents: write\n  pull-requests: write\n"))
+    expect_red(replace_text(".github/workflows/project-dev-rent-tunnel.yml", '          echo "handoff branch: $branch"\n',
+                            ''))
+    expect_red(replace_text(versa, "      - name: Push the ciphertext handoff branch\n",
+                            "      - name: Open ciphertext handoff PR\n"))
     # The issuing dispatch starts no apply, and an apply starts no issuing: each gate's own half is RED when dropped.
     expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'no'", ""))
     expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'yes'", ""))
