@@ -374,6 +374,19 @@ def main() -> None:
         assert code == 1 and value["status"] == "REFUSED" and value["missing"] == [], value
         assert value["reason"] == "access_apps_http_auth", value
         print(f"VERSA_INGRESS_REFUSED=403 exit {code}, reason {value['reason']}, receipt written")
+        # and a refusal that is not an HTTP status: a record without its content. The receipt's reason is the route and
+        # the row reason (never `inventory` for everything), and the record's name is not in it.
+        def bad_row(method: str, path: str, token: str, body) -> tuple[int, dict]:
+            rows = ([{"type": "self_hosted", "domain": "a.roccho.com"}] if "access/apps" in path
+                    else [{"name": "a.roccho.com", "type": "CNAME"}])
+            return 200, {"success": True, "result": rows, "result_info": {"page": 1, "count": 1, "total_count": 1}}
+
+        jev.default_api = bad_row
+        code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(receipt)])
+        value = json.loads(receipt.read_text(encoding="utf-8"))
+        assert code == 1 and value["status"] == "REFUSED" and value["reason"] == "dns_row", value
+        assert "a.roccho.com" not in json.dumps(value), value
+        print(f"VERSA_INGRESS_REFUSED=row exit {code}, reason {value['reason']}, receipt written")
         shutil.rmtree(cli.parent)
         workflow = (ROOT / ".github/workflows/project-dev-versa-tunnel.yml").read_text(encoding="utf-8")
         jobs = workflow[workflow.index("\njobs:\n"):]
