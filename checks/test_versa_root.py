@@ -80,9 +80,15 @@ def credentials() -> bytes:
     return json.dumps({"tunnel_token": TOKEN, "service_token_id": CLIENT_ID, "service_token_value": CLIENT_SECRET}).encode()
 
 
-def envelope(recipients: tuple[str, ...] = (RECIPIENT,), keys: tuple[str, ...] = jev.VERSA_KEYS, data: str = "fixture") -> bytes:
+def envelope(recipients: tuple[str, ...] = (RECIPIENT,), keys: tuple[str, ...] = jev.VERSA_KEYS,
+             data: str = "fixture") -> bytes:
+    # The closure sops' own layout (3.13.2): the encrypted age file is the first key of the age list item and the
+    # recipient is the second, so the recipient line carries no leading `-`. A fake that wrote `- recipient:` was green
+    # on a reading the real output does not produce.
     body = "".join(f"{key}: ENC[AES256_GCM,data:{data}]\n" for key in keys)
-    return (body + "sops:\n  age:\n" + "".join(f"    - recipient: {item}\n" for item in recipients)).encode()
+    age = "".join("    age:\n        - enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n"
+                  f"            {data}\n          recipient: {item}\n" for item in recipients)
+    return (body + "sops:\n" + age).encode()
 
 
 def fresh_root() -> Path:
@@ -139,7 +145,10 @@ class Children:
             zone = b""
         body = {"commit-tree": COMMIT.encode() + b"\n",
                 "output": self.output if name == "credentials" else zone,
-                "sops": envelope((self.recipient or env.get("SOPS_AGE_RECIPIENTS", ""),))}.get(step, b"")
+                "sops": envelope((self.recipient or env.get("SOPS_AGE_RECIPIENTS", ""),),
+                                 keys=(jev.VERSA_INGRESS_TOKEN,)
+                                 if input_data and jev.VERSA_INGRESS_TOKEN.encode() in input_data
+                                 else jev.VERSA_KEYS)}.get(step, b"")
         return subprocess.CompletedProcess(argv, code, stdout=body if code == 0 else b"", stderr=b"synthetic")
 
     def steps(self) -> list[str]:
@@ -390,7 +399,7 @@ def test_zone_read_token() -> None:
         result, stage = operate_zone(root, children, backend, ZONE_VALUES, api)
         assert result == {"kind": "envs.zoneReadTokenResult.v1", "status": "PASS",
                           "ciphertext": jev.ZONE_READ_CIPHERTEXT.as_posix(), "recipient_count": 1,
-                          "read_scope": "PASS", "issued_permissions": "DECLARATION",
+                          "read_scope": "PASS", "issued_permissions": "DECLARATION", "token_source": "STATE",
                           "state_ref": jev.ZONE_READ_STATE_BACKEND["ref"]}, result
         assert stage == "write_zone_read", stage
         created = ["commit-tree", "push"] if ref == 2 else []
@@ -409,7 +418,8 @@ def test_zone_read_token() -> None:
         plan, = [argv for argv, _, _ in children.calls if argv[0] == TOOLS["tofu"] and argv[2] == "plan"]
         assert "-refresh=true" in plan and "-detailed-exitcode" in plan, plan
         sealed = (root / jev.ZONE_READ_CIPHERTEXT).read_bytes()
-        assert sealed and ZONE_TOKEN.encode() not in sealed and sealed.count(b"- recipient: ") == 1, sealed
+        assert sealed and ZONE_TOKEN.encode() not in sealed, sealed
+        jev.validate_zone_read_ciphertext(sealed, ZONE_TOKEN.encode(), RECIPIENT)
         # What the entry writes is its envelope and its plane's state; the plane's record itself is unchanged.
         assert {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)} == before
         jev.validate_contracts(root)
@@ -427,13 +437,15 @@ def test_zone_read_token_replace() -> None:
     with fixtures.environment(ZONE_VALUES):
         result = jev.versa_zone_read_token(root, api=ZoneApi(), runner=children, spawn=backend.spawn,
                                            local_get=backend.get, sleep=lambda _: None, progress=progress)
-    assert result["status"] == "PASS" and progress["stage"] == "write_zone_read", progress
+    assert result["status"] == "PASS" and result["token_source"] == "REPLACED", result
+    assert progress["stage"] == "write_zone_read", progress
     applies = [argv for argv, _, _ in children.calls if argv[0] == TOOLS["tofu"] and argv[2] == "apply"]
     assert len(applies) == 2, applies
     assert applies[0][3:] == ["-input=false", "-auto-approve", "-no-color", "-lock=true"], applies[0]
     assert applies[1][3:] == [*applies[0][3:], f"-replace={jev.ZONE_READ_RESOURCE}"], applies[1]
     sealed = (root / jev.ZONE_READ_CIPHERTEXT).read_bytes()
-    assert sealed.count(b"- recipient: ") == 1 and ZONE_TOKEN.encode() not in sealed, sealed
+    assert ZONE_TOKEN.encode() not in sealed, sealed
+    jev.validate_zone_read_ciphertext(sealed, ZONE_TOKEN.encode(), RECIPIENT)
     # A root that answers no token even after the replace stops at `output`, and writes no envelope.
     root, backend = fresh_root(), Backend()
     children = Children(zone_outputs=[json.dumps({"token": None}).encode() + b"\n"] * 2)
@@ -595,6 +607,51 @@ def test_zone_read_token_gate_names_the_input() -> None:
         else:
             raise AssertionError("a worker account that is not its target's was accepted")
     assert progress == {"input": "CLOUDFLARE_ACCOUNT_ID", "reason": "target"}, progress
+
+
+def test_seal_names_its_check() -> None:
+    # The seal's refusals carry which check it was, from a closed set, and never a value, a recipient or a plaintext:
+    # the line says `at seal: metadata`, the way the gate's says `at gate: NAME reason`. This is the stage the fifth
+    # dispatch stopped at (a real envelope refused by a hand-written reading of the recipient line), so a refusal here
+    # has to say which check it was.
+    root = fresh_root()
+    tools = {"sops": TOOLS["sops"]}
+
+    def sops_answer(body: bytes, code: int = 0):
+        def runner(argv, input_data, env):
+            return subprocess.CompletedProcess(argv, code, stdout=body if code == 0 else b"", stderr=b"synthetic")
+
+        return runner
+
+    other = "age1" + "q" * 58
+    for label, token, recipient, runner, expected in (
+            ("token", "", RECIPIENT, sops_answer(envelope()), "token"),
+            ("recipient", ZONE_TOKEN, "age1short", sops_answer(envelope()), "recipient"),
+            ("sops", ZONE_TOKEN, RECIPIENT, sops_answer(b"", 1), "sops"),
+            ("plaintext", ZONE_TOKEN, RECIPIENT,
+             sops_answer(f"{jev.VERSA_INGRESS_TOKEN}: {ZONE_TOKEN}\nsops:\n".encode()), "plaintext"),
+            ("metadata", ZONE_TOKEN, RECIPIENT,
+             sops_answer(envelope((other,), keys=(jev.VERSA_INGRESS_TOKEN,))), "metadata")):
+        progress: dict[str, str] = {}
+        try:
+            jev.seal_zone_read_output(root, tools, token, recipient, str(root.parent), runner, progress)
+        except jev.EnvsError:
+            pass
+        else:
+            raise AssertionError(f"{label}: a refused envelope was written")
+        assert progress == {"stage": "seal", "reason": expected}, (label, progress)
+        assert expected in jev.SEAL_REASONS and not (root / jev.ZONE_READ_CIPHERTEXT).exists(), label
+    # A value already in a tracked file is refused before sops runs, with its own reason.
+    (root / "README.md").write_bytes((root / "README.md").read_bytes() + f"\n{ZONE_TOKEN}\n".encode())
+    progress = {}
+    try:
+        jev.seal_zone_read_output(root, tools, ZONE_TOKEN, RECIPIENT, str(root.parent), sops_answer(envelope()),
+                                  progress)
+    except jev.EnvsError:
+        pass
+    else:
+        raise AssertionError("a live token was sealed")
+    assert progress == {"stage": "seal", "reason": "live"}, progress
 
 
 def test_zone_read_token_root() -> None:
@@ -806,6 +863,40 @@ def real_zone_read_token(tools: dict[str, str], work: Path) -> None:
         raise AssertionError("the closed plan resolved the API; the exclusion from it would not be needed")
 
 
+def real_zone_read_seal(tools: dict[str, str], keygen: str, work: Path, base: dict[str, str]) -> None:
+    # The seal under the closure sops and a throwaway age identity: one key, one recipient, opened by the identity the
+    # recipient belongs to and by no other, and then the handoff's own staging (`git add` and `git diff --cached
+    # --check`) on the sealed file. The entry's own tests answer with a fake sops; this is the only place the real
+    # output is what the seal reads.
+    home = work / "zone-read-seal-home"
+    home.mkdir(mode=0o700)
+    root = work / "zone-read-seal"
+    (root / "ciphertexts").mkdir(parents=True)
+    assert run([tools["git"], "init", "-q", str(root)], base).returncode == 0
+    identity, other = work / "zone-read-seal.key", work / "zone-read-seal-other.key"
+    for key in (identity, other):
+        assert run([keygen, "-o", str(key)], base).returncode == 0
+    recipient = run([keygen, "-y", str(identity)], base).stdout.decode().strip()
+    token = "cf-" + secrets.token_urlsafe(24)
+    progress: dict[str, str] = {}
+    sealed = jev.seal_zone_read_output(root, tools, token, recipient, str(home), jev.default_runner, progress)
+    assert sealed == jev.ZONE_READ_CIPHERTEXT.as_posix() and progress["stage"] == "write_zone_read", progress
+    data = (root / jev.ZONE_READ_CIPHERTEXT).read_bytes()
+    jev.validate_zone_read_ciphertext(data, token.encode(), recipient)
+    text = data.decode()
+    assert text.count("recipient:") == 1 and "- recipient:" not in text, "the closure sops' own layout differs"
+    for key, ok in ((identity, True), (other, False)):
+        opened = run([tools["sops"], "--decrypt", "--input-type", "yaml", "--output-type", "json",
+                      str(root / jev.ZONE_READ_CIPHERTEXT)], {**base, "SOPS_AGE_KEY_FILE": str(key)})
+        assert (opened.returncode == 0) == ok
+        assert not ok or json.loads(opened.stdout) == {jev.VERSA_INGRESS_TOKEN: token}
+    for argv in ([tools["git"], "-C", str(root), "add", jev.ZONE_READ_CIPHERTEXT.as_posix()],
+                 [tools["git"], "-C", str(root), "diff", "--cached", "--check"]):
+        assert run(argv, base).returncode == 0, argv
+    print("real zone read seal: the closure sops, one throwaway identity, opened only by it, and the handoff's own "
+          "staging: PASS")
+
+
 def real_roundtrip(bin_dir: str, keygen_bin: str) -> None:
     # The closure git, terraform-backend-git, tofu and sops against a loopback Git server: the production functions
     # create the missing ref once, serve it, keep only encrypted state on it, release the lock and seal the envelope.
@@ -881,6 +972,7 @@ def real_roundtrip(bin_dir: str, keygen_bin: str) -> None:
             identities[name] = (key, run([keygen, "-y", str(key)], base).stdout.decode().strip())
         result = jev.seal_versa_output(root, tools, value, identities["own"][1], str(home), jev.default_runner, {})
         assert result["status"] == "PASS"
+        real_zone_read_seal(tools, keygen, work, base)
         sealed = root / jev.VERSA_CIPHERTEXT
         for name, ok in (("own", True), ("other", False)):
             opened = run([tools["sops"], "--decrypt", "--input-type", "yaml", "--output-type", "json", str(sealed)],
@@ -916,6 +1008,7 @@ def main() -> None:
         test_zone_read_token()
         test_zone_read_token_replace()
         test_zone_read_token_read_refusal()
+        test_seal_names_its_check()
         test_zone_read_token_gate()
         test_zone_read_token_gate_account_home()
         test_zone_read_token_gate_names_the_input()
