@@ -299,7 +299,7 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
         if ((Test-Path -LiteralPath $copy -PathType Leaf) -and [IO.File]::ReadAllText($copy) -ceq $sealed) {
             Remove-Item -LiteralPath $next -Force
         } elseif (Test-Path -LiteralPath $copy -PathType Leaf) {
-            [IO.File]::Replace($next, $copy, $null)
+            [IO.File]::Replace($next, $copy, [NullString]::Value)
         } else {
             [IO.File]::Move($next, $copy)
         }
