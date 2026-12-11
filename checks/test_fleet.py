@@ -90,16 +90,31 @@ def validate(tofu: Path) -> None:
     backend = '  backend "http" {}\n'
     encryption = "  encryption {\n    state {\n      enforced = true\n    }\n    plan {\n      enforced = true\n    }\n  }\n"
     assert source.count(backend) == 1 and source.count(encryption) == 1
-    for values in ([], [row("probe0"), row("probe0.user", entrances=[], system="nixos"), row("probe1", system="nixos")]):
+    decided = json.loads((ROOT / fleet.SETTINGS).read_text(encoding="utf-8"))
+    three = [row("probe0"), row("probe0.user", entrances=[], system="nixos"), row("probe1", system="nixos")]
+    # The decided values are the settings' alone. A port changed there changes that entrance's service and nothing else
+    # the rows make; a word added there is offered by a row with no other file changed.
+    moved = json.loads(json.dumps(decided))
+    moved["origins"]["ssh"]["windows"] += 1
+    wider = json.loads(json.dumps(decided))
+    wider["origins"] = dict(sorted({**decided["origins"], "tcp": {system: 8000 + index for index, system
+                                                                  in enumerate(fleet.SYSTEMS)}}.items()))
+    both = [{**row("probe0"), "entrances": ["ssh", "tcp"]}]
+    services: dict[str, list[str]] = {}
+    shapes: dict[str, str] = {}
+    for case, values, chosen in (("none", [], decided), ("three", three, decided), ("moved", three, moved),
+                                 ("wider", both, wider)):
         work = Path(tempfile.mkdtemp(prefix="envs-fleet-root-"))
         try:
             target = work / FLEET_ROOT
             target.parent.mkdir(parents=True)
             shutil.copyfile(ROOT / FLEET_ROOT, target)
             (work / fleet.FLEET).parent.mkdir(parents=True)
+            (work / fleet.SETTINGS).write_text(json.dumps(chosen, indent=2) + "\n", encoding="utf-8")
             (work / fleet.FLEET).write_text(
                 "".join(json.dumps(value, separators=(",", ":")) + "\n" for value in values), encoding="utf-8")
-            assert len(fleet.rows(work)) == len(values)
+            if chosen is not wider:
+                assert len(fleet.rows(work)) == len(values)
             for arguments in (["init", "-backend=false", "-input=false", "-no-color"], ["validate", "-no-color"]):
                 result = subprocess.run([str(tofu), f"-chdir={target.parent}", *arguments], env=environment,
                                         capture_output=True, text=True, timeout=600)
@@ -109,6 +124,7 @@ def validate(tofu: Path) -> None:
             plain.write_text(source.replace(backend, "").replace(encryption, ""), encoding="utf-8")
             (work / "plan" / fleet.FLEET).parent.mkdir(parents=True)
             shutil.copyfile(work / fleet.FLEET, work / "plan" / fleet.FLEET)
+            shutil.copyfile(work / fleet.SETTINGS, work / "plan" / fleet.SETTINGS)
             for arguments in (["init", "-backend=false", "-input=false", "-no-color"],
                               ["plan", "-input=false", "-no-color", "-refresh=false", "-lock=false", "-out=plan.bin"]):
                 result = subprocess.run([str(tofu), f"-chdir={plain.parent}", *arguments], env=environment,
@@ -119,7 +135,13 @@ def validate(tofu: Path) -> None:
             assert result.returncode == 0, (len(values), "show", result.stderr[-2000:])
             planned: dict[str, int] = {}
             deferred = 0
-            for change in json.loads(result.stdout).get("resource_changes", []):
+            changes = json.loads(result.stdout).get("resource_changes", [])
+            services[case] = sorted(entry["service"] for change in changes
+                                    if change["type"] == "cloudflare_zero_trust_tunnel_cloudflared_config"
+                                    for entry in change["change"]["after"]["config"]["ingress"])
+            shapes[case] = json.dumps([[change["address"], change["change"]["after"]] for change in changes
+                                       if change["mode"] == "managed"], sort_keys=True)
+            for change in changes:
                 if change["mode"] == "data":
                     # The one data source is a place's Tunnel token: read after its Tunnel exists, never at plan time.
                     assert (change["type"] == "cloudflare_zero_trust_tunnel_cloudflared_token"
@@ -140,6 +162,14 @@ def validate(tofu: Path) -> None:
             assert planned == {kind: count for kind, count in expected.items() if count}, (len(values), planned)
         finally:
             shutil.rmtree(work)
+    port = decided["origins"]["ssh"]
+    last = "http_status:404"
+    assert services["none"] == [] and services["three"] == sorted(
+        [last, last, f"ssh://127.0.0.1:{port['nixos']}", f"ssh://127.0.0.1:{port['windows']}"]), services
+    old, new = f"ssh://127.0.0.1:{port['windows']}", f"ssh://127.0.0.1:{port['windows'] + 1}"
+    assert old in shapes["three"] and new not in shapes["three"] and shapes["three"] != shapes["moved"]
+    assert shapes["three"].replace(old, new) == shapes["moved"], "a port moved more than its own service"
+    assert services["wider"] == sorted([last, f"tcp://127.0.0.1:{wider['origins']['tcp']['windows']}", old]), services
     print("FLEET_ROOT_VALIDATE=PASS")
 
 
@@ -162,6 +192,36 @@ def main() -> None:
             assert fleet.rows(root) == [] and fleet.declared(root, "example.test", ["a.example.test"]) == []
         finally:
             shutil.rmtree(root.parent)
+
+    # The settings are exactly the shape the reader knows: a kind, a key or a value of another shape is refused.
+    decided = json.loads((ROOT / fleet.SETTINGS).read_text(encoding="utf-8"))
+    assert fleet.settings_of(json.loads(json.dumps(decided))) == decided == fleet.settings(ROOT)
+    assert fleet.sealed_path("a.b") == "a.b" + decided["sealed"]["suffix"]
+    for change in (
+        lambda value: value.update(kind="envs.fleetSettings.v2"),
+        lambda value: value.update(extra=1),
+        lambda value: value.pop("sealed"),
+        lambda value: value["sealed"].update(ref="refs/tags/fleet"),
+        lambda value: value["sealed"].update(ref="fleet"),
+        lambda value: value["sealed"].update(suffix="sops.yaml"),
+        lambda value: value["sealed"].update(suffix="/x.yaml"),
+        lambda value: value["sealed"].update(path="x"),
+        lambda value: value.update(origins={}),
+        lambda value: value["origins"].update(Ssh={"nixos": 1, "windows": 2}),
+        lambda value: value["origins"]["ssh"].update(windows="2222"),
+        lambda value: value["origins"]["ssh"].update(windows=0),
+        lambda value: value["origins"]["ssh"].update(windows=65536),
+        lambda value: value["origins"]["ssh"].update(windows=True),
+        lambda value: value["origins"].update(tcp={"nixos": 1}),
+        lambda value: value["origins"].update(aa={"nixos": 1, "windows": 2}),
+    ):
+        bad = json.loads(json.dumps(decided))
+        change(bad)
+        try:
+            fleet.settings_of(bad)
+        except fleet.FleetError:
+            continue
+        raise AssertionError(f"settings accepted: {bad}")
 
     # A row is exactly its fields, with public values of their exact shapes.
     place, client = row("alpha"), row("beta.one", entrances=[], system="nixos")
@@ -272,6 +332,20 @@ def main() -> None:
                 expected = subprocess.run([sys.executable, step], cwd=ROOT, capture_output=True, text=True,
                                           timeout=1800).returncode
             assert result.returncode == expected, (step, expected, result.stdout[-2000:], result.stderr[-2000:])
+        # A new entrance word is one line of the settings: on a second copy, the word and a row that offers it pass the
+        # whole inspection with no other file changed.
+        wider = copy.parent / "wider"
+        shutil.copytree(copy, wider, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        decided = json.loads((wider / fleet.SETTINGS).read_text(encoding="utf-8"))
+        decided["origins"] = dict(sorted({**decided["origins"], "tcp": {system: 8000 + index for index, system
+                                                                      in enumerate(fleet.SYSTEMS)}}.items()))
+        (wider / fleet.SETTINGS).write_text(json.dumps(decided, indent=2) + "\n", encoding="utf-8")
+        with (wider / fleet.FLEET).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({**row(new_place + "x"), "entrances": ["ssh", "tcp"]}, separators=(",", ":")) + "\n")
+        assert repository.inspect(wider)["status"] == "PASS"
+        assert repository.relative_files(wider) == before
+        # A reader holds its own tree's settings: this tree's reader refuses the word only the copy's settings hold.
+        refused(lambda: read.declared(wider), "the fleet's rows are not a declaration")
         # A row's name that no dispatch has applied yet is pending, not a difference; once the world holds it, it is
         # neither. A root's name the world lacks stays a difference, and so does a name the world holds without a row.
         # A fleet name the world holds one half of is an apply that stopped half way: a difference, not pending.

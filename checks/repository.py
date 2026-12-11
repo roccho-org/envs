@@ -53,6 +53,7 @@ REQUIRED_FILES = {
     "checks/test_versa_root.py",
     "contracts/bindings.jsonl",
     "contracts/environments.jsonl",
+    "contracts/fleet-settings.json",
     "contracts/fleet.jsonl",
     "contracts/provider-consumer.jsonl",
     "contracts/targets.jsonl",
@@ -183,6 +184,9 @@ FLEET_DERIVATIONS = (
     'for line in split("\\n", file("${path.module}/../../contracts/fleet.jsonl")) : jsondecode(line)',
     'for entrance in row.entrances : entrance => "${replace(row.id, ".", "-")}-${entrance}"',
     'for entrance in row.entrances : local.labels[row.id][entrance] => {',
+    'settings = jsondecode(file("${path.module}/../../contracts/fleet-settings.json"))',
+    'for entrance, ports in local.settings.origins : entrance => {',
+    'for os, port in ports : os => "${entrance}://127.0.0.1:${port}"',
     'resource "cloudflare_zero_trust_tunnel_cloudflared" "place" {\n  for_each   = local.places\n',
     'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "place" {\n  for_each   = local.places\n',
     'resource "cloudflare_dns_record" "entrance" {\n  for_each   = local.entrances\n'
@@ -1961,15 +1965,27 @@ def check_fleet(root: Path, check: str) -> None:
     require(fleet.label("a.b", "ssh") == "a-b-ssh", "the fleet's label is not the one the root derives")
     require(set(re.findall(r'"([a-z0-9-]+(?:\.[a-z0-9-]+)+)"', code)) <= {"5.21.1"},
             "the fleet root writes a name in source")
-    services = re.findall(r'=\s*"((?:ssh|http|https|tcp|rdp)://[^"]*)"', code)
-    require(bool(services) and all(re.fullmatch(r"ssh://127\.0\.0\.1:[0-9]{2,5}", item) for item in services),
-            "the fleet root routes an entrance somewhere other than the terminal's own loopback")
-    origins = re.search(r"(?ms)^  origins = \{\n(.*?)^  \}\n", code)
-    require(origins is not None
-            and set(re.findall(r"(?m)^    ([a-z]+) = \{$", origins.group(1))) == set(fleet.ENTRANCES)
-            and all(set(re.findall(r"(?m)^      ([a-z]+)\s*=", block)) == set(fleet.SYSTEMS)
-                    for block in re.findall(r"(?ms)^    [a-z]+ = \{\n(.*?)^    \}\n", origins.group(1))),
-            "the fleet root's origins do not cover every entrance word and operating system the reader admits")
+    # The decided values have one place, contracts/fleet-settings.json: the reader and the root read it and neither
+    # writes one of its values. The root's one origin is the derivation over the settings (loopback by construction), so
+    # it covers exactly the words and systems the reader admits; a port, a word, a system, the sealed ref's name and its
+    # files' suffix are written in neither.
+    try:
+        decided = fleet.settings(root)
+    except ValueError as exc:
+        raise RepositoryError(str(exc)) from exc
+    require(fleet.HERE == root.resolve() and fleet.ENTRANCES == tuple(decided["origins"])
+            and all(fleet.SYSTEMS == tuple(ports) for ports in decided["origins"].values())
+            and (fleet.SEALED_REF, fleet.SEALED_SUFFIX) == (decided["sealed"]["ref"], decided["sealed"]["suffix"]),
+            "the fleet's reader does not hold this tree's settings")
+    require(code.count("://") == 1, "the fleet root routes an entrance somewhere other than the terminal's own loopback")
+    reader = (root / "adapters/fleet.py").read_text(encoding="utf-8")
+    ports = {str(port) for values in decided["origins"].values() for port in values.values()}
+    words = set(fleet.ENTRANCES) | set(fleet.SYSTEMS)
+    for where, text in (("the fleet root", code), ("the fleet's reader", reader)):
+        require(not any(re.search(rf"(?<![0-9.]){port}(?![0-9.])", text) for port in ports)
+                and not any(re.search(rf'(?<!backend )"{word}"', text) for word in words)
+                and decided["sealed"]["suffix"] not in text,
+                f"{where} writes a value that contracts/fleet-settings.json decides")
     require(check.count(FLEET_VALIDATE) == 1, "check does not validate the fleet root with the pinned tofu")
     # The label is derived once in the root: every other place reads `local.labels`.
     require(code.count("replace(") == 1, "the fleet root derives its label in more than one place")
@@ -1997,13 +2013,13 @@ def check_fleet(root: Path, check: str) -> None:
             "the fleet workflow must be one dispatch whose entry alone writes a ref")
     require("run: python3 checks/test_fleet_root.py\n" in check and check.count(FLEET_ROUNDTRIP) == 1,
             "check does not test the fleet root's entry and its real seals")
-    # The sealed ref's name is the reader's: the entry and a joining terminal take it from there, so it is written once.
+    # The sealed ref's name is the settings': the entry and a joining terminal take it from there, so it is written once.
     sealed = fleet.SEALED_REF.rsplit("/", 1)[1]
     require(fleet.SEALED_REF.startswith("refs/heads/") and "/" not in sealed
             and fleet.SEALED_REF not in (plane["state_backend"]["ref"], "refs/heads/proposals"),
             "the fleet's sealed ref is not a branch of its own")
     for path in relative_files(root):
-        if path.startswith((".git/", ".worktrees/")) or path == "adapters/fleet.py":
+        if path.startswith((".git/", ".worktrees/")) or path == fleet.SETTINGS.as_posix():
             continue
         require(sealed.encode() not in (root / path).read_bytes(),
                 f"{path} writes the sealed ref's name a second time")

@@ -5,8 +5,9 @@
 # policy admits exactly the fleet's tokens: a terminal of the fleet reaches every entrance of the fleet, and what it may
 # do behind one is the entered terminal's own decision.
 #
-# Adding a terminal is adding one row; nothing in this file names a terminal or a zone. With no row this root holds no
-# resource. It reads nothing at plan time, so a plan with every network route closed shows exactly what the rows make.
+# Adding a terminal is adding one row; nothing in this file names a terminal or a zone. The values the fleet has decided
+# (which entrance words there are and the port each listens on) are contracts/fleet-settings.json's, read here and not
+# written here. With no row this root holds no resource. It reads nothing at plan time, so a plan with every network route closed shows exactly what the rows make.
 #
 # CI only validates it. Its state holds the Tunnel tokens and the service-token secrets, encrypted. Nothing here adopts,
 # imports or moves an existing resource.
@@ -77,11 +78,12 @@ locals {
       }
     }
   ]...)
-  # Where an entrance's service listens on the terminal itself, by entrance word and operating system. Loopback only.
+  settings = jsondecode(file("${path.module}/../../contracts/fleet-settings.json"))
+  # Where an entrance's service listens on the terminal itself, by entrance word and operating system: the word is the
+  # scheme, the port is the settings', and the host is this terminal's loopback by construction.
   origins = {
-    ssh = {
-      nixos   = "ssh://127.0.0.1:22"
-      windows = "ssh://127.0.0.1:2222"
+    for entrance, ports in local.settings.origins : entrance => {
+      for os, port in ports : os => "${entrance}://127.0.0.1:${port}"
     }
   }
 }

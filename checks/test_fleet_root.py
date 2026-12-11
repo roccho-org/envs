@@ -214,13 +214,15 @@ def test_apply() -> None:
             assert env[jev.ROOT_STATE_GIT_TOKEN] == REF_TOKEN
             assert set(env) - AMBIENT == {"PATH", "HOME", "GIT_USERNAME", jev.ROOT_STATE_GIT_TOKEN}
             assert backend.gets[0].endswith("&ref=tofu-state&state=state%2Fdev-fleet-cloudflare.json"), backend.gets[0]
-            # OpenTofu runs in a scratch that holds the root and the list, each where the root reads it, and no more.
+            # OpenTofu runs in a scratch that holds the root, the list and the settings, each where the root reads it,
+            # and no more.
             tofu = children.of("tofu")
             work = Path(tofu[0][0][1].removeprefix("-chdir="))
             scratch = work.parents[1]
             assert work == scratch / jev.FLEET_CONFIG.parent
             assert sorted(path.relative_to(scratch).as_posix() for path in scratch.rglob("*") if path.is_file()) == [
-                fleet.FLEET.as_posix(), jev.FLEET_CONFIG.as_posix()]
+                fleet.SETTINGS.as_posix(), fleet.FLEET.as_posix(), jev.FLEET_CONFIG.as_posix()]
+            assert (scratch / fleet.SETTINGS).read_bytes() == (ROOT / fleet.SETTINGS).read_bytes()
             assert (work / "main.tf").read_bytes() == (root / jev.FLEET_CONFIG).read_bytes()
             assert (scratch / fleet.FLEET).read_bytes() == (root / fleet.FLEET).read_bytes()
             assert tofu[0][0][3:] == ["-input=false", "-no-color", "-lock=true", *jev.root_backend_config(backend.gets[0])]

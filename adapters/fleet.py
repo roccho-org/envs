@@ -10,10 +10,15 @@ something.
 Adding a terminal is adding one row. Nothing else in this repository names a terminal of the fleet: the names a row
 publishes are derived here (`<id>-<entrance>.<zone>`, a dot in the id written as a hyphen), and every reader takes them
 from this module. A row whose derived name another row or a root already declares is refused, so one name has one
-declaration. The words a row may offer as entrances are a closed set here: a new word is a change to this module first,
-and only then a row.
+declaration.
 
-Read-only and offline: this module reads the one file and returns values.
+`contracts/fleet-settings.json` is the one place of the values the fleet has decided: the words a row may offer as
+entrances and the operating systems a row may be, with the port each entrance listens on at the terminal's own
+loopback, and where a terminal's seal is published. This module, the fleet's root and a joining terminal read it; none
+of them writes one of its values. A new entrance word is one line there, and only then a row. The file's shape is
+closed: a kind or a key this reader does not know is refused, so an older reader never takes a newer file for its own.
+
+Read-only and offline: this module reads the two files and returns values.
 """
 from __future__ import annotations
 
@@ -28,14 +33,13 @@ KEYS = {"id", "kind", "os", "entrances", "recipient", "ssh_key"}
 # A terminal that offers an entrance is entered, so it also declares the host key it is known by; one that offers none
 # has no such field.
 HOST_KEY = "host_key"
-SYSTEMS = ("nixos", "windows")
-# The entrances a row may offer. A word here is the second half of a published label, so the set is closed.
-ENTRANCES = ("ssh",)
 MAX_ROWS = 200
-# Where each terminal's seal is published: one ref of this repository, written by the fleet root's entry alone and read by
-# a joining terminal. Its tree is exactly one file per row, named by `sealed_path`. The name is written here and nowhere
-# else: the entry and the join both take it from this reader.
-SEALED_REF = "refs/heads/fleet-sealed"
+SETTINGS = Path("contracts/fleet-settings.json")
+SETTINGS_KIND = "envs.fleetSettings.v1"
+# The settings hold three shapes of value and no other: a word, a port, and the sealed ref with its files' suffix.
+WORD = re.compile(r"^[a-z]{2,10}$")
+BRANCH = re.compile(r"^refs/heads/[a-z][a-z0-9-]{0,40}$")
+SUFFIX = re.compile(r"^(?:\.[a-z0-9]{1,10}){1,3}$")
 # Labels joined by dots, no hyphen: the derived label writes a dot as a hyphen, so two ids never derive the same one.
 ID = re.compile(r"^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$")
 # The public halves, by their exact shapes. An age identity (`AGE-SECRET-KEY-1…`) or a private key block matches neither.
@@ -50,6 +54,50 @@ class FleetError(ValueError):
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise FleetError(message)
+
+
+def settings_of(value: Any) -> dict[str, Any]:
+    """The fleet's decided values, refused unless they are exactly the shape this reader knows."""
+    where = SETTINGS.as_posix()
+    require(isinstance(value, dict) and set(value) == {"kind", "origins", "sealed"}, f"{where}: keys differ")
+    require(value["kind"] == SETTINGS_KIND, f"{where}: kind is not {SETTINGS_KIND}")
+    sealed = value["sealed"]
+    require(isinstance(sealed, dict) and set(sealed) == {"ref", "suffix"}
+            and isinstance(sealed["ref"], str) and BRANCH.fullmatch(sealed["ref"]) is not None
+            and isinstance(sealed["suffix"], str) and SUFFIX.fullmatch(sealed["suffix"]) is not None,
+            f"{where}: sealed is not one branch and one suffix")
+    origins = value["origins"]
+    require(isinstance(origins, dict) and origins != {} and list(origins) == sorted(origins)
+            and all(WORD.fullmatch(word) is not None for word in origins),
+            f"{where}: origins are not sorted entrance words")
+    for word, ports in origins.items():
+        require(isinstance(ports, dict) and ports != {} and list(ports) == sorted(ports)
+                and all(WORD.fullmatch(system) is not None for system in ports)
+                and all(type(port) is int and 1 <= port <= 65535 for port in ports.values()),
+                f"{where}: origins.{word} is not one port per operating system")
+    # One set of operating systems for every word: a row of any system may offer any word.
+    require(len({tuple(ports) for ports in origins.values()}) == 1,
+            f"{where}: the entrance words do not cover the same operating systems")
+    return value
+
+
+def settings(root: Path) -> dict[str, Any]:
+    try:
+        return settings_of(json.loads((root / SETTINGS).read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise FleetError(f"{SETTINGS.as_posix()}: not readable as the fleet's settings") from exc
+
+
+# The settings of the tree this reader is in. A reader and its settings are one revision's, never two.
+HERE = Path(__file__).resolve().parents[1]
+ORIGINS: dict[str, dict[str, int]] = settings(HERE)["origins"]
+# The entrances a row may offer. A word is the second half of a published label and the scheme its service is reached by.
+ENTRANCES = tuple(ORIGINS)
+SYSTEMS = tuple(next(iter(ORIGINS.values())))
+# Where each terminal's seal is published: one ref of this repository, written by the fleet root's entry alone and read by
+# a joining terminal. Its tree is exactly one file per row, named by `sealed_path`.
+SEALED_REF: str = settings(HERE)["sealed"]["ref"]
+SEALED_SUFFIX: str = settings(HERE)["sealed"]["suffix"]
 
 
 def row_of(value: Any, number: int) -> dict[str, Any]:
@@ -102,7 +150,7 @@ def rows(root: Path) -> list[dict[str, Any]]:
 
 def sealed_path(identity: str) -> str:
     """The one file a terminal's seal is, on the sealed ref: its id and nothing of its kind or its place."""
-    return f"{identity}.sops.yaml"
+    return f"{identity}{SEALED_SUFFIX}"
 
 
 def label(identity: str, entrance: str) -> str:
