@@ -178,7 +178,9 @@ FLEET_DERIVATIONS = (
     'for entrance in row.entrances : "${replace(row.id, ".", "-")}-${entrance}" => {',
     'resource "cloudflare_zero_trust_tunnel_cloudflared" "place" {\n  for_each   = local.places\n',
     'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "place" {\n  for_each   = local.places\n',
-    'resource "cloudflare_dns_record" "entrance" {\n  for_each = local.entrances\n',
+    'resource "cloudflare_dns_record" "entrance" {\n  for_each   = local.entrances\n'
+    '  depends_on = [cloudflare_zero_trust_access_application.entrance]\n',
+    'variable "zone" {\n  type = string\n}\n',
     'resource "cloudflare_zero_trust_access_service_token" "terminal" {\n  for_each   = local.terminals\n',
     'resource "cloudflare_zero_trust_access_policy" "fleet" {\n'
     '  for_each   = length(local.terminals) > 0 ? toset(["fleet"]) : toset([])\n',
@@ -1941,10 +1943,14 @@ def check_fleet(root: Path, check: str) -> None:
     for derivation in FLEET_DERIVATIONS:
         require(code.count(derivation) == 1, f"the fleet root does not derive from the rows: {derivation[:60]}")
     blocks = re.findall(r'(?m)^(resource|data) "([a-z_]+)" "([a-z_]+)" \{\n((?:.*\n)*?)\}\n', code)
-    require(len(blocks) == 8,"the fleet root holds a block this check does not know")
+    require(len(blocks) == 7, "the fleet root holds a block this check does not know")
     for kind, family, name, body in blocks:
-        require(family == "cloudflare_zone" or "for_each" in body.split("\n", 1)[0],
+        require("for_each" in body.split("\n", 1)[0],
                 f"the fleet root holds a {kind} that is not derived from the rows: {family}.{name}")
+    # Its one data source is the Tunnel token, known only after apply. Nothing is read at plan time, so the plan with
+    # every network route closed (checks/test_fleet.py --tofu) is the whole of what the rows make.
+    require([family for kind, family, _, _ in blocks if kind == "data"]
+            == ["cloudflare_zero_trust_tunnel_cloudflared_token"], "the fleet root reads the world at plan time")
     require(fleet.label("a.b", "ssh") == "a-b-ssh", "the fleet's label is not the one the root derives")
     require(set(re.findall(r'"([a-z0-9-]+(?:\.[a-z0-9-]+)+)"', code)) <= {"5.21.1"},
             "the fleet root writes a name in source")

@@ -5,7 +5,8 @@
 # policy admits exactly the fleet's tokens: a terminal of the fleet reaches every entrance of the fleet, and what it may
 # do behind one is the entered terminal's own decision.
 #
-# Adding a terminal is adding one row; nothing in this file names a terminal. With no row this root holds no resource.
+# Adding a terminal is adding one row; nothing in this file names a terminal or a zone. With no row this root holds no
+# resource. It reads nothing at plan time, so a plan with every network route closed shows exactly what the rows make.
 #
 # CI only validates it. Its state holds the Tunnel tokens and the service-token secrets, encrypted. Nothing here adopts,
 # imports or moves an existing resource.
@@ -46,9 +47,10 @@ variable "service_token_duration" {
   type = string
 }
 
-# The zone's own name, read from the zone: no terminal's name and no zone name is written in this root.
-data "cloudflare_zone" "fleet" {
-  zone_id = var.zone_id
+# The zone's name, bound at apply from the one place the declared names already share it (the ingress read's zone); it is
+# not written in this root and not read from the zone, so a plan needs no network.
+variable "zone" {
+  type = string
 }
 
 locals {
@@ -92,7 +94,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "place" {
     ingress = concat(
       [
         for entrance in each.value.entrances : {
-          hostname = "${replace(each.key, ".", "-")}-${entrance}.${data.cloudflare_zone.fleet.name}"
+          hostname = "${replace(each.key, ".", "-")}-${entrance}.${var.zone}"
           service  = local.origins[entrance][each.value.os]
         }
       ],
@@ -101,14 +103,16 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "place" {
   }
 }
 
+# A name is published only behind its gate: the record waits for the Access application, and on removal goes first.
 resource "cloudflare_dns_record" "entrance" {
-  for_each = local.entrances
-  zone_id  = var.zone_id
-  name     = "${each.key}.${data.cloudflare_zone.fleet.name}"
-  type     = "CNAME"
-  content  = "${cloudflare_zero_trust_tunnel_cloudflared.place[each.value.id].id}.cfargotunnel.com"
-  proxied  = true
-  ttl      = 1
+  for_each   = local.entrances
+  depends_on = [cloudflare_zero_trust_access_application.entrance]
+  zone_id    = var.zone_id
+  name       = "${each.key}.${var.zone}"
+  type       = "CNAME"
+  content    = "${cloudflare_zero_trust_tunnel_cloudflared.place[each.value.id].id}.cfargotunnel.com"
+  proxied    = true
+  ttl        = 1
 }
 
 resource "cloudflare_zero_trust_access_service_token" "terminal" {
@@ -136,7 +140,7 @@ resource "cloudflare_zero_trust_access_application" "entrance" {
   for_each   = local.entrances
   account_id = var.account_id
   name       = "fleet-${each.key}"
-  domain     = "${each.key}.${data.cloudflare_zone.fleet.name}"
+  domain     = "${each.key}.${var.zone}"
   type       = "self_hosted"
   policies   = [{ id = cloudflare_zero_trust_access_policy.fleet["fleet"].id, precedence = 1 }]
 }
@@ -145,6 +149,16 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "place" {
   for_each   = local.places
   account_id = var.account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.place[each.key].id
+}
+
+# What a reader may know of each terminal without opening anything: the names it publishes and its Tunnel's id.
+output "terminals" {
+  value = {
+    for id, row in local.terminals : id => {
+      names     = [for entrance in row.entrances : "${replace(id, ".", "-")}-${entrance}.${var.zone}"]
+      tunnel_id = contains(keys(local.places), id) ? cloudflare_zero_trust_tunnel_cloudflared.place[id].id : null
+    }
+  }
 }
 
 # One entry per terminal, each sealed for that terminal's own recipient and for no one else.
