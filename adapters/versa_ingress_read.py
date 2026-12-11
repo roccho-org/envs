@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The ingress read: the zone's entrances against the two roots' declarations.
+"""The ingress read: the zone's entrances against the two roots' declarations and the fleet's rows.
 
 Read-only. Two GET-only inventories, each one bounded set of pages: the account's Access applications and the zone's
 DNS records. An entrance is a name with a self-hosted Access application, or a name whose record is a CNAME to a tunnel;
@@ -7,8 +7,9 @@ every other record of the zone is not an entrance, is not compared and is not a 
 its name. A zone that carries mail has `_dmarc`, `_domainkey` and MX records; a zone for a host has wildcards and
 validation names; none of them is this read's question, and refusing on them would refuse the zone itself. The declared
 side is both roots' `locals` — versa's and rent's — each root keeping its names in one place in source, so the two are
-one declaration and its world. A tunnel's ingress is not read: a name that lives in one place has nothing to be compared
-against in a config.
+one declaration and its world. The fleet (`contracts/fleet.jsonl`, read through `adapters/fleet.py`) joins that
+declaration with the names its rows derive; a fleet of no row adds nothing, and its file is then no source of the
+receipt. A tunnel's ingress is not read: a name that lives in one place has nothing to be compared against in a config.
 
 The zone this read compares in is the suffix the declared names share, and every record of the zone must be a name in
 it — a record outside it refuses the read (`dns_zone`). That guard is one-way: it catches a derivation deeper than the
@@ -30,6 +31,7 @@ neither a record's name nor anything else about the world.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -120,6 +122,17 @@ def zone_of(declared_names: list[str], progress: dict[str, str] | None = None) -
     return zone
 
 
+def fleet_module():
+    """The fleet's one reader, loaded from beside this file (`-I` keeps the script's directory off the path)."""
+    path = Path(__file__).with_name("fleet.py")
+    spec = importlib.util.spec_from_file_location("envs_fleet", path)
+    if spec is None or spec.loader is None or path.is_symlink():
+        raise IngressError("the fleet's reader is missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def in_zone(name: str, zone: str) -> bool:
     """A name the zone answers: the zone itself, or a subdomain of it."""
     return name == zone or name.endswith("." + zone)
@@ -163,7 +176,23 @@ def declared(root: Path, progress: dict[str, str] | None = None) -> tuple[list[s
         raise refused(progress, "declaration", "derivation",
                       "the rent root still takes its name or its origin from a variable")
     names = sorted(set(ingress_names(versa_source, progress)) | set(ingress_names(rent_source, progress)))
-    return [VERSA_ROOT.as_posix(), RENT_ROOT.as_posix()], names
+    sources = [VERSA_ROOT.as_posix(), RENT_ROOT.as_posix()]
+    # The fleet's rows derive their names in the roots' zone. A row that is not a fleet row, or that derives a name a
+    # root already declares, refuses the read: one name has one declaration. A fleet of no name leaves the declaration,
+    # and its sources, exactly as the two roots made them.
+    try:
+        fleet = fleet_module()
+        joined = fleet.declared(root, zone_of(names, progress), names)
+    except IngressError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise refused(progress, "declaration", "row", "the fleet's rows are not a declaration") from exc
+    if joined:
+        sources.append(fleet.FLEET.as_posix())
+        names = sorted(names + joined)
+        if len(names) > MAX_NAMES:
+            raise refused(progress, "declaration", "bound", "the declaration holds more names than the read bounds")
+    return sources, names
 
 
 def inventory(route: str, template: str, coordinates: dict[str, str], token: str, api: Api,

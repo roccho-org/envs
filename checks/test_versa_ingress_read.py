@@ -114,7 +114,9 @@ def main() -> None:
     # The real roots: each declaration is one file, and a root that stops deriving its entrance from its locals is
     # refused. The declared side is the union of both roots (R1: a name has one place in source).
     sources, names = read.declared(ROOT)
-    assert sources == [read.VERSA_ROOT.as_posix(), read.RENT_ROOT.as_posix()] and 1 <= len(names) <= read.MAX_NAMES
+    assert sources[:2] == [read.VERSA_ROOT.as_posix(), read.RENT_ROOT.as_posix()] and 1 <= len(names) <= read.MAX_NAMES
+    # The fleet's file is a source exactly when one of its rows declares a name (checks/test_fleet.py holds that).
+    assert sources[2:] in ([], ["contracts/fleet.jsonl"]), sources
     assert names == sorted(set(names)) and all(read.DNS_NAME.fullmatch(name) for name in names)
     assert "rent.roccho.com" in names, names
     # A root that derives from its locals is read; one that does not, or that takes its entrance from a variable, is
@@ -368,7 +370,14 @@ def main() -> None:
     assert 'rent-oci.roccho.com' not in stage_source
     stage_declared = [name for name in today_declared if name != "rent-oci.roccho.com"]
     world = sorted(set(today_declared) | {"g6i3.roccho.com"})
-    assert len(today_declared) == 6 and len(stage_declared) == 5 and len(world) == 7, (today_declared, stage_declared, world)
+    # The design's numbers count the two roots' names. The fleet's rows join the declaration beside them, so every
+    # number moves by the fleet's names and by nothing else: a terminal added to the fleet changes no line here.
+    of_roots = sorted({name for relative in (read.VERSA_ROOT, read.RENT_ROOT)
+                       for name in read.ingress_names((ROOT / relative).read_text(encoding="utf-8"))})
+    of_fleet = len(today_declared) - len(of_roots)
+    assert set(of_roots) <= set(today_declared) and of_fleet >= 0, (of_roots, today_declared)
+    assert (len(of_roots) == 6 and len(stage_declared) == 5 + of_fleet
+            and len(world) == 7 + of_fleet), (today_declared, stage_declared, world)
     slots = jev.VERSA_INGRESS_COORDINATES + (jev.VERSA_INGRESS_TOKEN,)
     previous = {name: os.environ.get(name) for name in slots}
     os.environ.update(dict(zip(slots, (ACCOUNT, ZONE, TOKEN))))
