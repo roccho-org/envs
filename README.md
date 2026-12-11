@@ -580,7 +580,13 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   whatever its type, and whatever its name: `_dmarc`, `x._domainkey`, MX, SRV, a wildcard, an uppercase or trailing-dot
   spelling — is not an entrance, is not compared, and is not a reason to refuse; a self-hosted application's host is the
   name (a path is not part of it), and a wildcard or underscore name that carries an entrance is compared as the world
-  writes it, so it reads as published and not declared rather than stopping the read or vanishing from it. The receipt (`envs.versaIngressDrift.v1`) names the declared names, the published ones, each entrance
+  writes it, so it reads as published and not declared rather than stopping the read or vanishing from it. The zone it
+  compares in is the suffix the declared names share (the design's unit of an entrance is a name the zone answers), so an
+  Access application on another domain — a Worker's dev hostname — is named in `published.outside_the_zone` and not
+  compared: no root of this zone can declare it, and a difference carrying it could never clear. A record of the zone that
+  is outside that suffix refuses the read (`dns_zone`) instead of comparing names of two zones; that guard is one-way, so
+  an application the read cannot place is named, never dropped, and the receipt's `not_read` says which case it cannot
+  tell apart. The receipt (`envs.versaIngressDrift.v1`) names the declared names, the published ones, each entrance
   and the difference, and holds no token, account or zone identifier and no response body; it is kept as the run's
   artifact `envs-versa-ingress-<sha>`.
 - The declared side is **both roots' `locals`** — versa's and rent's — because a name lives in one place in source and

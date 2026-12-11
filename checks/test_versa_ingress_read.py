@@ -186,14 +186,69 @@ def main() -> None:
         value = read.read(real_root, stand_in(applications, records), COORDINATES, TOKEN, progress)
         assert value["status"] == "GREEN" and progress["stage"] == "complete", (value, progress)
         assert value["published"] == {"access_applications": ["a.roccho.com", "rent.roccho.com"],
-                                      "tunnel_names": ["a.roccho.com", "rent.roccho.com"]}, value["published"]
+                                      "tunnel_names": ["a.roccho.com", "rent.roccho.com"],
+                                      "outside_the_zone": []}, value["published"]
+        assert value["zone"] == "roccho.com", value["zone"]
         wildcard = read.read(real_root, stand_in(applications, [*records, tunnel("*.roccho.com")]), COORDINATES, TOKEN,
                              {})
         assert wildcard["status"] == "RED", wildcard
         assert wildcard["difference"] == {"published_not_declared": ["*.roccho.com"], "declared_not_published": []}, \
             wildcard["difference"]
+        # An application on another domain (a Worker's dev hostname) is named and not compared: no root of this zone can
+        # declare it, so a difference carrying it could never clear — and leaving it unnamed would hide an entrance.
+        outside = read.read(real_root, stand_in([*applications, app("pi.roccho.workers.dev")], records), COORDINATES,
+                            TOKEN, {})
+        assert outside["status"] == "GREEN", outside
+        assert outside["published"]["outside_the_zone"] == ["pi.roccho.workers.dev"], outside["published"]
+        assert "pi.roccho.workers.dev" not in [row["name"] for row in outside["entrances"]], outside["entrances"]
+        # The apex is a name in the zone, so a tunnel's CNAME at it is a difference like any other in-zone entrance.
+        apex = read.read(real_root, stand_in(applications, [*records, tunnel("ROCCHO.COM.")]), COORDINATES, TOKEN, {})
+        assert apex["difference"] == {"published_not_declared": ["roccho.com"], "declared_not_published": []}, apex
+        # A record of another zone means the derived zone is not the zone that was read: fail closed, do not compare.
+        other_zone_progress: dict[str, str] = {}
+        refused(lambda: read.read(real_root, stand_in(applications, [tunnel("b.example.com")]),
+                                  COORDINATES, TOKEN, other_zone_progress),
+                "a record of the zone is not a name in the declared zone")
+        assert other_zone_progress["stage"] == "dns_zone", other_zone_progress
+        # A declaration whose names share a *deeper* suffix than the zone (`x.a.roccho.com`, `rent.a.roccho.com`) takes
+        # `a.roccho.com` as the zone. A record of the zone outside that suffix refuses the read, so an application on
+        # `b.roccho.com` is not classified as outside by a comparison in the wrong zone.
+        deeper = temporary_root({read.VERSA_ROOT.as_posix(): declaration(["x.a.roccho.com"]),
+                                 read.RENT_ROOT.as_posix(): RENT_SOURCE.replace("rent.roccho.com", "rent.a.roccho.com")})
+        try:
+            deeper_progress: dict[str, str] = {}
+            refused(lambda: read.read(deeper, stand_in([app("b.roccho.com")],
+                                                       [tunnel("x.a.roccho.com"), tunnel("rent.a.roccho.com"),
+                                                        record("roccho.com", "MX", "10 mail.roccho.com")]),
+                                      COORDINATES, TOKEN, deeper_progress),
+                    "a record of the zone is not a name in the declared zone")
+            assert deeper_progress["stage"] == "dns_zone", deeper_progress
+            # The limit the guard cannot cover, held by a test so it is a known property rather than a surprise: when
+            # every record of the zone lies inside the deeper suffix, the read compares there, and the application on
+            # `b.roccho.com` is named in outside_the_zone and not compared — and the receipt says it cannot tell.
+            limit = read.read(deeper, stand_in([app("b.roccho.com")],
+                                               [tunnel("x.a.roccho.com"), tunnel("rent.a.roccho.com")]),
+                              COORDINATES, TOKEN, {})
+            assert limit["difference"] == {"published_not_declared": [], "declared_not_published": []}, limit
+            assert limit["published"]["outside_the_zone"] == ["b.roccho.com"], limit["published"]
+            assert any("outside_the_zone" in line for line in limit["not_read"]), limit["not_read"]
+        finally:
+            shutil.rmtree(deeper.parent)
     finally:
         shutil.rmtree(real_root.parent)
+
+    # The zone: the suffix the declaration's names share, so a name has one place in source and the zone is not kept a
+    # second time in a Variable. A declaration in two zones, or of one name only, is refused instead of guessed.
+    assert read.zone_of(["a.roccho.com", "rent.roccho.com"]) == "roccho.com"
+    assert read.zone_of(["roccho.com", "a.roccho.com", "b.c.roccho.com"]) == "roccho.com"
+    refused(lambda: read.zone_of(["a.example.com", "b.other.example"]), "not names in one zone")
+    # One declared name gives itself as the suffix: right for an apex, and for a name that is not one the record check
+    # refuses the read (`dns_zone`) rather than comparing two zones.
+    assert read.zone_of(["roccho.com"]) == "roccho.com"
+    assert read.zone_of(["versa-ssh.roccho.com"]) == "versa-ssh.roccho.com"
+    assert read.in_zone("roccho.com", "roccho.com") and read.in_zone("a.roccho.com", "roccho.com")
+    assert not read.in_zone("pi.roccho.workers.dev", "roccho.com")
+    assert not read.in_zone("evil-roccho.com", "roccho.com")
 
     # The receipt: both directions, and each entrance as the world has it.
     value = read.receipt(["a.roccho.com", "b.roccho.com"], ["a.roccho.com", "c.roccho.com"], ["c.roccho.com"])
@@ -207,11 +262,12 @@ def main() -> None:
     equal = read.receipt(["a.roccho.com"], ["a.roccho.com"], ["a.roccho.com"])
     assert equal["status"] == "GREEN" and equal["difference"] == {"published_not_declared": [], "declared_not_published": []}
     assert equal["effect"] == "NONE" and equal["world_equivalence"] == "NOT_PROVEN"
-    # The one declaration this read cannot see is named there, with why: a receipt that drops it would let a name the
-    # rent root binds at apply read as undeclared without saying so.
-    assert len(equal["not_read"]) == 1, equal["not_read"]
-    not_read = equal["not_read"][0]
-    assert "ingress" in not_read and "one place" in not_read, not_read
+    # The two things this read cannot see are named there, with why: a receipt that dropped the first would let a name
+    # the rent root binds at apply read as undeclared without saying so, and one that dropped the second would let a name
+    # it could not place look like a name it had compared.
+    assert len(equal["not_read"]) == 2, equal["not_read"]
+    assert "ingress" in equal["not_read"][0] and "one place" in equal["not_read"][0], equal["not_read"]
+    assert "outside_the_zone" in equal["not_read"][1], equal["not_read"]
 
     # A refusal names its route and a closed reason as the stage, and never a status, a body or an identifier.
     def status(code: int):
@@ -277,8 +333,9 @@ def main() -> None:
     try:
         progress = {}
         fixture = ["a.roccho.com", "b.roccho.com", "rent.roccho.com"]  # both roots' declarations
-        value = read.read(root, stand_in([app(name) for name in fixture], [tunnel(name) for name in fixture]),
-                          COORDINATES, TOKEN, progress)
+        value = read.read(root, stand_in([app(name) for name in fixture],
+                                         [*[tunnel(name) for name in fixture]]), COORDINATES, TOKEN,
+                          progress)
         assert value["status"] == "GREEN" and progress["stage"] == "complete", value
         assert value["declared"]["sources"] == [read.VERSA_ROOT.as_posix(), read.RENT_ROOT.as_posix()], value["declared"]
         published = read.read(root, stand_in([app("a.roccho.com"), app("g6i3.roccho.com")],
@@ -287,8 +344,8 @@ def main() -> None:
         assert published["difference"] == {"published_not_declared": ["g6i3.roccho.com"],
                                           "declared_not_published": ["b.roccho.com", "rent.roccho.com"]}, published
         # An entrance is what the world has: an Access application without a tunnel record is still an entrance.
-        applications_only = read.read(root, stand_in([app("a.roccho.com"), app("b.roccho.com"), app("d.roccho.com")], []),
-                                      COORDINATES, TOKEN, {})
+        applications_only = read.read(root, stand_in([app("a.roccho.com"), app("b.roccho.com"), app("d.roccho.com")],
+                                                     []), COORDINATES, TOKEN, {})
         assert [row["name"] for row in applications_only["entrances"]] == [
             "a.roccho.com", "b.roccho.com", "d.roccho.com", "rent.roccho.com"], applications_only
     finally:
@@ -316,7 +373,9 @@ def main() -> None:
     previous = {name: os.environ.get(name) for name in slots}
     os.environ.update(dict(zip(slots, (ACCOUNT, ZONE, TOKEN))))
     original_api = jev.default_api
-    jev.default_api = stand_in([app(name) for name in world], [tunnel(name) for name in world])
+    # The world of those three runs: the seven names, as applications and as tunnel records.
+    jev.default_api = stand_in([app(name) for name in world],
+                               [*[tunnel(name) for name in world]])
     try:
         for label, source, declared_now, expected in (
                 ("today", None, today_declared, ["g6i3.roccho.com"]),
@@ -432,7 +491,8 @@ def main() -> None:
     os.environ.update(dict(zip(slots, (ACCOUNT, ZONE, TOKEN))))
     try:
         progress = {}
-        value = jev.versa_ingress_drift(ROOT, api=stand_in([app(name) for name in names], [tunnel(name) for name in names]),
+        value = jev.versa_ingress_drift(ROOT, api=stand_in([app(name) for name in names],
+                                                          [*[tunnel(name) for name in names]]),
                                         progress=progress)
         assert value["status"] == "GREEN" and value["declared"]["names"] == names and progress["stage"] == "complete"
         dumped = json.dumps(value)
