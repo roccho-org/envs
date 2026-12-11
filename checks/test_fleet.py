@@ -2,8 +2,10 @@
 """The fleet's one list: its rows, the names they derive, and that adding a terminal changes no other file."""
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -67,7 +69,42 @@ def written(*values: dict) -> Path:
     return temporary([json.dumps(value, separators=(",", ":")) for value in values])
 
 
+FLEET_ROOT = Path("providers/dev-fleet-cloudflare/main.tf")
+
+
+def validate(tofu: Path) -> None:
+    """The fleet root under the pinned tofu, offline: with no row, and with a place and a client.
+
+    The root reads its list from `../../contracts/fleet.jsonl`, so each run is a copy that keeps both places. `validate`
+    evaluates the list and every derivation over it; a row shape the root cannot take fails here, not at an apply.
+    """
+    environment = {**os.environ, "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9"}
+    for values in ([], [row("probe0"), row("probe0.user", entrances=[], system="nixos"), row("probe1", system="nixos")]):
+        work = Path(tempfile.mkdtemp(prefix="envs-fleet-root-"))
+        try:
+            target = work / FLEET_ROOT
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / FLEET_ROOT, target)
+            (work / fleet.FLEET).parent.mkdir(parents=True)
+            (work / fleet.FLEET).write_text(
+                "".join(json.dumps(value, separators=(",", ":")) + "\n" for value in values), encoding="utf-8")
+            assert len(fleet.rows(work)) == len(values)
+            for arguments in (["init", "-backend=false", "-input=false", "-no-color"], ["validate", "-no-color"]):
+                result = subprocess.run([str(tofu), f"-chdir={target.parent}", *arguments], env=environment,
+                                        capture_output=True, text=True, timeout=600)
+                assert result.returncode == 0, (len(values), arguments[0], result.stdout[-2000:], result.stderr[-2000:])
+        finally:
+            shutil.rmtree(work)
+    print("FLEET_ROOT_VALIDATE=PASS")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tofu", type=Path)
+    arguments = parser.parse_args()
+    if arguments.tofu is not None:
+        validate(arguments.tofu)
+        return
     # No file, an empty file and blank lines are all a fleet of no terminal.
     empty = Path(tempfile.mkdtemp(prefix="envs-fleet-test-"))
     try:
