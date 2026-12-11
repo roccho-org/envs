@@ -32,6 +32,10 @@ SYSTEMS = ("nixos", "windows")
 # The entrances a row may offer. A word here is the second half of a published label, so the set is closed.
 ENTRANCES = ("ssh",)
 MAX_ROWS = 200
+# Where each terminal's seal is published: one ref of this repository, written by the fleet root's entry alone and read by
+# a joining terminal. Its tree is exactly one file per row, named by `sealed_path`. The name is written here and nowhere
+# else: the entry and the join both take it from this reader.
+SEALED_REF = "refs/heads/fleet-sealed"
 # Labels joined by dots, no hyphen: the derived label writes a dot as a hyphen, so two ids never derive the same one.
 ID = re.compile(r"^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$")
 # The public halves, by their exact shapes. An age identity (`AGE-SECRET-KEY-1…`) or a private key block matches neither.
@@ -51,7 +55,7 @@ def require(condition: bool, message: str) -> None:
 def row_of(value: Any, number: int) -> dict[str, Any]:
     where = f"{FLEET.as_posix()}:{number}"
     require(isinstance(value, dict), f"{where}: row is not an object")
-    require(KEYS <= set(value) <= KEYS | {HOST_KEY}, f"{where}: fields differ from {sorted(KEYS)}")
+    require(KEYS <= set(value) <= KEYS | {HOST_KEY}, f"{where}: fields differ from {sorted(KEYS)} (and {HOST_KEY}, declared exactly by a row that offers an entrance)")
     require(value["kind"] == KIND, f"{where}: kind is not {KIND}")
     require(isinstance(value["id"], str) and ID.fullmatch(value["id"]) is not None, f"{where}: id shape is invalid")
     require(value["os"] in SYSTEMS, f"{where}: os is not one of {list(SYSTEMS)}")
@@ -94,6 +98,11 @@ def rows(root: Path) -> list[dict[str, Any]]:
     values = [row["ssh_key"] for row in result] + [row[HOST_KEY] for row in result if HOST_KEY in row]
     require(len(set(values)) == len(values), f"{FLEET.as_posix()}: one key is declared twice")
     return result
+
+
+def sealed_path(identity: str) -> str:
+    """The one file a terminal's seal is, on the sealed ref: its id and nothing of its kind or its place."""
+    return f"{identity}.sops.yaml"
 
 
 def label(identity: str, entrance: str) -> str:

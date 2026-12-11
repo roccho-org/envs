@@ -60,10 +60,17 @@ locals {
   ]
   terminals = { for row in local.rows : row.id => row }
   places    = { for row in local.rows : row.id => row if length(row.entrances) > 0 }
-  # One entry per published label. The label is adapters/fleet.py's: `<id>-<entrance>`, a dot in the id as a hyphen.
+  # The label a row publishes for an entrance. It is adapters/fleet.py's — `<id>-<entrance>`, a dot in the id as a
+  # hyphen — and it is derived here and nowhere else in this root.
+  labels = {
+    for row in local.rows : row.id => {
+      for entrance in row.entrances : entrance => "${replace(row.id, ".", "-")}-${entrance}"
+    }
+  }
+  # One entry per published label.
   entrances = merge([
     for row in local.rows : {
-      for entrance in row.entrances : "${replace(row.id, ".", "-")}-${entrance}" => {
+      for entrance in row.entrances : local.labels[row.id][entrance] => {
         id       = row.id
         entrance = entrance
         os       = row.os
@@ -94,7 +101,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "place" {
     ingress = concat(
       [
         for entrance in each.value.entrances : {
-          hostname = "${replace(each.key, ".", "-")}-${entrance}.${var.zone}"
+          hostname = "${local.labels[each.key][entrance]}.${var.zone}"
           service  = local.origins[entrance][each.value.os]
         }
       ],
@@ -155,7 +162,7 @@ data "cloudflare_zero_trust_tunnel_cloudflared_token" "place" {
 output "terminals" {
   value = {
     for id, row in local.terminals : id => {
-      names     = [for entrance in row.entrances : "${replace(id, ".", "-")}-${entrance}.${var.zone}"]
+      names     = [for entrance in row.entrances : "${local.labels[id][entrance]}.${var.zone}"]
       tunnel_id = contains(keys(local.places), id) ? cloudflare_zero_trust_tunnel_cloudflared.place[id].id : null
     }
   }

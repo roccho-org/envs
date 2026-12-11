@@ -54,6 +54,9 @@ jobs:
       - name: Test the fleet's one list
         run: python3 checks/test_fleet.py
 
+      - name: Test the fleet root entry
+        run: python3 checks/test_fleet_root.py
+
       # TEMPORARY: the one-time rent Secret relocation entry's guards, inputs and receipt (retired with it).
       - name: Test rent Secret relocation guards
         run: python3 checks/test_relocate_rent_secrets.py
@@ -901,6 +904,14 @@ jobs:
           set -euo pipefail
           tool="$RUNNER_TEMP/envs-effect/bin"
           "$tool/python3" -I checks/test_versa_root.py --tools "$tool" --age-keygen "$RUNNER_TEMP/check-age/bin/age-keygen"
+
+      # The closure git and sops on a local repository: each row's seal opened only by its own throwaway identity, and
+      # the sealed ref created empty, then exactly one file per row, each commit on the tip before it.
+      - name: Real seals and sealed ref for the fleet root
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/envs-effect/bin"
+          "$tool/python3" -I checks/test_fleet_root.py --tools "$tool" --age-keygen "$RUNNER_TEMP/check-age/bin/age-keygen"
 
       # NOT CHECKED HERE (since resources became private): the composition of the pinned resources Pi resolver with this
       # commit's Go binding (agent-opencode-go-source-composition: missing/stale/stale-binding/different/uncomposed/OID

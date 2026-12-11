@@ -166,6 +166,20 @@ ZONE_READ_KEY = "SOPS_AGE_KEY"
 # several separated by commas or newlines (LF or CRLF). Each entry is trimmed and must be one plain ASCII address: a
 # local part of atext and dots, exactly one "@", and a domain of two or more letter/digit/hyphen labels. An empty entry
 # (a stray separator, a blank line or a trailing newline), an invalid entry or a case-insensitive duplicate is RED.
+# The fleet root (providers/dev-fleet-cloudflare): one root for every terminal of contracts/fleet.jsonl. It applies with
+# the dev-projection environment's Cloudflare token, state passphrase and token lifetime (the values the versa root
+# already declares, not second ones), on its own state path and under its own key name. It has no envelope in this tree
+# and no recipient input: each terminal's seal is addressed to the recipient that terminal's own row declares, and is
+# published on the fleet's sealed ref (the name is the fleet reader's, `adapters/fleet.py`).
+FLEET_PLANE = "dev.fleet-root"
+FLEET_CONFIG = Path("providers/dev-fleet-cloudflare/main.tf")
+FLEET_SECRETS = ("VERSA_CLOUDFLARE_API_TOKEN", "VERSA_STATE_PASSPHRASE")
+FLEET_ROOT_KEY = "kf"
+FLEET_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-fleet-cloudflare.json",
+                       "lock_ref": "refs/heads/locks/state/dev-fleet-cloudflare.json"}
+# What a seal holds: the terminal's own Access service token, and its Tunnel's token exactly when it offers an entrance.
+FLEET_KEYS = ("FLEET_ACCESS_CLIENT_ID", "FLEET_ACCESS_CLIENT_SECRET")
+FLEET_TUNNEL_KEY = "FLEET_TUNNEL_TOKEN"
 VERSA_EMAILS = "VERSA_ACCESS_EMAILS"
 VERSA_EMAIL_SEPARATOR = re.compile(r"\r\n|[,\n]")
 VERSA_EMAIL = re.compile(r"(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
@@ -873,6 +887,18 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             ),
             "state_backend": ZONE_READ_STATE_BACKEND,
         },
+        # The fleet root reads what the versa root already declares in the same Environment — the Cloudflare token, the
+        # state passphrase, the two shared coordinates and the service token lifetime — and nothing of its own: adding a
+        # terminal places no Secret and no Variable. It has no recipient input; a seal's recipient is its row's.
+        FLEET_PLANE: {
+            "required_secrets": entries(*((name, "opaque", "persistent") for name in FLEET_SECRETS)),
+            "required_variables": entries(
+                ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
+                ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
+                ("VERSA_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
+            ),
+            "state_backend": FLEET_STATE_BACKEND,
+        },
         LINODE_READ_PLANE: {
             "required_secrets": entries(("LINODE_API_TOKEN", "opaque", "persistent")),
             "required_variables": entries(),
@@ -924,7 +950,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     boundary = index(root / BOUNDARY)
 
     require(set(envs) == {
-        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, CC_PI_W_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, LINODE_READ_PLANE, INGRESS_READ_PLANE,
+        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, CC_PI_W_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE, LINODE_READ_PLANE, INGRESS_READ_PLANE,
         "stg.projection", "stg.runtime", "prd.projection", "prd.runtime",
         "voice-ui.dev", "voice-ui.stg", "voice-ui.prd",
     }, "environment set differs")
@@ -946,7 +972,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
         if row["kind"] != "envs.secretPlane.v1":
             continue
         declared = inputs.get(identity, {})
-        extra = {"state_backend"} if identity in (ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE) else set()
+        extra = {"state_backend"} if identity in (ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE) else set()
         require(set(row) == SECRET_PLANE_KEYS | set(declared) | extra, f"{identity} fields differ")
         require((row["github_environment"] is not None) == bool(declared), f"{identity} required inputs differ")
         for group, entries in declared.items():
@@ -1051,6 +1077,21 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     require(issuing["github_environment"] == "dev-projection" and issuing["owner"] == "envs"
             and issuing["source_kind"] == "provider_issued" and issuing["target_kind"] == "token_root"
             and issuing["state_backend"] == ZONE_READ_STATE_BACKEND, f"{ZONE_READ_PLANE} plane differs")
+
+    # The fleet root: its own state path on the same ref, and no envelope in this tree (its seals are on the sealed
+    # ref, one per row), so the plane's row never changes with an apply and no handoff follows one.
+    fleet = envs[FLEET_PLANE]
+    require(fleet["github_environment"] == "dev-projection" and fleet["owner"] == "envs"
+            and fleet["source_kind"] == "provider_issued" and fleet["target_kind"] == "sealed_ref"
+            and fleet["state_backend"] == FLEET_STATE_BACKEND
+            and fleet["active_github_environment"] is None and fleet["migration_state"] == "NOT_CONFIGURED",
+            f"{FLEET_PLANE} plane differs")
+    paths = [(row["state_backend"]["repository"], row["state_backend"]["ref"], row["state_backend"]["state_path"])
+             for row in envs.values() if "state_backend" in row]
+    require(len(set(paths)) == len(paths)
+            and all(row["state_backend"]["lock_ref"] == "refs/heads/locks/" + row["state_backend"]["state_path"]
+                    for row in envs.values() if "state_backend" in row),
+            "two planes share one state path, or a plane's lock is not its own path's")
 
     for read_plane in (LINODE_READ_PLANE, INGRESS_READ_PLANE):
         plane = envs[read_plane]
@@ -1329,7 +1370,8 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
         # CLOUDFLARE_ACCOUNT_ID Variable reads that one value. Its home in the tree (the closed binding, the Worker's
         # receipt and the adapter's own declaration of the target) is the value's, not one plane's privilege: a plane
         # that took the shared Variable without this refused the tree the Environment really holds, at gate.
-        if plane in (WORKER_GO_PLANE, VERSA_PLANE, ZONE_READ_PLANE) and entry["name"] == "CLOUDFLARE_ACCOUNT_ID":
+        if (plane in (WORKER_GO_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE)
+                and entry["name"] == "CLOUDFLARE_ACCOUNT_ID"):
             require_input(progress, plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"],
                           entry["name"], "target", "OpenCode Worker account differs")
             allowed_paths = (BINDINGS.as_posix(), WORKER_GO_HANDOFF.as_posix(), "adapters/jev_api.py")
@@ -2447,6 +2489,154 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     return seal_versa_output(root, tools, value, inputs[VERSA_RECIPIENT], str(home), runner, progress)
 
 
+def validate_fleet_ciphertext(data: bytes, values: Sequence[bytes] | None, recipient: str, keys: Sequence[str]) -> None:
+    for index, key in enumerate(keys):
+        validate_ciphertext(data, None if values is None else values[index], [recipient], key=key)
+    text = data.decode("utf-8", errors="strict")
+    require(len(RECIPIENT_METADATA.findall(text)) == 1, "a fleet seal must have exactly one recipient")
+    require(set(re.findall(r"(?m)^([^\s#][^:]*):", text)) == {*keys, "sops"}, "a fleet seal's fields differ")
+
+
+def seal_fleet_output(root: Path, tools: Mapping[str, str], rows: Sequence[Mapping[str, Any]], value: Mapping[str, Any],
+                      home: str, runner: Runner) -> dict[str, bytes]:
+    """One seal per row, each for the one recipient its own row declares, and every one made before any is published.
+
+    A terminal that offers an entrance gets its Tunnel's token beside its Access service token; one that offers none has
+    no such field, and an output that says otherwise is refused. The values stay in this process and reach sops on stdin.
+    """
+    require(set(value) == {row["id"] for row in rows}, "root output is not one entry per row")
+    sealed: dict[str, bytes] = {}
+    for row in rows:
+        entry = value[row["id"]]
+        client_id, secret = client_pair(entry, root)
+        token = entry["tunnel_token"]
+        if row["entrances"]:
+            require(isinstance(token, str) and TUNNEL_TOKEN.fullmatch(token) is not None,
+                    "root output has no valid tunnel token for a terminal that offers an entrance")
+            reject_live_values(root, "fleet tunnel token", [token])
+            keys, values = (*FLEET_KEYS, FLEET_TUNNEL_KEY), (client_id, secret, token)
+        else:
+            require(token is None, "root output holds a tunnel token for a terminal that offers no entrance")
+            keys, values = FLEET_KEYS, (client_id, secret)
+        payload = json.dumps(dict(zip(keys, values)), separators=(",", ":")).encode() + b"\n"
+        data = run_checked([tools["sops"], "--encrypt", "--input-type", "json", "--output-type", "yaml", "/dev/stdin"],
+                           input_data=payload,
+                           env=clean_env(tools, {"SOPS_AGE_RECIPIENTS": row["recipient"], "HOME": home}),
+                           runner=runner, label="SOPS encryption").stdout
+        validate_fleet_ciphertext(data, [item.encode() for item in values], row["recipient"], keys)
+        sealed[row["id"]] = data
+    return sealed
+
+
+def publish_fleet_seals(root: Path, tools: Mapping[str, str], runner: Runner, home: Path, ref: str,
+                        files: Mapping[str, bytes]) -> dict[str, Any]:
+    """The sealed ref's next commit: its tree is exactly `files`, its one parent is the ref's tip, and the push is leased.
+
+    The tree is built whole from this run's seals, so a row that was removed leaves no file and a file never outlives its
+    row. A first run has no parent and creates the ref with a create-only push; a later one names the tip it read as its
+    parent and pushes only onto that tip, so a concurrent run wins and this one refuses. Git uses the checkout's workflow
+    credential, as the state ref's creation does.
+    """
+    url = state_repository(FLEET_STATE_BACKEND)
+    env = clean_env(tools, {"HOME": str(home), **STATE_REF_AUTHOR})
+    git = [tools["git"], "-C", str(root)]
+
+    def one(label: str, *args: str, input_data: bytes | None = None) -> str:
+        value = run_checked([*git, *args], input_data=input_data, env=env, runner=runner,
+                            label=label).stdout.decode("ascii", "replace").strip()
+        require(SHA40.fullmatch(value) is not None, f"{label} is UNKNOWN")
+        return value
+
+    probe = runner([*git, "ls-remote", "--exit-code", url, ref], None, env)
+    tip = ""
+    if probe.returncode == 0:
+        run_checked([*git, "fetch", "--quiet", "--no-tags", url, ref], env=env, runner=runner, label="sealed ref fetch")
+        tip = one("sealed ref tip", "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+    else:
+        require(probe.returncode == 2, "sealed ref is UNKNOWN")
+    listing = b""
+    for name in sorted(files):
+        blob = one("seal blob", "hash-object", "-w", "--stdin", input_data=files[name])
+        listing += f"100644 blob {blob}\t{name}\n".encode()
+    tree = one("seal tree", "mktree", input_data=listing)
+    commit = one("seal commit", "commit-tree", tree, *(["-p", tip] if tip else []), "-m", ref.rsplit("/", 1)[1])
+    run_checked([*git, "push", f"--force-with-lease={ref}:{tip}", url, f"{commit}:{ref}"], env=env, runner=runner,
+                label="sealed ref push")
+    return {"commit": commit, "parent": tip or None}
+
+
+def fleet_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
+               local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
+               progress: dict[str, str] | None = None) -> dict[str, Any]:
+    """Applies the fleet root for the rows of this revision and publishes one seal per row on the sealed ref.
+
+    One bounded operation for any number of terminals: standard OpenTofu applies `providers/dev-fleet-cloudflare` on its
+    own encrypted, locked state path; its sensitive credentials output stays in memory; every row's entry is sealed for
+    that row's recipient; and the seals replace the sealed ref's tree in one commit. Nothing in this tree is written, so
+    no handoff follows. A rerun converges on the same state and seals again; no destroy, import, unlock or retry. A
+    failure before the push changes nothing outside the state; `progress` names the stage, and the refused input.
+    """
+    progress = {} if progress is None else progress
+    progress["stage"] = "contracts"
+    contracts = validate_contracts(root)
+    progress["stage"] = "toolchain"
+    tools = toolchain(root)
+    # The rows and the zone their names are in, read where the ingress read reads them: the one list, and the suffix the
+    # declared names share. A row that is not a fleet row stops here, before any input is read.
+    progress["stage"] = "rows"
+    fleet, ingress = source_module("fleet"), source_module("versa_ingress_read")
+    try:
+        rows = fleet.rows(root)
+        zone = ingress.zone_of(ingress.declared(root)[1])
+    except ValueError:
+        raise EnvsError("the fleet's rows are not a declaration") from None
+    progress["stage"] = "gate"
+    inputs = gate(root, contracts, FLEET_PLANE, progress=progress)
+    require_input(progress, ROOT_PASSPHRASE.fullmatch(inputs["VERSA_STATE_PASSPHRASE"]) is not None,
+                  "VERSA_STATE_PASSPHRASE", "shape", f"{FLEET_PLANE}: VERSA_STATE_PASSPHRASE is not 64 lowercase hex")
+    require_input(progress, BEARER.fullmatch(inputs["VERSA_CLOUDFLARE_API_TOKEN"]) is not None,
+                  "VERSA_CLOUDFLARE_API_TOKEN", "shape", f"{FLEET_PLANE}: VERSA_CLOUDFLARE_API_TOKEN is not a token")
+    for name in FLEET_SECRETS:
+        reject_live_values(root, name, [inputs[name]], progress=progress)
+    token = root_ref_principal(root, progress=progress)
+    # The root reads its list from `../../contracts/fleet.jsonl`, so the scratch keeps both places and nothing else.
+    home, scratch = root_scratch("envs-fleet-root-")
+    work = (scratch / FLEET_CONFIG).parent
+    work.mkdir(parents=True)
+    (work / FLEET_CONFIG.name).write_bytes((root / FLEET_CONFIG).read_bytes())
+    (scratch / fleet.FLEET).parent.mkdir(parents=True)
+    (scratch / fleet.FLEET).write_bytes((root / fleet.FLEET).read_bytes() if (root / fleet.FLEET).is_file() else b"")
+    env = clean_env(tools, {
+        "CLOUDFLARE_API_TOKEN": inputs["VERSA_CLOUDFLARE_API_TOKEN"],
+        "TF_ENCRYPTION": encryption_config(FLEET_ROOT_KEY, inputs["VERSA_STATE_PASSPHRASE"]),
+        "TF_VAR_account_id": inputs["CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
+        "TF_VAR_zone": zone, "TF_VAR_service_token_duration": inputs["VERSA_SERVICE_TOKEN_DURATION"],
+        "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
+    })
+    progress["stage"] = "state_ref"
+    ensure_state_ref(root, tools, runner, home, FLEET_STATE_BACKEND)
+    progress["stage"] = "backend"
+    process, url, _ = start_root_backend(tools, home, token, spawn, local_get, sleep, FLEET_STATE_BACKEND)
+    try:
+        progress["stage"] = "init"
+        tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=true", *root_backend_config(url))
+        progress["stage"] = "apply"
+        tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true")
+        progress["stage"] = "output"
+        value = output(tools, work, env, runner, "credentials", [row["id"] for row in rows])
+    finally:
+        stop(process)
+    progress["stage"] = "seal"
+    sealed = seal_fleet_output(root, tools, rows, value, str(home), runner)
+    progress["stage"] = "publish"
+    published = publish_fleet_seals(root, tools, runner, home, fleet.SEALED_REF,
+                                    {fleet.sealed_path(identity): data for identity, data in sealed.items()})
+    return {"kind": "envs.fleetRootResult.v1", "status": "PASS", "sealed_ref": fleet.SEALED_REF,
+            "sealed": sorted(sealed), "recipients_per_seal": 1, "commit": published["commit"],
+            "parent": published["parent"], "state_ref": FLEET_STATE_BACKEND["ref"],
+            "target_apply": "NOT_RUN", "client_access": "UNPROVED"}
+
+
 # One bounded Cloudflare inventory page holds at most this many items; the route asks for exactly this page size.
 ROOT_CLOUDFLARE_PAGE = 50
 # Closed HTTP reasons; every other non-200 status is http_other. The number itself never leaves.
@@ -3216,6 +3406,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Applies the small root that issues the read's token and seals it into its own envelope (design plan §3 段 0, (0b)).
     # Run by the issuing dispatch alone, with the issuer token placed for that dispatch.
     sub.add_parser("versa-zone-read-token")
+    # Applies the fleet root for the rows of this revision and publishes one seal per row on the sealed ref.
+    sub.add_parser("fleet-root")
     # The versa root's ingress read (R1), read-only: the zone's entrances against the root's own declaration.
     ingress_parser = sub.add_parser("versa-ingress-drift")
     ingress_parser.add_argument("--output", type=Path)
@@ -3326,6 +3518,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else:
                     refused = ""
                 print(f"VERSA_ZONE_READ_TOKEN=RED: {kind} at {progress.get('stage', 'gate')}{refused}", file=sys.stderr)
+                return 1
+            print(json.dumps(result, indent=2, sort_keys=True))
+        elif args.command == "fleet-root":
+            # The same closed line: a kind, a stage and, for a refused input, its declared name and one closed reason.
+            progress = {}
+            try:
+                result = fleet_root(root, progress=progress)
+            except Exception as exc:
+                kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
+                refused = f": {progress['input']} {progress['reason']}" if "input" in progress else ""
+                print(f"FLEET_ROOT=RED: {kind} at {progress.get('stage', 'contracts')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "versa-ingress-drift":
