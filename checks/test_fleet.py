@@ -258,16 +258,20 @@ def main() -> None:
         assert joined == sorted(names + [f"{new_place}-ssh.{zone}"])
         # The same rows under every plain step of check: a test that pins this tree's declaration to today's rows would
         # make the next terminal a change to that test, and this is where it fails. This file is left out (it would copy
-        # the copy), and so is the checker's own fixture suite, which is about the checker and not about the tree.
+        # the copy). The checker's own fixture suite is held to the result it has on this tree: a row must not change it.
         check = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
         steps = sorted({line.split()[-1] for line in check.splitlines()
                         if line.startswith("        run: python3 checks/test_") and len(line.split()) == 3})
         assert "checks/test_versa_ingress_read.py" in steps and "checks/test_fleet.py" in steps, steps
         for step in steps:
-            if step in ("checks/test_fleet.py", "checks/test_repository.py"):
+            if step == "checks/test_fleet.py":
                 continue
-            result = subprocess.run([sys.executable, step], cwd=copy, capture_output=True, text=True, timeout=600)
-            assert result.returncode == 0, (step, result.stdout[-2000:], result.stderr[-2000:])
+            result = subprocess.run([sys.executable, step], cwd=copy, capture_output=True, text=True, timeout=1800)
+            expected = 0
+            if step == "checks/test_repository.py":
+                expected = subprocess.run([sys.executable, step], cwd=ROOT, capture_output=True, text=True,
+                                          timeout=1800).returncode
+            assert result.returncode == expected, (step, expected, result.stdout[-2000:], result.stderr[-2000:])
         # A row the reader refuses is refused by the read and by the inspection, not skipped.
         with (copy / fleet.FLEET).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({**row("probe.bad"), "os": "linux"}, separators=(",", ":")) + "\n")

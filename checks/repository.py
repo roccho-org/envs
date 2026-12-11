@@ -20,6 +20,7 @@ REQUIRED_FILES = {
     ".github/workflows/project-dev-jev-api.yml",
     ".github/workflows/project-dev-rent-tunnel.yml",
     ".github/workflows/project-dev-versa-tunnel.yml",
+    ".github/workflows/project-dev-fleet.yml",
     ".github/workflows/probe-dev-linode-read.yml",
     ".github/workflows/probe-dev-mail-routing.yml",
     ".github/workflows/operate-dev-mail-routing.yml",
@@ -42,6 +43,7 @@ REQUIRED_FILES = {
     "checks/test_jev_api.py",
     "checks/test_calendar_pages.py",
     "checks/test_fleet.py",
+    "checks/test_fleet_root.py",
     "checks/test_linode_read_probe.py",
     "checks/test_mail_routing_read.py",
     "checks/test_mail_routing_root.py",
@@ -165,6 +167,7 @@ EFFECT_WORKFLOWS = {
     # The rent workflow applies the persistent root; the standalone rent-tunnel GET stays an entry without a workflow.
     "project-dev-rent-tunnel.yml": "dev.rent-root",
     "project-dev-versa-tunnel.yml": "dev.versa-root",
+    "project-dev-fleet.yml": "dev.fleet-root",
     "probe-dev-linode-read.yml": "dev.linode-read-probe",
     "probe-dev-mail-routing.yml": "dev.projection",
 }
@@ -172,10 +175,14 @@ RENT_CONFIG = "providers/dev-rent-cloudflare/main.tf"
 FLEET_CONFIG = "providers/dev-fleet-cloudflare/main.tf"
 # The fleet root is validated where its list is: the pinned tofu, with no row and with a place and a client.
 FLEET_VALIDATE = '"$tool/python3" -I checks/test_fleet.py --tofu "$tool/tofu"'
+FLEET_WORKFLOW = "project-dev-fleet.yml"
+FLEET_ROUNDTRIP = ('"$tool/python3" -I checks/test_fleet_root.py --tools "$tool"'
+                   ' --age-keygen "$RUNNER_TEMP/check-age/bin/age-keygen"')
 # What the fleet root may be made of. Each resource is derived from the rows; none is written per terminal.
 FLEET_DERIVATIONS = (
     'for line in split("\\n", file("${path.module}/../../contracts/fleet.jsonl")) : jsondecode(line)',
-    'for entrance in row.entrances : "${replace(row.id, ".", "-")}-${entrance}" => {',
+    'for entrance in row.entrances : entrance => "${replace(row.id, ".", "-")}-${entrance}"',
+    'for entrance in row.entrances : local.labels[row.id][entrance] => {',
     'resource "cloudflare_zero_trust_tunnel_cloudflared" "place" {\n  for_each   = local.places\n',
     'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "place" {\n  for_each   = local.places\n',
     'resource "cloudflare_dns_record" "entrance" {\n  for_each   = local.entrances\n'
@@ -1062,7 +1069,7 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
         require("\n  push:" not in text and "\n  pull_request:" not in text, f"{name}: automatic effect trigger")
         require(f"environment: {row['github_environment']}" in text, f"{name}: static Environment differs")
         expected_repo = "roccho-org/envs" if name in {"author-dev-jev-api.yml", "probe-dev-mail-routing.yml", "project-dev-rent-tunnel.yml",
-                                                      "project-dev-versa-tunnel.yml"} else "roccho-dev/envs"
+                                                      "project-dev-versa-tunnel.yml", FLEET_WORKFLOW} else "roccho-dev/envs"
         require(f"github.repository == '{expected_repo}'" in text, f"{name}: repository guard missing")
         require("github.ref_name == 'proposals'" in text or "github.ref == 'refs/heads/proposals'" in text,
                 f"{name}: canonical ref guard missing")
@@ -1964,6 +1971,42 @@ def check_fleet(root: Path, check: str) -> None:
                     for block in re.findall(r"(?ms)^    [a-z]+ = \{\n(.*?)^    \}\n", origins.group(1))),
             "the fleet root's origins do not cover every entrance word and operating system the reader admits")
     require(check.count(FLEET_VALIDATE) == 1, "check does not validate the fleet root with the pinned tofu")
+    # The label is derived once in the root: every other place reads `local.labels`.
+    require(code.count("replace(") == 1, "the fleet root derives its label in more than one place")
+    # The entry that applies the root: one job, one dispatch by the native caller on the accepted SHA, gated before the
+    # plane's Environment; its one effect step is `fleet-root`, the only step that holds the workflow token, and it maps
+    # every input the plane declares. The entry alone writes a ref: no step runs git, pushes a branch or hands off a
+    # file, because an apply changes nothing in the tree.
+    workflow = (root / ".github/workflows" / FLEET_WORKFLOW).read_text(encoding="utf-8")
+    plane = next(json.loads(line) for line in (root / "contracts/environments.jsonl").read_text(encoding="utf-8").splitlines()
+                 if '"id":"dev.fleet-root"' in line)
+    jobs = workflow[workflow.index("\njobs:\n"):]
+    step = f"        run: '{EFFECT_ENTRY} fleet-root'\n"
+    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", jobs) == ["project"]
+            and jobs.count(RELOCATION_GATE) == 1
+            and jobs.find(RELOCATION_GATE) < jobs.find("    runs-on:") < jobs.find(f"    environment: {plane['github_environment']}\n")
+            and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", workflow)) == {"expected_source_sha"}
+            and workflow.count(step) == 1 and workflow.count(EFFECT_ENTRY) == 2
+            and jobs.count("GITHUB_TOKEN") == 1 and "          GITHUB_TOKEN: ${{ github.token }}\n" in jobs
+            and jobs.find("GITHUB_TOKEN") < jobs.find(step) and workflow.endswith(step),
+            "the fleet workflow must gate the native caller before its Environment and run only fleet-root")
+    require({name for _, name in declared_inputs(plane)} <= set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", jobs)),
+            "the fleet apply must map every input its plane declares")
+    require("schedule:" not in workflow and "tool/git" not in workflow and "git push" not in workflow
+            and "ciphertexts/" not in workflow and "\npermissions:\n  actions: read\n  contents: write\n" in workflow,
+            "the fleet workflow must be one dispatch whose entry alone writes a ref")
+    require("run: python3 checks/test_fleet_root.py\n" in check and check.count(FLEET_ROUNDTRIP) == 1,
+            "check does not test the fleet root's entry and its real seals")
+    # The sealed ref's name is the reader's: the entry and a joining terminal take it from there, so it is written once.
+    sealed = fleet.SEALED_REF.rsplit("/", 1)[1]
+    require(fleet.SEALED_REF.startswith("refs/heads/") and "/" not in sealed
+            and fleet.SEALED_REF not in (plane["state_backend"]["ref"], "refs/heads/proposals"),
+            "the fleet's sealed ref is not a branch of its own")
+    for path in relative_files(root):
+        if path.startswith((".git/", ".worktrees/")) or path == "adapters/fleet.py":
+            continue
+        require(sealed.encode() not in (root / path).read_bytes(),
+                f"{path} writes the sealed ref's name a second time")
 
 
 def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = False) -> dict[str, Any]:
