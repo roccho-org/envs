@@ -117,12 +117,14 @@ function Invoke-Tool([string]$Exe, [string]$Arguments, [hashtable]$Environment =
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
-    foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Environment[$name] }
+    foreach ($name in $Environment.Keys) {
+        if ($null -eq $Environment[$name]) { $info.EnvironmentVariables.Remove($name) } else { $info.EnvironmentVariables[$name] = $Environment[$name] }
+    }
     $child = [Diagnostics.Process]::Start($info)
     try { $child.StandardInput.Close() } catch { }
     $dropped = $child.StandardError.ReadToEndAsync()
     $text = $child.StandardOutput.ReadToEnd()
-    if (-not $child.WaitForExit(120000)) { try { $child.Kill() } catch { }; Stop-Join 'a pinned tool did not finish' }
+    if (-not $child.WaitForExit(120000)) { try { $child.Kill() } catch { }; throw [TimeoutException]::new('join: a pinned tool did not finish; nothing changed') }
     $null = $dropped.Result
     if ($child.ExitCode -ne 0) { Stop-Join 'a pinned tool failed' }
     return $text
@@ -198,8 +200,11 @@ function Open-Seal($Settings, [string]$Dir, [string]$File, [bool]$Entered) {
     $sops = Get-Binary $Settings 'sops' $Dir
     $retire = 'retire it (remove the row, apply, remove this directory) and join again'
     try {
-        $text = Invoke-Tool $sops ('--decrypt --input-type yaml --output-type json "' + $File + '"') @{ SOPS_AGE_KEY_FILE = (Join-Path $Dir 'identity.age') }
+        $text = Invoke-Tool $sops ('--decrypt --input-type yaml --output-type json "' + $File + '"') @{ SOPS_AGE_KEY_FILE = (Join-Path $Dir 'identity.age'); SOPS_AGE_KEY = $null; SOPS_AGE_KEY_CMD = $null }
         $held = ConvertFrom-Json $text
+    } catch [TimeoutException] {
+        # Not finishing says nothing about the seal or the keys: the terminal is not told to retire.
+        throw
     } catch {
         Stop-Join ('the seal of this id is not one this terminal opens; ' + $retire)
     }
@@ -293,8 +298,9 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
         $null = Open-Seal $settings $dir $next $entered
         if ((Test-Path -LiteralPath $copy -PathType Leaf) -and [IO.File]::ReadAllText($copy) -ceq $sealed) {
             Remove-Item -LiteralPath $next -Force
+        } elseif (Test-Path -LiteralPath $copy -PathType Leaf) {
+            [IO.File]::Replace($next, $copy, [NullString]::Value)
         } else {
-            if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy -Force }
             [IO.File]::Move($next, $copy)
         }
     } catch {
@@ -310,7 +316,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($null -ne $result.Row) { [Console]::Out.Write($result.Row + "`n") }
         [Console]::Error.WriteLine('join: ' + $result.Note + '.')
         exit 0
-    } catch [InvalidOperationException] {
+    } catch [InvalidOperationException], [TimeoutException] {
         [Console]::Error.WriteLine($_.Exception.Message + '.')
         exit 2
     } catch {

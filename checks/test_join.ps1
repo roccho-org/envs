@@ -198,7 +198,10 @@ try {
     Set-Site $sealFile (New-Seal $all[0..1] $shape.recipient)
     Refused { Invoke-Probe 'probe0' $false } 'does not hold what its row asks for' 'a place''s seal without a tunnel token'
     Check (-not (Test-Path -LiteralPath (Join-Path $dir 'sealed')) -and -not (Test-Path -LiteralPath (Join-Path $dir 'sealed.next'))) 'a refused seal was kept'
-    # This terminal's seal: kept as its sealed bytes, opened, held to the row. Again: nothing changes.
+    # This terminal's seal: kept as its sealed bytes, opened, held to the row. Again: nothing changes. It is opened by
+    # this terminal's own identity and no other the environment may offer.
+    $env:SOPS_AGE_KEY_FILE = $strangerKey
+    $env:SOPS_AGE_KEY = 'AGE-SECRET-KEY-1' + ('Q' * 58)
     $good = New-Seal $all $shape.recipient
     Set-Site $sealFile $good
     Check ((Invoke-Probe 'probe0' $false).State -ceq 'sealed') 'a seal for this terminal is not sealed'
@@ -207,6 +210,10 @@ try {
     Check ((Invoke-Probe 'probe0' $false).State -ceq 'sealed' -and (Tree) -ceq $kept) 'a second run on the same seal changed something'
     $opened = Open-Seal (Read-Settings $real) $dir (Join-Path $dir 'sealed') $true
     Check ($opened.FLEET_TUNNEL_TOKEN -ceq $values.FLEET_TUNNEL_TOKEN -and $opened.FLEET_ACCESS_CLIENT_SECRET -ceq $values.FLEET_ACCESS_CLIENT_SECRET) 'the seal does not open to what was sealed'
+    # With the environment's identity the stranger's and this terminal's own left out, the same seal does not open: the
+    # join's child is given this terminal's identity alone.
+    Refused { $null = Invoke-Tool $sops ('--decrypt --input-type yaml --output-type json "' + (Join-Path $dir 'sealed') + '"') } 'a pinned tool failed' 'the seal opened by an identity of the environment'
+    Remove-Item Env:SOPS_AGE_KEY_FILE, Env:SOPS_AGE_KEY
     # A client's row and seal: two fields, and a third is refused.
     Set-Site $listFile ($first.Row + "`n")
     Refused { Invoke-Probe 'probe0' $false } 'does not hold what its row asks for' 'a client''s seal with a tunnel token'
@@ -223,9 +230,9 @@ try {
 
     # The pinned connector takes its tokens from its environment, as the join will give them: never an argument.
     $cloudflared = Get-Binary (Read-Settings $real) 'cloudflared' $spare
-    Check ((Invoke-Tool $cloudflared 'tunnel run --help').Contains('TUNNEL_TOKEN')) 'the pinned connector does not read its token from its environment'
+    Check ((Invoke-Tool $cloudflared 'tunnel run --help') -cmatch 'TUNNEL_TOKEN(?![A-Z_])') 'the pinned connector does not read its token from its environment'
     $help = Invoke-Tool $cloudflared 'access ssh --help'
-    Check ($help.Contains('TUNNEL_SERVICE_TOKEN_ID') -and $help.Contains('TUNNEL_SERVICE_TOKEN_SECRET')) 'the pinned connector does not read a service token from its environment'
+    Check ($help -cmatch 'TUNNEL_SERVICE_TOKEN_ID(?![A-Z_])' -and $help -cmatch 'TUNNEL_SERVICE_TOKEN_SECRET(?![A-Z_])') 'the pinned connector does not read a service token from its environment'
     # Nothing said holds a private key.
     $spoken = $script:said.ToString()
     foreach ($name in 'identity.age', 'enter', 'host') {
