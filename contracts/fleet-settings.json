@@ -1,5 +1,28 @@
 {
   "kind": "envs.fleetSettings.v1",
+  "binaries": {
+    "windows": {
+      "age": {
+        "sha256": "f48d8f8f9ebe903ab5027ed067652f2cc1db94bc206976430133b905dcd8e8c7",
+        "url": "https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-windows-amd64.zip"
+      },
+      "cloudflared": {
+        "sha256": "5253e66f1f493c4e13539749f1aa86fd0c61e3072900fec29a44ba046a6d97e2",
+        "url": "https://github.com/cloudflare/cloudflared/releases/download/2026.6.1/cloudflared-windows-amd64.exe"
+      },
+      "openssh": {
+        "sha256": "b67ff8becd203502190ec42ac7787c24c2cd3325ed7700485fe7a1c83d2a7957",
+        "url": "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/OpenSSH-Win64.zip"
+      },
+      "sops": {
+        "sha256": "cb6fec76e23cb4ac56771ac38472b0fe1ba79a849bf2200aeda7c9467a045b7b",
+        "url": "https://github.com/getsops/sops/releases/download/v3.13.2/sops-v3.13.2.amd64.exe"
+      }
+    }
+  },
+  "join": {
+    "dir": "envs-fleet"
+  },
   "origins": {
     "ssh": {
       "nixos": 22,

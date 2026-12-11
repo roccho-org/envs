@@ -36,6 +36,7 @@ REQUIRED_FILES = {
     "adapters/fleet.py",
     "adapters/mail_routing_read.py",
     "adapters/mail_routing_root.py",
+    "adapters/join.ps1",
     "adapters/place.ps1",
     "adapters/rent-receive.sh",
     "adapters/versa_ingress_read.py",
@@ -44,6 +45,7 @@ REQUIRED_FILES = {
     "checks/test_calendar_pages.py",
     "checks/test_fleet.py",
     "checks/test_fleet_root.py",
+    "checks/test_join.ps1",
     "checks/test_linode_read_probe.py",
     "checks/test_mail_routing_read.py",
     "checks/test_mail_routing_root.py",
@@ -180,6 +182,18 @@ FLEET_WORKFLOW = "project-dev-fleet.yml"
 FLEET_ROUNDTRIP = ('"$tool/python3" -I checks/test_fleet_root.py --tools "$tool"'
                    ' --age-keygen "$RUNNER_TEMP/check-age/bin/age-keygen"')
 # What the fleet root may be made of. Each resource is derived from the rows; none is written per terminal.
+# The fleet's Windows join and its test: a job of its own that runs on every check, under Windows PowerShell 5.1 (the
+# shell a terminal runs it in), needing no other job and holding no secret. It is not one of the placement jobs.
+FLEET_JOIN = "adapters/join.ps1"
+FLEET_JOIN_BASE = "'https://raw.githubusercontent.com/roccho-org/envs/proposals/'"
+FLEET_JOIN_JOB = (
+    "\n  join-windows:\n    runs-on: windows-latest\n    timeout-minutes: 20\n    steps:\n"
+    "      - name: Checkout exact source commit\n"
+    "        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n"
+    "          ref: ${{ github.event.pull_request.head.sha || github.sha }}\n          persist-credentials: false\n\n"
+    "      - name: Test the fleet's join under Windows PowerShell 5.1\n        shell: powershell\n"
+    "        run: powershell -NoProfile -ExecutionPolicy Bypass -File checks/test_join.ps1\n"
+)
 FLEET_DERIVATIONS = (
     'for line in split("\\n", file("${path.module}/../../contracts/fleet.jsonl")) : jsondecode(line)',
     'for entrance in row.entrances : entrance => "${replace(row.id, ".", "-")}-${entrance}"',
@@ -2013,6 +2027,44 @@ def check_fleet(root: Path, check: str) -> None:
             "the fleet workflow must be one dispatch whose entry alone writes a ref")
     require("run: python3 checks/test_fleet_root.py\n" in check and check.count(FLEET_ROUNDTRIP) == 1,
             "check does not test the fleet root's entry and its real seals")
+    # The join: text a terminal fetches and runs, so it is plain ASCII (Windows PowerShell 5.1 reads a file without a
+    # mark in the machine's own code page). It reads the fleet from one address, written once, and from no variable of
+    # the environment but the user's own data directory; it reads every key of the settings and writes none of their
+    # values; its id and its row are the reader's, and the row it prints is one the reader takes.
+    join_bytes = (root / FLEET_JOIN).read_bytes()
+    require(join_bytes.isascii() and b"\r" not in join_bytes and b"\t" not in join_bytes, "the join is not plain ASCII text")
+    join = join_bytes.decode("ascii")
+    require(join.count(FLEET_JOIN_BASE) == 1 and join.count("http") == 2 and join.count("'^https://[!-~]{1,300}$'") == 1,
+            "the join reads from an address other than the fleet's one")
+    require(re.findall(r"\$env:(\w+)", join) == ["LOCALAPPDATA"], "the join reads the environment")
+    require(all(join.count(f"'{item}'") == 1 for item in (
+        "contracts/fleet-settings.json", "contracts/fleet.jsonl", fleet.SETTINGS_KIND, fleet.ID.pattern,
+        fleet.RECIPIENT.pattern, fleet.WORD.pattern, fleet.BRANCH.pattern, fleet.SUFFIX.pattern, fleet.DIGEST.pattern,
+        fleet.DIRECTORY.pattern))
+            and (fleet.SETTINGS.as_posix(), fleet.FLEET.as_posix()) == ("contracts/fleet-settings.json", "contracts/fleet.jsonl")
+            and join.count(fleet.SSH_KEY.pattern) == 1
+            and f"$FleetTools = @({', '.join(repr(name) for name in fleet.TOOLS)})\n" in join,
+            "the join does not hold the reader's shapes")
+    require(all(f"{key}" in join for key in ("binaries", "join", "kind", "origins", "sealed", ".ref", ".suffix", ".dir",
+                                             ".url", ".sha256")),
+            "the join does not read every key of the settings")
+    require(not any(re.search(rf"(?<![0-9.]){port}(?![0-9.])", join) for port in ports)
+            and decided["sealed"]["suffix"] not in join and decided["join"]["dir"] not in join
+            and not any(tool[key] in join for tools in decided["binaries"].values() for tool in tools.values()
+                        for key in ("sha256", "url")),
+            "the join writes a value that contracts/fleet-settings.json decides")
+    system = re.findall(r"(?m)^\$FleetSystem = '([a-z]+)'$", join)
+    require(len(system) == 1 and system[0] in fleet.SYSTEMS and system[0] in decided["binaries"],
+            "the join is not of one operating system the settings hold tools for")
+    shape = re.search(r"(?ms)^function Format-Row\(.*?^\}$", join)
+    require(shape is not None, "the join does not print a row")
+    keys = re.findall(r'"([a-z_]+)":', shape.group(0))
+    require(keys == ["id", "kind", "os", "entrances", "recipient", "ssh_key", fleet.HOST_KEY]
+            and set(keys) == fleet.KEYS | {fleet.HOST_KEY} and f'"kind":"{fleet.KIND}"' in shape.group(0),
+            "the join's row is not the reader's row")
+    require(check.count(FLEET_JOIN_JOB) == 1 and check.count("join-windows") == 1
+            and "test_join.ps1" not in check.replace(FLEET_JOIN_JOB, ""),
+            "check does not run the join's test in a job of its own under Windows PowerShell 5.1")
     # The sealed ref's name is the settings': the entry and a joining terminal take it from there, so it is written once.
     sealed = fleet.SEALED_REF.rsplit("/", 1)[1]
     require(fleet.SEALED_REF.startswith("refs/heads/") and "/" not in sealed
