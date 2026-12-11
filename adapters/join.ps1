@@ -144,8 +144,12 @@ function Get-Binary($Settings, [string]$Name, [string]$Dir) {
     if (-not $packed) { return $file }
     $open = Join-Path $store ($Name + '-' + $pin.sha256.Substring(0, 16))
     if (-not (Test-Path -LiteralPath $open -PathType Container)) {
+        # Unpacked beside its place and moved there whole: an unpacking that was cut short is never taken for a tool.
+        $part = $open + '.part'
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [IO.Compression.ZipFile]::ExtractToDirectory($file, $open)
+        [IO.Compression.ZipFile]::ExtractToDirectory($file, $part)
+        [IO.Directory]::Move($part, $open)
     }
     return $open
 }
@@ -201,7 +205,9 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     }
     $fresh = -not (Test-Path -LiteralPath $dir)
     try {
-        if ($fresh) { $null = New-Item -ItemType Directory -Path $dir; Protect-Dir $dir }
+        if ($fresh) { $null = New-Item -ItemType Directory -Path $dir }
+        # Before a key exists the directory is made this user's alone, whoever made it and whatever it inherited.
+        if ($have.Count -eq 0) { Protect-Dir $dir }
         $keygen = Find-Tool (Get-Binary $settings 'age' $dir) 'age-keygen.exe'
         $sshKeygen = Find-Tool (Get-Binary $settings 'openssh' $dir) 'ssh-keygen.exe'
         if ($have.Count -eq 0) {

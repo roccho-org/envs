@@ -77,11 +77,8 @@ jobs:
         if: github.ref_name == 'main'
         run: python3 checks/repository.py --verify-main-compatibility-refresh
 
-  # placement-gate (windows #14): the actual CI outputs for each platform in one run of this exact source.
-  # placement-artifact builds the small Windows placement distribution; placement-author projects synthetic envelopes
-  # with the provided Linux artifact; placement-windows binds the exact published windows Release and runs place.ps1
-  # into windows' own released stdin reader; placement-rent runs the receiver in the rent image that Release names.
-  # Synthetic values only: no provider, real target, packaged Codex, -Mode RentAccess host glue or WSLC is proven.
+  # The fleet's Windows join, under the shell a terminal runs it in. Not one of the placement jobs: it needs none of
+  # them and none of them needs it.
   join-windows:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -96,6 +93,11 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File checks/test_join.ps1
 
+  # placement-gate (windows #14): the actual CI outputs for each platform in one run of this exact source.
+  # placement-artifact builds the small Windows placement distribution; placement-author projects synthetic envelopes
+  # with the provided Linux artifact; placement-windows binds the exact published windows Release and runs place.ps1
+  # into windows' own released stdin reader; placement-rent runs the receiver in the rent image that Release names.
+  # Synthetic values only: no provider, real target, packaged Codex, -Mode RentAccess host glue or WSLC is proven.
   placement-artifact:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
