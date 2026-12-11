@@ -65,6 +65,7 @@ try {
     }
 
     # Loading the join runs nothing and writes nothing.
+    # (The join's own parameters are variables of this scope once it is loaded: $Id and $Place are not used here.)
     . (Join-Path $source 'adapters\join.ps1')
     Check (@(Get-ChildItem -LiteralPath $root).Count -eq 0) 'loading the join wrote something'
     $dir = Join-Path $root $decided.join.dir
@@ -111,9 +112,9 @@ try {
     Check ($again.State -ceq 'row' -and $again.Row -ceq $first.Row -and (Tree) -ceq $before) 'a second run is not the same row and the same files'
 
     # -Place before a row exists: the row of a terminal that offers the fleet's entrances, with its host key.
-    $place = Invoke-Probe 'probe0' $true
-    $shape = ConvertFrom-Json $place.Row
-    Check ((@($shape.PSObject.Properties | ForEach-Object { $_.Name }) -join ' ') -ceq 'id kind os entrances recipient ssh_key host_key') "the place row's keys: $($place.Row)"
+    $offer = Invoke-Probe 'probe0' $true
+    $shape = ConvertFrom-Json $offer.Row
+    Check ((@($shape.PSObject.Properties | ForEach-Object { $_.Name }) -join ' ') -ceq 'id kind os entrances recipient ssh_key host_key') "the place row's keys: $($offer.Row)"
     Check ((@($shape.entrances) -join ' ') -ceq (@($decided.origins.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object) -join ' ')) 'the place row does not offer the settings'' words'
     Check ($shape.host_key -cne $shape.ssh_key -and $shape.recipient -ceq (ConvertFrom-Json $first.Row).recipient -and (Tree) -ceq $before) 'the place row is not of the same keys'
 
@@ -121,17 +122,17 @@ try {
     Set-Site $listFile ($first.Row + "`n")
     Check ((Invoke-Probe 'probe0' $false).State -ceq 'awaited') 'a row without a seal is not awaited'
     Refused { Invoke-Probe 'probe0' $true } 'the row decides' '-Place against a row that offers nothing'
-    Set-Site $listFile ($place.Row + "`n")
+    Set-Site $listFile ($offer.Row + "`n")
     Check ((Invoke-Probe 'probe0' $true).State -ceq 'awaited' -and (Invoke-Probe 'probe0' $false).State -ceq 'awaited') 'a place row without a seal is not awaited'
 
     # A row whose public values are another terminal's.
     $other = 'age1' + ('q' * 58)
-    foreach ($row in @(($place.Row -creplace 'age1[02-9ac-hj-np-z]{58}', $other), ($place.Row -creplace '"os":"windows"', '"os":"nixos"'),
-            ($place.Row -creplace ',"host_key":"[^"]+"', (',"host_key":"' + $shape.ssh_key + '"')))) {
+    foreach ($row in @(($offer.Row -creplace 'age1[02-9ac-hj-np-z]{58}', $other), ($offer.Row -creplace '"os":"windows"', '"os":"nixos"'),
+            ($offer.Row -creplace ',"host_key":"[^"]+"', (',"host_key":"' + $shape.ssh_key + '"')))) {
         Set-Site $listFile ($row + "`n")
         Refused { Invoke-Probe 'probe0' $false } 'not this terminal' 'a row of other public values'
     }
-    Set-Site $listFile ($place.Row + "`n")
+    Set-Site $listFile ($offer.Row + "`n")
 
     # The seal: its one recipient, read in the clear. Not there is awaited; could not ask is not.
     $sealFile = Join-Path $sealedDir ('probe0' + $decided.sealed.suffix)
