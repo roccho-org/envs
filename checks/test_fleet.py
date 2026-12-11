@@ -197,9 +197,24 @@ def main() -> None:
     decided = json.loads((ROOT / fleet.SETTINGS).read_text(encoding="utf-8"))
     assert fleet.settings_of(json.loads(json.dumps(decided))) == decided == fleet.settings(ROOT)
     assert fleet.sealed_path("a.b") == "a.b" + decided["sealed"]["suffix"]
+    # The first three are the changes checks/test_join.ps1 makes: the join refuses what this reader refuses.
     for change in (
         lambda value: value.update(kind="envs.fleetSettings.v2"),
         lambda value: value.update(extra=1),
+        lambda value: value["origins"]["ssh"].update(windows="2222"),
+        lambda value: value.pop("join"),
+        lambda value: value["join"].update(dir=".."),
+        lambda value: value["join"].update(dir="a/b"),
+        lambda value: value["join"].update(root="x"),
+        lambda value: value.update(binaries={}),
+        lambda value: value["binaries"].update(macos=value["binaries"]["windows"]),
+        lambda value: value["binaries"]["windows"].pop("sops"),
+        lambda value: value["binaries"]["windows"].update(git=value["binaries"]["windows"]["sops"]),
+        lambda value: value["binaries"]["windows"]["age"].update(sha256="0" * 63),
+        lambda value: value["binaries"]["windows"]["age"].update(sha256="A" * 64),
+        lambda value: value["binaries"]["windows"]["age"].update(url="http://example.test/a.zip"),
+        lambda value: value["binaries"]["windows"]["age"].update(url="https://example.test/a b.zip"),
+        lambda value: value["binaries"]["windows"]["age"].update(version="1"),
         lambda value: value.pop("sealed"),
         lambda value: value["sealed"].update(ref="refs/tags/fleet"),
         lambda value: value["sealed"].update(ref="fleet"),
@@ -208,12 +223,12 @@ def main() -> None:
         lambda value: value["sealed"].update(path="x"),
         lambda value: value.update(origins={}),
         lambda value: value["origins"].update(Ssh={"nixos": 1, "windows": 2}),
-        lambda value: value["origins"]["ssh"].update(windows="2222"),
+        # A word the connector is not known here to serve is refused before any plan or apply.
+        lambda value: value["origins"].update(web={"nixos": 1, "windows": 2}),
         lambda value: value["origins"]["ssh"].update(windows=0),
         lambda value: value["origins"]["ssh"].update(windows=65536),
         lambda value: value["origins"]["ssh"].update(windows=True),
         lambda value: value["origins"].update(tcp={"nixos": 1}),
-        lambda value: value["origins"].update(aa={"nixos": 1, "windows": 2}),
     ):
         bad = json.loads(json.dumps(decided))
         change(bad)
@@ -332,14 +347,19 @@ def main() -> None:
                 expected = subprocess.run([sys.executable, step], cwd=ROOT, capture_output=True, text=True,
                                           timeout=1800).returncode
             assert result.returncode == expected, (step, expected, result.stdout[-2000:], result.stderr[-2000:])
-        # A new entrance word is one line of the settings: on a second copy, the word and a row that offers it pass the
-        # whole inspection with no other file changed.
+        # A new entrance word is one line of the settings (and, the first time the connector's scheme is used, one word
+        # in the reader): on a second copy, the word and a row that offers it pass the whole inspection with no other
+        # file changed.
         wider = copy.parent / "wider"
         shutil.copytree(copy, wider, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         decided = json.loads((wider / fleet.SETTINGS).read_text(encoding="utf-8"))
         decided["origins"] = dict(sorted({**decided["origins"], "tcp": {system: 8000 + index for index, system
                                                                       in enumerate(fleet.SYSTEMS)}}.items()))
         (wider / fleet.SETTINGS).write_text(json.dumps(decided, indent=2) + "\n", encoding="utf-8")
+        # The connector's schemes are the reader's knowledge, not a decided value: a word first used is admitted there.
+        reader = (wider / "adapters/fleet.py").read_text(encoding="utf-8")
+        assert reader.count('(r"^(?:ssh)$")') == 1
+        (wider / "adapters/fleet.py").write_text(reader.replace('(r"^(?:ssh)$")', '(r"^(?:ssh|tcp)$")'), encoding="utf-8")
         with (wider / fleet.FLEET).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({**row(new_place + "x"), "entrances": ["ssh", "tcp"]}, separators=(",", ":")) + "\n")
         assert repository.inspect(wider)["status"] == "PASS"

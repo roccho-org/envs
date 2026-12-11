@@ -1,0 +1,271 @@
+#requires -Version 5.1
+# The fleet's join for a Windows terminal. One entrance, run on the terminal that joins, as its own user, unelevated:
+#
+#   powershell -ExecutionPolicy Bypass -File join.ps1 <id>
+#
+# It looks at four things in this order -- the fleet's settings, this terminal's keys, the fleet's list, this
+# terminal's seal -- and does the one thing the state it finds asks for:
+#
+#   no key here                    fetch the pinned tools, create the keys, print this terminal's row and stop
+#   no row for <id> in the list    print the same row again and stop
+#   a row whose public values are not this terminal's      refuse
+#   a row, and no seal             say the seal is awaited and stop
+#   a seal addressed to another    refuse
+#   a seal addressed to this terminal   say so (placing what it holds is the next part of this join)
+#
+# The row is one line on standard output and nothing else is written there; every other word goes to standard error.
+# The row holds public values only. A private key is created here and stays here: it is never printed, passed as an
+# argument or sent anywhere.
+#
+# Everything this join reads from the fleet it reads over HTTPS from the one address below. The values the fleet has
+# decided (the entrance words, the sealed ref and its suffix, the tools and their digests, this join's directory) are
+# contracts/fleet-settings.json's and are written nowhere in this file. -Place is for the first run alone: it asks for
+# the row of a terminal that offers the fleet's entrances. Once a row exists, the row decides.
+param(
+    [string]$Id,
+    [switch]$Place
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$FleetBase = 'https://raw.githubusercontent.com/roccho-org/envs/proposals/'
+$FleetSystem = 'windows'
+$FleetTools = @('age', 'cloudflared', 'openssh', 'sops')
+
+function Stop-Join([string]$Reason) {
+    throw [InvalidOperationException]::new("join: $Reason")
+}
+
+# One file of the fleet, or $null when the address answers that there is none. Any other failure stops the join: "not
+# there" and "could not ask" are never taken for each other.
+function Get-FleetBytes([string]$Url) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $client = New-Object Net.WebClient
+    try {
+        return , $client.DownloadData($Url)
+    } catch {
+        $failure = $_.Exception
+        while ($failure -and -not ($failure -is [Net.WebException])) { $failure = $failure.InnerException }
+        if ($failure -and $failure.Response -and [int]$failure.Response.StatusCode -eq 404) { return $null }
+        Stop-Join 'the fleet could not be read; nothing changed'
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Get-FleetText([string]$Url) {
+    $bytes = Get-FleetBytes $Url
+    if ($null -eq $bytes) { return $null }
+    return (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes)
+}
+
+function Test-Keys($Value, [string[]]$Names) {
+    if (-not ($Value -is [Management.Automation.PSCustomObject])) { return $false }
+    $have = @($Value.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+    $want = @($Names | Sort-Object)
+    return ($have -join ' ') -ceq ($want -join ' ')
+}
+
+# The fleet's settings, refused unless they are exactly the shape this join knows: an older join never takes a newer
+# file for its own.
+function Read-Settings([string]$Text) {
+    $bad = 'the fleet''s settings are not the shape this join knows; nothing changed'
+    $word = '^[a-z]{2,10}$'
+    try { $value = ConvertFrom-Json $Text } catch { Stop-Join $bad }
+    if (-not (Test-Keys $value @('binaries', 'join', 'kind', 'origins', 'sealed'))) { Stop-Join $bad }
+    if (-not ($value.kind -is [string]) -or $value.kind -cne 'envs.fleetSettings.v1') { Stop-Join $bad }
+    if (-not (Test-Keys $value.sealed @('ref', 'suffix'))) { Stop-Join $bad }
+    if (-not ($value.sealed.ref -is [string]) -or $value.sealed.ref -cnotmatch '^refs/heads/[a-z][a-z0-9-]{0,40}$') { Stop-Join $bad }
+    if (-not ($value.sealed.suffix -is [string]) -or $value.sealed.suffix -cnotmatch '^(?:\.[a-z0-9]{1,10}){1,3}$') { Stop-Join $bad }
+    if (-not (Test-Keys $value.join @('dir'))) { Stop-Join $bad }
+    if (-not ($value.join.dir -is [string]) -or $value.join.dir -cnotmatch '^(?!\.+$)[A-Za-z0-9._-]{1,40}$') { Stop-Join $bad }
+    if (-not ($value.origins -is [Management.Automation.PSCustomObject])) { Stop-Join $bad }
+    $words = @($value.origins.PSObject.Properties | ForEach-Object { $_.Name })
+    if ($words.Count -eq 0) { Stop-Join $bad }
+    foreach ($entrance in $words) {
+        if ($entrance -cnotmatch $word) { Stop-Join $bad }
+        $ports = $value.origins.$entrance
+        if (-not ($ports -is [Management.Automation.PSCustomObject])) { Stop-Join $bad }
+        $systems = @($ports.PSObject.Properties | ForEach-Object { $_.Name })
+        if ($systems -cnotcontains $FleetSystem) { Stop-Join $bad }
+        foreach ($system in $systems) {
+            $port = $ports.$system
+            if ($system -cnotmatch $word -or -not ($port -is [int]) -or $port -lt 1 -or $port -gt 65535) { Stop-Join $bad }
+        }
+    }
+    if (-not ($value.binaries -is [Management.Automation.PSCustomObject])) { Stop-Join $bad }
+    if (@($value.binaries.PSObject.Properties | ForEach-Object { $_.Name }) -cnotcontains $FleetSystem) { Stop-Join $bad }
+    $tools = $value.binaries.$FleetSystem
+    if (-not (Test-Keys $tools $FleetTools)) { Stop-Join $bad }
+    foreach ($name in $FleetTools) {
+        $tool = $tools.$name
+        if (-not (Test-Keys $tool @('sha256', 'url'))) { Stop-Join $bad }
+        if (-not ($tool.url -is [string]) -or $tool.url -cnotmatch '^https://[!-~]{1,300}$') { Stop-Join $bad }
+        if (-not ($tool.sha256 -is [string]) -or $tool.sha256 -cnotmatch '^[0-9a-f]{64}$') { Stop-Join $bad }
+    }
+    return $value
+}
+
+# A child with no shell and no window. Its standard output is returned; its standard error is drained and dropped.
+function Invoke-Tool([string]$Exe, [string]$Arguments) {
+    $info = New-Object Diagnostics.ProcessStartInfo($Exe, $Arguments)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $child = [Diagnostics.Process]::Start($info)
+    try { $child.StandardInput.Close() } catch { }
+    $dropped = $child.StandardError.ReadToEndAsync()
+    $text = $child.StandardOutput.ReadToEnd()
+    if (-not $child.WaitForExit(120000)) { try { $child.Kill() } catch { }; Stop-Join 'a pinned tool did not finish' }
+    $null = $dropped.Result
+    if ($child.ExitCode -ne 0) { Stop-Join 'a pinned tool failed' }
+    return $text
+}
+
+# One pinned tool: fetched, held to its digest, and only then unpacked. A file that is not the pinned one is deleted
+# and the join stops; nothing of it runs.
+function Get-Binary($Settings, [string]$Name, [string]$Dir) {
+    $pin = $Settings.binaries.$FleetSystem.$Name
+    $store = Join-Path $Dir 'tools'
+    $null = New-Item -ItemType Directory -Force -Path $store
+    $packed = $pin.url -cmatch '\.zip$'
+    $file = Join-Path $store ($Name + '-' + $pin.sha256.Substring(0, 16) + $(if ($packed) { '.zip' } else { '.exe' }))
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+        $bytes = Get-FleetBytes $pin.url
+        if ($null -eq $bytes) { Stop-Join 'a pinned tool is not at its address; nothing changed' }
+        [IO.File]::WriteAllBytes($file, $bytes)
+    }
+    $digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($digest -cne $pin.sha256) {
+        Remove-Item -LiteralPath $file -Force
+        Stop-Join 'a fetched tool is not the pinned one; it was deleted and nothing of it ran'
+    }
+    if (-not $packed) { return $file }
+    $open = Join-Path $store ($Name + '-' + $pin.sha256.Substring(0, 16))
+    if (-not (Test-Path -LiteralPath $open -PathType Container)) {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($file, $open)
+    }
+    return $open
+}
+
+function Find-Tool([string]$Open, [string]$Exe) {
+    $found = @(Get-ChildItem -LiteralPath $Open -Recurse -File -Filter $Exe)
+    if ($found.Count -ne 1) { Stop-Join 'a pinned tool does not hold what it should' }
+    return $found[0].FullName
+}
+
+# This join's directory belongs to this user alone, and so does everything created in it.
+function Protect-Dir([string]$Path) {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner($me)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+    [IO.Directory]::SetAccessControl($Path, $acl)
+}
+
+function Read-PublicKey([string]$Path) {
+    $parts = @(([IO.File]::ReadAllText($Path)).Trim() -split '\s+')
+    if ($parts.Count -lt 2 -or ($parts[0] + ' ' + $parts[1]) -cnotmatch '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[0-9A-Za-z+/]{43}$') {
+        Stop-Join 'a key of this terminal is not readable'
+    }
+    return $parts[0] + ' ' + $parts[1]
+}
+
+# The row is a pure function of the id, the role and the three public values: the same keys print the same bytes.
+function Format-Row([string]$Identity, [string[]]$Entrances, [string]$Recipient, [string]$Enter, [string]$HostKey) {
+    $offered = @($Entrances | ForEach-Object { '"' + $_ + '"' }) -join ','
+    $row = '{"id":"' + $Identity + '","kind":"envs.fleet.v1","os":"' + $FleetSystem + '","entrances":[' + $offered + '],"recipient":"' + $Recipient + '","ssh_key":"' + $Enter + '"'
+    if ($Entrances.Count -gt 0) { $row += ',"host_key":"' + $HostKey + '"' }
+    return $row + '}'
+}
+
+function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root) {
+    if ($Identity -cnotmatch '^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$') { Stop-Join 'the id is not a fleet id; nothing changed' }
+    if ($Base -cnotmatch '/[a-z]+/$' -or -not (Test-Path -LiteralPath $Root -PathType Container)) { Stop-Join 'nothing changed' }
+
+    # 1. The settings, before anything is created.
+    $text = Get-FleetText ($Base + 'contracts/fleet-settings.json')
+    if ($null -eq $text) { Stop-Join 'the fleet''s settings are not there; nothing changed' }
+    $settings = Read-Settings $text
+    $words = @($settings.origins.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)
+
+    # 2. This terminal's keys: all three or none. A directory that holds some of them is not filled in.
+    $dir = Join-Path $Root $settings.join.dir
+    $age, $enter, $hostKey = (Join-Path $dir 'identity.age'), (Join-Path $dir 'enter'), (Join-Path $dir 'host')
+    $have = @(@($age, $enter, $hostKey) | Where-Object { Test-Path -LiteralPath $_ })
+    if ($have.Count -ne 0 -and $have.Count -ne 3) {
+        Stop-Join 'this terminal holds some of its keys and not all; retire it (remove its row and its directory) and join again'
+    }
+    $fresh = -not (Test-Path -LiteralPath $dir)
+    try {
+        if ($fresh) { $null = New-Item -ItemType Directory -Path $dir; Protect-Dir $dir }
+        $keygen = Find-Tool (Get-Binary $settings 'age' $dir) 'age-keygen.exe'
+        $sshKeygen = Find-Tool (Get-Binary $settings 'openssh' $dir) 'ssh-keygen.exe'
+        if ($have.Count -eq 0) {
+            $null = Invoke-Tool $keygen ('-o "' + $age + '"')
+            $null = Invoke-Tool $sshKeygen ('-q -t ed25519 -N "" -C "" -f "' + $enter + '"')
+            $null = Invoke-Tool $sshKeygen ('-q -t ed25519 -N "" -C "" -f "' + $hostKey + '"')
+        }
+    } catch {
+        if ($fresh -and (Test-Path -LiteralPath $dir)) { Remove-Item -LiteralPath $dir -Recurse -Force }
+        throw
+    }
+    $recipient = (Invoke-Tool $keygen ('-y "' + $age + '"')).Trim()
+    if ($recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') { Stop-Join 'a key of this terminal is not readable' }
+    $enterKey, $knownAs = (Read-PublicKey ($enter + '.pub')), (Read-PublicKey ($hostKey + '.pub'))
+
+    # 3. The list. No row yet: the row is printed, as often as asked, and nothing else happens.
+    $list = Get-FleetText ($Base + 'contracts/fleet.jsonl')
+    if ($null -eq $list) { Stop-Join 'the fleet''s list is not there' }
+    $mine = $null
+    foreach ($line in ($list -split "`n")) {
+        if ($line.Trim() -eq '') { continue }
+        try { $row = ConvertFrom-Json $line } catch { Stop-Join 'the fleet''s list is not readable' }
+        if ($row.id -ceq $Identity) { $mine = $row }
+    }
+    if ($null -eq $mine) {
+        $offered = @()
+        if ($AsPlace) { $offered = $words }
+        return @{ State = 'row'; Row = (Format-Row $Identity $offered $recipient $enterKey $knownAs)
+                  Note = 'this is the row of this terminal: add it to the fleet''s list. Run this join again after the row is merged and applied (the list is read through a cache: allow a few minutes)' }
+    }
+    $names = @($mine.PSObject.Properties | ForEach-Object { $_.Name })
+    $entered = @($mine.entrances).Count -gt 0
+    $same = $mine.os -ceq $FleetSystem -and $mine.recipient -ceq $recipient -and $mine.ssh_key -ceq $enterKey
+    if ($same -and $entered) { $same = ($names -ccontains 'host_key') -and $mine.host_key -ceq $knownAs }
+    if (-not $same) {
+        Stop-Join 'the row of this id holds public values that are not this terminal''s; retire it (remove the row, apply, remove this directory) and join again'
+    }
+    if ($AsPlace -and -not $entered) { Stop-Join 'the row of this id offers no entrance and -Place asks for one; the row decides' }
+
+    # 4. The seal: its one recipient is read in the clear, before anything is opened.
+    $branch = $settings.sealed.ref -creplace '^refs/heads/', ''
+    $sealed = Get-FleetText (($Base -creplace '[a-z]+/$', '') + $branch + '/' + $Identity + $settings.sealed.suffix)
+    if ($null -eq $sealed) {
+        return @{ State = 'awaited'; Row = $null
+                  Note = 'the row is in the list and its seal is not published yet: it is published by the apply that follows the merge (read through a cache: allow a few minutes)' }
+    }
+    $addressed = @([regex]::Matches($sealed, '(?m)^\s*(?:-\s+)?recipient:\s*(\S+)\s*$') | ForEach-Object { $_.Groups[1].Value })
+    if ($addressed.Count -ne 1 -or $addressed[0] -cne $recipient) {
+        Stop-Join 'the seal of this id is not addressed to this terminal alone; retire it (remove the row, apply, remove this directory) and join again'
+    }
+    return @{ State = 'sealed'; Row = $null; Note = 'the seal of this id is addressed to this terminal' }
+}
+
+if ($MyInvocation.InvocationName -ne '.') {
+    try {
+        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $env:LOCALAPPDATA
+        if ($null -ne $result.Row) { [Console]::Out.Write($result.Row + "`n") }
+        [Console]::Error.WriteLine('join: ' + $result.Note + '.')
+        exit 0
+    } catch [InvalidOperationException] {
+        [Console]::Error.WriteLine($_.Exception.Message + '.')
+        exit 2
+    } catch {
+        [Console]::Error.WriteLine('join: failed; see the state of this terminal''s directory before running again.')
+        exit 2
+    }
+}

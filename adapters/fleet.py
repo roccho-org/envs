@@ -14,8 +14,8 @@ declaration.
 
 `contracts/fleet-settings.json` is the one place of the values the fleet has decided: the words a row may offer as
 entrances and the operating systems a row may be, with the port each entrance listens on at the terminal's own
-loopback, and where a terminal's seal is published. This module, the fleet's root and a joining terminal read it; none
-of them writes one of its values. A new entrance word is one line there, and only then a row. The file's shape is
+loopback, where a terminal's seal is published, and what a joining terminal fetches and where it keeps its own. This
+module, the fleet's root and a joining terminal read it; none of them writes one of its values. A new entrance word is one line there, and only then a row. The file's shape is
 closed: a kind or a key this reader does not know is refused, so an older reader never takes a newer file for its own.
 
 Read-only and offline: this module reads the two files and returns values.
@@ -36,8 +36,17 @@ HOST_KEY = "host_key"
 MAX_ROWS = 200
 SETTINGS = Path("contracts/fleet-settings.json")
 SETTINGS_KIND = "envs.fleetSettings.v1"
-# The settings hold three shapes of value and no other: a word, a port, and the sealed ref with its files' suffix.
+# The settings hold these shapes of value and no other: a word, a port, the sealed ref with its files' suffix, a pinned
+# tool (an address and the digest of its bytes) and the one directory name a join keeps its own in.
 WORD = re.compile(r"^[a-z]{2,10}$")
+# An entrance word is also the scheme its service is reached by, so it is one the connector serves. That is a property
+# of the connector, not a decision of the fleet: the set is widened here when a word is first used, never ahead of it.
+SCHEME = re.compile(r"^(?:ssh)$")
+# What a join fetches, by the names it knows them by; each is the published bytes of exactly this digest.
+TOOLS = ("age", "cloudflared", "openssh", "sops")
+ADDRESS = re.compile(r"^https://[!-~]{1,300}$")
+DIGEST = re.compile(r"^[0-9a-f]{64}$")
+DIRECTORY = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,40}$")
 BRANCH = re.compile(r"^refs/heads/[a-z][a-z0-9-]{0,40}$")
 SUFFIX = re.compile(r"^(?:\.[a-z0-9]{1,10}){1,3}$")
 # Labels joined by dots, no hyphen: the derived label writes a dot as a hyphen, so two ids never derive the same one.
@@ -59,7 +68,8 @@ def require(condition: bool, message: str) -> None:
 def settings_of(value: Any) -> dict[str, Any]:
     """The fleet's decided values, refused unless they are exactly the shape this reader knows."""
     where = SETTINGS.as_posix()
-    require(isinstance(value, dict) and set(value) == {"kind", "origins", "sealed"}, f"{where}: keys differ")
+    require(isinstance(value, dict) and set(value) == {"kind", "binaries", "join", "origins", "sealed"},
+            f"{where}: keys differ")
     require(value["kind"] == SETTINGS_KIND, f"{where}: kind is not {SETTINGS_KIND}")
     sealed = value["sealed"]
     require(isinstance(sealed, dict) and set(sealed) == {"ref", "suffix"}
@@ -70,6 +80,8 @@ def settings_of(value: Any) -> dict[str, Any]:
     require(isinstance(origins, dict) and origins != {} and list(origins) == sorted(origins)
             and all(WORD.fullmatch(word) is not None for word in origins),
             f"{where}: origins are not sorted entrance words")
+    require(all(SCHEME.fullmatch(word) is not None for word in origins),
+            f"{where}: an entrance word is not a scheme the connector is known here to serve")
     for word, ports in origins.items():
         require(isinstance(ports, dict) and ports != {} and list(ports) == sorted(ports)
                 and all(WORD.fullmatch(system) is not None for system in ports)
@@ -78,6 +90,20 @@ def settings_of(value: Any) -> dict[str, Any]:
     # One set of operating systems for every word: a row of any system may offer any word.
     require(len({tuple(ports) for ports in origins.values()}) == 1,
             f"{where}: the entrance words do not cover the same operating systems")
+    systems = next(iter(origins.values()))
+    binaries = value["binaries"]
+    require(isinstance(binaries, dict) and binaries != {} and set(binaries) <= set(systems),
+            f"{where}: binaries are not by operating system")
+    for system, tools in binaries.items():
+        require(isinstance(tools, dict) and list(tools) == list(TOOLS), f"{where}: binaries.{system} are not {list(TOOLS)}")
+        for name, tool in tools.items():
+            require(isinstance(tool, dict) and set(tool) == {"sha256", "url"}
+                    and isinstance(tool["url"], str) and ADDRESS.fullmatch(tool["url"]) is not None
+                    and isinstance(tool["sha256"], str) and DIGEST.fullmatch(tool["sha256"]) is not None,
+                    f"{where}: binaries.{system}.{name} is not one address and one digest")
+    join = value["join"]
+    require(isinstance(join, dict) and set(join) == {"dir"} and isinstance(join["dir"], str)
+            and DIRECTORY.fullmatch(join["dir"]) is not None, f"{where}: join is not one directory name")
     return value
 
 
