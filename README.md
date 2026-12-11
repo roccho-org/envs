@@ -171,6 +171,7 @@ THIRD_PARTY_NOTICES.md
 - `contracts/bindings.jsonl` — application and capability bindings
 - `contracts/targets.jsonl` — desired target meaning only
 - `contracts/fleet.jsonl` — the terminals that join: one row of public values each, read only through `adapters/fleet.py`; adding a terminal is adding one row (a new entrance word is a change to that reader first)
+- `providers/dev-fleet-cloudflare/main.tf` — what Cloudflare holds for the fleet, every resource a `for_each` over those rows; with no row it holds nothing, and nothing applies it yet
 - `contracts/provider-consumer.jsonl` — envs/apps/ops responsibility and normal-path exclusions
 - `handoffs/dev-jev-api.json` — real projection/readback PASS after exact-SHA non-secret handoff
 

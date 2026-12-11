@@ -833,6 +833,9 @@ jobs:
           cp providers/dev-versa-cloudflare/main.tf "$versa/"
           HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 "$tool/tofu" -chdir="$versa" init -backend=false -input=false -no-color
           "$tool/tofu" -chdir="$versa" validate -no-color
+          # The fleet root reads its list from beside it, so it is validated in a copy that keeps both places: once
+          # with no row and once with a place and a client.
+          "$tool/python3" -I checks/test_fleet.py --tofu "$tool/tofu"
           "$tool/ssh" -V
           "$tool/curl" --version
 

@@ -56,6 +56,7 @@ REQUIRED_FILES = {
     "contracts/targets.jsonl",
     "flake.lock",
     "flake.nix",
+    "providers/dev-fleet-cloudflare/main.tf",
     "providers/dev-rent-cloudflare/main.tf",
     "providers/dev-versa-cloudflare/main.tf",
 }
@@ -168,6 +169,25 @@ EFFECT_WORKFLOWS = {
     "probe-dev-mail-routing.yml": "dev.projection",
 }
 RENT_CONFIG = "providers/dev-rent-cloudflare/main.tf"
+FLEET_CONFIG = "providers/dev-fleet-cloudflare/main.tf"
+# The fleet root is validated where its list is: the pinned tofu, with no row and with a place and a client.
+FLEET_VALIDATE = '"$tool/python3" -I checks/test_fleet.py --tofu "$tool/tofu"'
+# What the fleet root may be made of. Each resource is derived from the rows; none is written per terminal.
+FLEET_DERIVATIONS = (
+    'for line in split("\\n", file("${path.module}/../../contracts/fleet.jsonl")) : jsondecode(line)',
+    'for entrance in row.entrances : "${replace(row.id, ".", "-")}-${entrance}" => {',
+    'resource "cloudflare_zero_trust_tunnel_cloudflared" "place" {\n  for_each   = local.places\n',
+    'resource "cloudflare_zero_trust_tunnel_cloudflared_config" "place" {\n  for_each   = local.places\n',
+    'resource "cloudflare_dns_record" "entrance" {\n  for_each   = local.entrances\n'
+    '  depends_on = [cloudflare_zero_trust_access_application.entrance]\n',
+    'variable "zone" {\n  type = string\n}\n',
+    'resource "cloudflare_zero_trust_access_service_token" "terminal" {\n  for_each   = local.terminals\n',
+    'resource "cloudflare_zero_trust_access_policy" "fleet" {\n'
+    '  for_each   = length(local.terminals) > 0 ? toset(["fleet"]) : toset([])\n',
+    'resource "cloudflare_zero_trust_access_application" "entrance" {\n  for_each   = local.entrances\n',
+    'data "cloudflare_zero_trust_tunnel_cloudflared_token" "place" {\n  for_each   = local.places\n',
+    '  decision   = "non_identity"\n',
+)
 VERSA_CONFIG = "providers/dev-versa-cloudflare/main.tf"
 # The small root that issues the read's token (design plan §3 段 0, (0b)): a root of its own because its permission
 # groups are a plan-time data source, and the versa root is proved by a plan with the network closed.
@@ -448,11 +468,11 @@ def check_shape(root: Path) -> None:
         require(bool(ciphertexts) and set(ciphertexts) <= CIPHERTEXTS, f"unexpected ciphertexts: {ciphertexts}")
 
     providers = sorted(path.relative_to(root).as_posix() for path in (root / "providers").rglob("*") if path.is_file())
-    require(providers == [RENT_CONFIG, VERSA_CONFIG, ZONE_READ_CONFIG],
+    require(providers == [FLEET_CONFIG, RENT_CONFIG, VERSA_CONFIG, ZONE_READ_CONFIG],
             f"unexpected provider files (state or lock files are never committed): {providers}")
     for retired in RETIRED_PATHS:
         require(not (root / retired).exists(), f"retired probe/state-proof path survives: {retired}")
-    for config in (RENT_CONFIG, VERSA_CONFIG):
+    for config in (FLEET_CONFIG, RENT_CONFIG, VERSA_CONFIG):
         check_root_config((root / config).read_text(encoding="utf-8"))
     check_versa_access((root / VERSA_CONFIG).read_text(encoding="utf-8"))
     check_versa_routes((root / VERSA_CONFIG).read_text(encoding="utf-8"))
@@ -1915,6 +1935,35 @@ def check_fleet(root: Path, check: str) -> None:
              for name in ingress.ingress_names((root / relative).read_text(encoding="utf-8"))}
     require(len(rows) <= fleet.MAX_ROWS and fleet.MAX_ROWS * len(fleet.ENTRANCES) + len(roots) <= ingress.MAX_NAMES,
             "a full fleet and the roots' names do not fit the ingress read's bound")
+    # The fleet root: every resource it holds is a for_each over the rows, so a terminal is never written in it. Its
+    # label is the reader's label, written once in each language and held together here and by the tofu run of
+    # checks/test_fleet.py; it names no zone and no host, and every origin it routes to is this terminal's loopback.
+    config = (root / FLEET_CONFIG).read_text(encoding="utf-8")
+    code = re.sub(r"(?m)[ \t]*#.*$", "", config)
+    for derivation in FLEET_DERIVATIONS:
+        require(code.count(derivation) == 1, f"the fleet root does not derive from the rows: {derivation[:60]}")
+    blocks = re.findall(r'(?m)^(resource|data) "([a-z_]+)" "([a-z_]+)" \{\n((?:.*\n)*?)\}\n', code)
+    require(len(blocks) == 7, "the fleet root holds a block this check does not know")
+    for kind, family, name, body in blocks:
+        require("for_each" in body.split("\n", 1)[0],
+                f"the fleet root holds a {kind} that is not derived from the rows: {family}.{name}")
+    # Its one data source is the Tunnel token, known only after apply. Nothing is read at plan time, so the plan with
+    # every network route closed (checks/test_fleet.py --tofu) is the whole of what the rows make.
+    require([family for kind, family, _, _ in blocks if kind == "data"]
+            == ["cloudflare_zero_trust_tunnel_cloudflared_token"], "the fleet root reads the world at plan time")
+    require(fleet.label("a.b", "ssh") == "a-b-ssh", "the fleet's label is not the one the root derives")
+    require(set(re.findall(r'"([a-z0-9-]+(?:\.[a-z0-9-]+)+)"', code)) <= {"5.21.1"},
+            "the fleet root writes a name in source")
+    services = re.findall(r'=\s*"((?:ssh|http|https|tcp|rdp)://[^"]*)"', code)
+    require(bool(services) and all(re.fullmatch(r"ssh://127\.0\.0\.1:[0-9]{2,5}", item) for item in services),
+            "the fleet root routes an entrance somewhere other than the terminal's own loopback")
+    origins = re.search(r"(?ms)^  origins = \{\n(.*?)^  \}\n", code)
+    require(origins is not None
+            and set(re.findall(r"(?m)^    ([a-z]+) = \{$", origins.group(1))) == set(fleet.ENTRANCES)
+            and all(set(re.findall(r"(?m)^      ([a-z]+)\s*=", block)) == set(fleet.SYSTEMS)
+                    for block in re.findall(r"(?ms)^    [a-z]+ = \{\n(.*?)^    \}\n", origins.group(1))),
+            "the fleet root's origins do not cover every entrance word and operating system the reader admits")
+    require(check.count(FLEET_VALIDATE) == 1, "check does not validate the fleet root with the pinned tofu")
 
 
 def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = False) -> dict[str, Any]:

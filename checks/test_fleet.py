@@ -2,8 +2,10 @@
 """The fleet's one list: its rows, the names they derive, and that adding a terminal changes no other file."""
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -67,7 +69,87 @@ def written(*values: dict) -> Path:
     return temporary([json.dumps(value, separators=(",", ":")) for value in values])
 
 
+FLEET_ROOT = Path("providers/dev-fleet-cloudflare/main.tf")
+
+
+def validate(tofu: Path) -> None:
+    """The fleet root under the pinned tofu, offline: with no row, and with a place and a client.
+
+    The root reads its list from `../../contracts/fleet.jsonl`, so each run is a copy that keeps both places. `validate`
+    evaluates the list and every derivation over it; a row shape the root cannot take fails here, not at an apply.
+
+    Then the plan, on a second copy without the backend and the encryption blocks (a plan of a stand-in needs neither a
+    state nor a key, and holds no value of anyone's): the root reads nothing at plan time, so with the network closed
+    the plan is exactly what the rows make, and its counts are the rows' — nothing for no row.
+    """
+    environment = {**os.environ, "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
+                   "CLOUDFLARE_API_TOKEN": "0" * 40, "TF_IN_AUTOMATION": "1", "TF_INPUT": "0",
+                   "TF_VAR_account_id": "0" * 32, "TF_VAR_zone_id": "0" * 32, "TF_VAR_zone": "example.test",
+                   "TF_VAR_service_token_duration": "8760h"}
+    source = (ROOT / FLEET_ROOT).read_text(encoding="utf-8")
+    backend = '  backend "http" {}\n'
+    encryption = "  encryption {\n    state {\n      enforced = true\n    }\n    plan {\n      enforced = true\n    }\n  }\n"
+    assert source.count(backend) == 1 and source.count(encryption) == 1
+    for values in ([], [row("probe0"), row("probe0.user", entrances=[], system="nixos"), row("probe1", system="nixos")]):
+        work = Path(tempfile.mkdtemp(prefix="envs-fleet-root-"))
+        try:
+            target = work / FLEET_ROOT
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / FLEET_ROOT, target)
+            (work / fleet.FLEET).parent.mkdir(parents=True)
+            (work / fleet.FLEET).write_text(
+                "".join(json.dumps(value, separators=(",", ":")) + "\n" for value in values), encoding="utf-8")
+            assert len(fleet.rows(work)) == len(values)
+            for arguments in (["init", "-backend=false", "-input=false", "-no-color"], ["validate", "-no-color"]):
+                result = subprocess.run([str(tofu), f"-chdir={target.parent}", *arguments], env=environment,
+                                        capture_output=True, text=True, timeout=600)
+                assert result.returncode == 0, (len(values), arguments[0], result.stdout[-2000:], result.stderr[-2000:])
+            plain = work / "plan" / FLEET_ROOT
+            plain.parent.mkdir(parents=True)
+            plain.write_text(source.replace(backend, "").replace(encryption, ""), encoding="utf-8")
+            (work / "plan" / fleet.FLEET).parent.mkdir(parents=True)
+            shutil.copyfile(work / fleet.FLEET, work / "plan" / fleet.FLEET)
+            for arguments in (["init", "-backend=false", "-input=false", "-no-color"],
+                              ["plan", "-input=false", "-no-color", "-refresh=false", "-lock=false", "-out=plan.bin"]):
+                result = subprocess.run([str(tofu), f"-chdir={plain.parent}", *arguments], env=environment,
+                                        capture_output=True, text=True, timeout=600)
+                assert result.returncode == 0, (len(values), arguments[0], result.stdout[-2000:], result.stderr[-2000:])
+            result = subprocess.run([str(tofu), f"-chdir={plain.parent}", "show", "-json", "plan.bin"], env=environment,
+                                    capture_output=True, text=True, timeout=600)
+            assert result.returncode == 0, (len(values), "show", result.stderr[-2000:])
+            planned: dict[str, int] = {}
+            deferred = 0
+            for change in json.loads(result.stdout).get("resource_changes", []):
+                if change["mode"] == "data":
+                    # The one data source is a place's Tunnel token: read after its Tunnel exists, never at plan time.
+                    assert (change["type"] == "cloudflare_zero_trust_tunnel_cloudflared_token"
+                            and change["change"]["actions"] == ["read"]), change["address"]
+                    deferred += 1
+                    continue
+                assert change["mode"] == "managed" and change["change"]["actions"] == ["create"], change["address"]
+                planned[change["type"]] = planned.get(change["type"], 0) + 1
+            places = sum(1 for value in values if value["entrances"])
+            assert deferred == places, (len(values), deferred)
+            entrances = sum(len(value["entrances"]) for value in values)
+            expected = {"cloudflare_zero_trust_tunnel_cloudflared": places,
+                        "cloudflare_zero_trust_tunnel_cloudflared_config": places,
+                        "cloudflare_dns_record": entrances,
+                        "cloudflare_zero_trust_access_application": entrances,
+                        "cloudflare_zero_trust_access_service_token": len(values),
+                        "cloudflare_zero_trust_access_policy": min(1, len(values))}
+            assert planned == {kind: count for kind, count in expected.items() if count}, (len(values), planned)
+        finally:
+            shutil.rmtree(work)
+    print("FLEET_ROOT_VALIDATE=PASS")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tofu", type=Path)
+    arguments = parser.parse_args()
+    if arguments.tofu is not None:
+        validate(arguments.tofu)
+        return
     # No file, an empty file and blank lines are all a fleet of no terminal.
     empty = Path(tempfile.mkdtemp(prefix="envs-fleet-test-"))
     try:
