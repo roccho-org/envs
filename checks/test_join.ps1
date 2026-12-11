@@ -32,6 +32,7 @@ $server = Start-Job -ArgumentList $site, $port -ScriptBlock {
         $context = $listener.GetContext()
         $relative = $context.Request.Url.AbsolutePath.TrimStart('/').Replace('/', '\')
         $path = Join-Path $site $relative
+        if ($relative -ceq 'stop') { $context.Response.Close(); $listener.Stop(); break }
         if ($relative -match '\.\.') { $context.Response.StatusCode = 404 }
         elseif (Test-Path -LiteralPath ($path + '.broken')) { $context.Response.StatusCode = 500 }
         elseif (Test-Path -LiteralPath $path -PathType Leaf) {
@@ -70,6 +71,22 @@ try {
     Check (@(Get-ChildItem -LiteralPath $root).Count -eq 0) 'loading the join wrote something'
     $dir = Join-Path $root $decided.join.dir
 
+    # The entrance itself, as a terminal runs it: an id of another shape is refused before anything is asked of the
+    # network. Standard output stays empty, standard error is one line that names no path, and nothing is created.
+    $info = New-Object Diagnostics.ProcessStartInfo('powershell.exe', ('-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $source 'adapters\join.ps1') + '" Probe0'))
+    $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+    $info.EnvironmentVariables['LOCALAPPDATA'] = $root
+    $child = [Diagnostics.Process]::Start($info)
+    $errors = $child.StandardError.ReadToEndAsync()
+    $printed = $child.StandardOutput.ReadToEnd()
+    $child.WaitForExit()
+    $lines = @($errors.Result -split "`r?`n" | Where-Object { $_ -ne '' })
+    Check ($child.ExitCode -eq 2 -and $printed -ceq '' -and $lines.Count -eq 1) "the entrance's refusal: exit $($child.ExitCode), out '$printed', err $($lines.Count) lines"
+    Check ($lines[0] -cmatch '^join: the id is not a fleet id; nothing changed\.$' -and $lines[0] -cnotmatch '[\\/]') "the entrance said: $($lines[0])"
+    Check (@(Get-ChildItem -LiteralPath $root).Count -eq 0) 'the refused entrance wrote something'
+    $null = $script:said.AppendLine($printed + $errors.Result)
+
     # The settings come first: a shape the join does not know stops it before anything is created. The same three
     # changes are refused by the reader in checks/test_fleet.py.
     foreach ($change in @(
@@ -97,7 +114,10 @@ try {
     $null = New-Item -ItemType Directory -Path $spare
     foreach ($name in $FleetTools) { $null = Get-Binary (Read-Settings $real) $name $spare }
 
-    # No key: the tools, the three keys, and the row. Again: the same bytes, and nothing here changes.
+    # No key: the tools, the three keys, and the row. Again: the same bytes, and nothing here changes. The directory
+    # is there before the join and open to whoever its parent is open to: the join makes it this user's alone before a
+    # key exists.
+    $null = New-Item -ItemType Directory -Path $dir
     $first = Invoke-Probe 'probe0' $false
     Check ($first.State -ceq 'row') 'the first run is not the row'
     Check ($first.Row -cmatch '^\{"id":"probe0","kind":"envs\.fleet\.v1","os":"windows","entrances":\[\],"recipient":"age1[02-9ac-hj-np-z]{58}","ssh_key":"ssh-ed25519 [0-9A-Za-z+/]{68}"\}$') "the client row: $($first.Row)"
@@ -147,19 +167,21 @@ try {
     Set-Site $sealFile ($seal -f $shape.recipient)
     Check ((Invoke-Probe 'probe0' $false).State -ceq 'sealed' -and (Tree) -ceq $before) 'a seal for this terminal is not sealed, or something changed'
 
-    # Some keys and not all: refused, never filled in.
-    Remove-Item -LiteralPath (Join-Path $dir 'host')
-    Refused { Invoke-Probe 'probe0' $false } 'some of its keys' 'a directory with some keys'
-
     # Nothing said holds a private key.
     $spoken = $script:said.ToString()
-    foreach ($name in 'identity.age', 'enter') {
+    foreach ($name in 'identity.age', 'enter', 'host') {
         foreach ($line in [IO.File]::ReadAllLines((Join-Path $dir $name))) {
             if ($line.Length -ge 40 -and $line -cnotmatch '^(#|-----)') { Check (-not $spoken.Contains($line)) "a private line of $name was said" }
         }
     }
+
+    # Some keys and not all: refused, never filled in.
+    Remove-Item -LiteralPath (Join-Path $dir 'host')
+    Refused { Invoke-Probe 'probe0' $false } 'some of its keys' 'a directory with some keys'
     'JOIN_TEST=PASS'
 } finally {
+    try { $null = (New-Object Net.WebClient).DownloadData("http://127.0.0.1:$port/stop") } catch { }
+    $null = Wait-Job $server -Timeout 10
     Stop-Job $server; Remove-Job $server -Force
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
