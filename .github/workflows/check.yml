@@ -57,6 +57,9 @@ jobs:
       - name: Test the fleet root entry
         run: python3 checks/test_fleet_root.py
 
+      - name: Test the fleet state read
+        run: python3 checks/test_fleet_state.py
+
       # TEMPORARY: the one-time rent Secret relocation entry's guards, inputs and receipt (retired with it).
       - name: Test rent Secret relocation guards
         run: python3 checks/test_relocate_rent_secrets.py

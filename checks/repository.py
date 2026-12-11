@@ -45,6 +45,8 @@ REQUIRED_FILES = {
     "checks/test_calendar_pages.py",
     "checks/test_fleet.py",
     "checks/test_fleet_root.py",
+    "adapters/fleet_state.py",
+    "checks/test_fleet_state.py",
     "checks/test_join.ps1",
     "checks/test_linode_read_probe.py",
     "checks/test_mail_routing_read.py",
@@ -2025,6 +2027,12 @@ def check_fleet(root: Path, check: str) -> None:
     require("schedule:" not in workflow and "tool/git" not in workflow and "git push" not in workflow
             and "ciphertexts/" not in workflow and "\npermissions:\n  actions: read\n  contents: write\n" in workflow,
             "the fleet workflow must be one dispatch whose entry alone writes a ref")
+    # The state read holds no credential and writes nothing: it only fetches the public sealed ref.
+    state = (root / "adapters/fleet_state.py").read_text(encoding="utf-8")
+    require("run: python3 checks/test_fleet_state.py\n" in check and "fleet_state" not in workflow
+            and not re.search(r"environ\[|getenv|TOKEN|\"push\"|\"commit\"|urllib|write_", state)
+            and state.count('"not_read"') == 1,
+            "the fleet's state read must be tested, credential-free, read-only and outside the apply")
     require("run: python3 checks/test_fleet_root.py\n" in check and check.count(FLEET_ROUNDTRIP) == 1,
             "check does not test the fleet root's entry and its real seals")
     # The join: text a terminal fetches and runs, so it is plain ASCII (Windows PowerShell 5.1 reads a file without a
