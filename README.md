@@ -170,7 +170,8 @@ THIRD_PARTY_NOTICES.md
 - `contracts/environments.jsonl` — stage and secret-plane ownership
 - `contracts/bindings.jsonl` — application and capability bindings
 - `contracts/targets.jsonl` — desired target meaning only
-- `contracts/fleet.jsonl` — the terminals that join: one row of public values each, read only through `adapters/fleet.py`; adding a terminal is adding one row (a new entrance word is a change to that reader first)
+- `contracts/fleet.jsonl` — the terminals that join: one row of public values each, read only through `adapters/fleet.py`; adding a terminal is adding one row
+- `contracts/fleet-settings.json` — the values the fleet has decided, each written here and nowhere else: the entrance words and operating systems with the port each entrance listens on at the terminal's loopback, and the ref and suffix its seals are published under; read by `adapters/fleet.py` and the fleet root (a new entrance word is one line here, and only then a row)
 - `providers/dev-fleet-cloudflare/main.tf` — what Cloudflare holds for the fleet, every resource a `for_each` over those rows; with no row it holds nothing. One dispatch of `project-dev-fleet` applies it for every row and publishes one seal per row, for that row's recipient alone, as the next commit of the fleet's sealed ref; nothing in this tree changes with an apply
 - `contracts/provider-consumer.jsonl` — envs/apps/ops responsibility and normal-path exclusions
 - `handoffs/dev-jev-api.json` — real projection/readback PASS after exact-SHA non-secret handoff

@@ -2599,13 +2599,15 @@ def fleet_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     for name in FLEET_SECRETS:
         reject_live_values(root, name, [inputs[name]], progress=progress)
     token = root_ref_principal(root, progress=progress)
-    # The root reads its list from `../../contracts/fleet.jsonl`, so the scratch keeps both places and nothing else.
+    # The root reads its list and its settings from `../../contracts/`, so the scratch keeps the three files where the
+    # root reads them and nothing else. The settings are the reader's own: the ones the rows were read under.
     home, scratch = root_scratch("envs-fleet-root-")
     work = (scratch / FLEET_CONFIG).parent
     work.mkdir(parents=True)
     (work / FLEET_CONFIG.name).write_bytes((root / FLEET_CONFIG).read_bytes())
     (scratch / fleet.FLEET).parent.mkdir(parents=True)
     (scratch / fleet.FLEET).write_bytes((root / fleet.FLEET).read_bytes() if (root / fleet.FLEET).is_file() else b"")
+    (scratch / fleet.SETTINGS).write_bytes((fleet.HERE / fleet.SETTINGS).read_bytes())
     env = clean_env(tools, {
         "CLOUDFLARE_API_TOKEN": inputs["VERSA_CLOUDFLARE_API_TOKEN"],
         "TF_ENCRYPTION": encryption_config(FLEET_ROOT_KEY, inputs["VERSA_STATE_PASSPHRASE"]),

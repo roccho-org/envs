@@ -1,0 +1,13 @@
+{
+  "kind": "envs.fleetSettings.v1",
+  "origins": {
+    "ssh": {
+      "nixos": 22,
+      "windows": 2222
+    }
+  },
+  "sealed": {
+    "ref": "refs/heads/fleet-sealed",
+    "suffix": ".sops.yaml"
+  }
+}
