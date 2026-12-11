@@ -194,7 +194,7 @@ def main() -> None:
         wildcard = read.read(real_root, stand_in(applications, [*records, tunnel("*.roccho.com")]), COORDINATES, TOKEN,
                              {})
         assert wildcard["status"] == "RED", wildcard
-        assert wildcard["difference"] == {"published_not_declared": ["*.roccho.com"], "declared_not_published": []}, \
+        assert wildcard["difference"] == {"published_not_declared": ["*.roccho.com"], "declared_not_published": [], "fleet_partial": []}, \
             wildcard["difference"]
         # An application on another domain (a Worker's dev hostname) is named and not compared: no root of this zone can
         # declare it, so a difference carrying it could never clear — and leaving it unnamed would hide an entrance.
@@ -205,7 +205,7 @@ def main() -> None:
         assert "pi.roccho.workers.dev" not in [row["name"] for row in outside["entrances"]], outside["entrances"]
         # The apex is a name in the zone, so a tunnel's CNAME at it is a difference like any other in-zone entrance.
         apex = read.read(real_root, stand_in(applications, [*records, tunnel("ROCCHO.COM.")]), COORDINATES, TOKEN, {})
-        assert apex["difference"] == {"published_not_declared": ["roccho.com"], "declared_not_published": []}, apex
+        assert apex["difference"] == {"published_not_declared": ["roccho.com"], "declared_not_published": [], "fleet_partial": []}, apex
         # A record of another zone means the derived zone is not the zone that was read: fail closed, do not compare.
         other_zone_progress: dict[str, str] = {}
         refused(lambda: read.read(real_root, stand_in(applications, [tunnel("b.example.com")]),
@@ -231,7 +231,7 @@ def main() -> None:
             limit = read.read(deeper, stand_in([app("b.roccho.com")],
                                                [tunnel("x.a.roccho.com"), tunnel("rent.a.roccho.com")]),
                               COORDINATES, TOKEN, {})
-            assert limit["difference"] == {"published_not_declared": [], "declared_not_published": []}, limit
+            assert limit["difference"] == {"published_not_declared": [], "declared_not_published": [], "fleet_partial": []}, limit
             assert limit["published"]["outside_the_zone"] == ["b.roccho.com"], limit["published"]
             assert any("outside_the_zone" in line for line in limit["not_read"]), limit["not_read"]
         finally:
@@ -255,14 +255,14 @@ def main() -> None:
     # The receipt: both directions, and each entrance as the world has it.
     value = read.receipt(["a.roccho.com", "b.roccho.com"], ["a.roccho.com", "c.roccho.com"], ["c.roccho.com"])
     assert value["status"] == "RED"
-    assert value["difference"] == {"published_not_declared": ["c.roccho.com"], "declared_not_published": ["b.roccho.com"]}
+    assert value["difference"] == {"published_not_declared": ["c.roccho.com"], "declared_not_published": ["b.roccho.com"], "fleet_partial": []}
     assert value["entrances"] == [
         {"name": "a.roccho.com", "access_application": True, "dns": "none"},
         {"name": "b.roccho.com", "access_application": False, "dns": "none"},
         {"name": "c.roccho.com", "access_application": True, "dns": "tunnel"},
     ]
     equal = read.receipt(["a.roccho.com"], ["a.roccho.com"], ["a.roccho.com"])
-    assert equal["status"] == "GREEN" and equal["difference"] == {"published_not_declared": [], "declared_not_published": []}
+    assert equal["status"] == "GREEN" and equal["difference"] == {"published_not_declared": [], "declared_not_published": [], "fleet_partial": []}
     assert equal["effect"] == "NONE" and equal["world_equivalence"] == "NOT_PROVEN"
     # The two things this read cannot see are named there, with why: a receipt that dropped the first would let a name
     # the rent root binds at apply read as undeclared without saying so, and one that dropped the second would let a name
@@ -344,7 +344,7 @@ def main() -> None:
                                              [tunnel("a.roccho.com"), record("www.roccho.com", "A", "192.0.2.1")]),
                               COORDINATES, TOKEN, {})
         assert published["difference"] == {"published_not_declared": ["g6i3.roccho.com"],
-                                          "declared_not_published": ["b.roccho.com", "rent.roccho.com"]}, published
+                                          "declared_not_published": ["b.roccho.com", "rent.roccho.com"], "fleet_partial": []}, published
         # An entrance is what the world has: an Access application without a tunnel record is still an entrance.
         applications_only = read.read(root, stand_in([app("a.roccho.com"), app("b.roccho.com"), app("d.roccho.com")],
                                                      []), COORDINATES, TOKEN, {})
@@ -398,7 +398,7 @@ def main() -> None:
             value = json.loads(out.read_text(encoding="utf-8"))
             assert code == 1 and value["status"] == "RED", (label, code, value["status"])
             assert value["declared"]["names"] == declared_now, (label, value["declared"]["names"])
-            assert value["difference"] == {"published_not_declared": expected, "declared_not_published": []}, \
+            assert value["difference"] == {"published_not_declared": expected, "declared_not_published": [], "fleet_partial": []}, \
                 (label, value["difference"])
             print(f"VERSA_INGRESS_{label.upper()}=RED exit {code}, published_not_declared "
                   f"{', '.join(expected)} ({len(declared_now)} declared, {len(world)} published)")

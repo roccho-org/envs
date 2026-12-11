@@ -290,12 +290,18 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
     `fleet_names` is the names the fleet's rows declare. A row is declared the moment it is merged and published by the
     dispatch that follows, so between the two its name is in the declaration and not in the world: that is the fleet's
     ordinary state `row only`, named in `fleet_pending` and not a difference. Only that direction, and only wholly
-    unpublished: a fleet name the world holds at all is compared like any other (`entrances` shows each half), a name
-    the world holds without a row is a difference, and so is every name a root declares and the world lacks.
+    unpublished: a name the world holds without a row is a difference, and so is every name a root declares and the
+    world lacks.
+
+    The fleet's root makes a name's Access application and its record together, always both. A fleet name the world
+    holds one of and not the other is an apply that stopped half way, so it is a difference (`fleet_partial`). That is
+    asked of the fleet's names only: a root may declare an entrance that is an application alone.
     """
     declared_set, access_set, tunnel_set = set(declared_names), set(application_names), set(tunnel_names)
     published = access_set | tunnel_set
-    pending = (set(fleet_names or []) & declared_set) - published
+    joined = set(fleet_names or []) & declared_set
+    pending = joined - published
+    partial = joined & (access_set ^ tunnel_set)
     entrances = [
         {"name": name, "access_application": name in access_set, "dns": "tunnel" if name in tunnel_set else "none"}
         for name in sorted(published | declared_set)
@@ -303,6 +309,7 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
     difference = {
         "published_not_declared": sorted(published - declared_set),
         "declared_not_published": sorted(declared_set - published - pending),
+        "fleet_partial": sorted(partial),
     }
     return {
         "kind": "envs.versaIngressDrift.v1",

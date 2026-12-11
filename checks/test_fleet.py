@@ -274,6 +274,7 @@ def main() -> None:
             assert result.returncode == expected, (step, expected, result.stdout[-2000:], result.stderr[-2000:])
         # A row's name that no dispatch has applied yet is pending, not a difference; once the world holds it, it is
         # neither. A root's name the world lacks stays a difference, and so does a name the world holds without a row.
+        # A fleet name the world holds one half of is an apply that stopped half way: a difference, not pending.
         place_name = f"{new_place}-ssh.{zone}"
 
         def world(apps: list[str], records: list[str]):
@@ -286,7 +287,7 @@ def main() -> None:
 
         value = world(names, names)
         assert value["status"] == "GREEN" and value["fleet_pending"] == [place_name], value["difference"]
-        assert value["difference"] == {"published_not_declared": [], "declared_not_published": []}
+        assert value["difference"] == {"published_not_declared": [], "declared_not_published": [], "fleet_partial": []}
         value = world(names + [place_name], names + [place_name])
         assert value["status"] == "GREEN" and value["fleet_pending"] == []
         rest = [name for name in names if name != roots[0]]
@@ -295,13 +296,18 @@ def main() -> None:
         assert value["difference"]["declared_not_published"] == [roots[0]]
         for apps, records in ((names + [place_name], names), (names, names + [place_name])):
             value = world(apps, records)
-            assert value["fleet_pending"] == [] and value["status"] == "GREEN", value["difference"]
+            assert value["fleet_pending"] == [] and value["status"] == "RED", value["difference"]
+            assert value["difference"] == {"published_not_declared": [], "declared_not_published": [],
+                                           "fleet_partial": [place_name]}
             assert {"name": place_name, "access_application": place_name in apps,
                     "dns": "tunnel" if place_name in records else "none"} in value["entrances"]
         stray = f"{new_place}x-ssh.{zone}"
         value = world(names + [stray], names + [stray])
         assert value["status"] == "RED" and value["difference"]["published_not_declared"] == [stray]
         assert read.receipt(names, names, names)["fleet_pending"] == []
+        # Only the fleet's names are asked for both halves: a root's entrance may be an application alone.
+        alone = read.receipt(names, names, [name for name in names if name != roots[0]], None, zone, [place_name])
+        assert alone["difference"]["fleet_partial"] == []
         # A row the reader refuses is refused by the read and by the inspection, not skipped.
         with (copy / fleet.FLEET).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({**row("probe.bad"), "os": "linux"}, separators=(",", ":")) + "\n")
