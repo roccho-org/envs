@@ -32,6 +32,7 @@ REQUIRED_FILES = {
     "THIRD_PARTY_NOTICES.md",
     "adapters/jev_api.py",
     "adapters/calendar_pages.py",
+    "adapters/fleet.py",
     "adapters/mail_routing_read.py",
     "adapters/mail_routing_root.py",
     "adapters/place.ps1",
@@ -40,6 +41,7 @@ REQUIRED_FILES = {
     "checks/repository.py",
     "checks/test_jev_api.py",
     "checks/test_calendar_pages.py",
+    "checks/test_fleet.py",
     "checks/test_linode_read_probe.py",
     "checks/test_mail_routing_read.py",
     "checks/test_mail_routing_root.py",
@@ -49,6 +51,7 @@ REQUIRED_FILES = {
     "checks/test_versa_root.py",
     "contracts/bindings.jsonl",
     "contracts/environments.jsonl",
+    "contracts/fleet.jsonl",
     "contracts/provider-consumer.jsonl",
     "contracts/targets.jsonl",
     "flake.lock",
@@ -1881,6 +1884,34 @@ def check_zone_read_token(root: Path) -> None:
             "the versa root declares the read's token: its closed plan cannot resolve the permission groups")
 
 
+def check_fleet(root: Path, check: str) -> None:
+    """The fleet is one list, read by one module, and adding a terminal changes no other file.
+
+    `contracts/fleet.jsonl` holds one row per terminal and public values only; `adapters/fleet.py` is its one reader and
+    derives every name a row publishes. The ingress read takes the fleet's names from that reader, so a row is declared
+    the moment it is added. No terminal of the fleet is named anywhere else: `checks/test_fleet.py` adds a row to a copy
+    of this tree and requires this whole inspection to pass with no other change.
+    """
+    ingress = load_ingress_read(root)
+    fleet = ingress.fleet_module()
+    try:
+        rows = fleet.rows(root)
+    except ValueError as exc:
+        raise RepositoryError(str(exc)) from exc
+    # The earlier target rows keep their own file and kind; a fleet row never shares a file with them.
+    targets = (root / "contracts/targets.jsonl").read_text(encoding="utf-8")
+    require(fleet.KIND not in targets, "a fleet row sits among the target rows")
+    try:
+        ingress.declared(root)
+    except ValueError as exc:
+        raise RepositoryError(f"the ingress read refuses the fleet: {exc}") from exc
+    source = (root / "adapters/versa_ingress_read.py").read_text(encoding="utf-8")
+    require("fleet.declared(root, zone_of(names, progress), names)" in source,
+            "the ingress read does not take the fleet's names from the fleet's reader")
+    require("run: python3 checks/test_fleet.py\n" in check, "check does not run the fleet's test")
+    require(len(rows) <= fleet.MAX_ROWS, "the fleet holds more rows than it bounds")
+
+
 def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = False) -> dict[str, Any]:
     check_shape(root)
     check_text(root)
@@ -1894,6 +1925,7 @@ def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = Fals
         adapter.validate_org_receipt(json.loads((root / adapter.ORG_HANDOFF).read_text(encoding="utf-8")))
     check_workflows(root, environments, author_target_inputs(adapter, contracts), adapter)
     check_ingress_declaration(root)
+    check_fleet(root, (root / ".github/workflows/check.yml").read_text(encoding="utf-8"))
     check_zone_read_token(root)
     check_toolchain(root, adapter)
     check_placement(root)

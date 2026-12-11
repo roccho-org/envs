@@ -51,6 +51,9 @@ jobs:
       - name: Test versa root ingress read
         run: python3 checks/test_versa_ingress_read.py
 
+      - name: Test the fleet's one list
+        run: python3 checks/test_fleet.py
+
       # TEMPORARY: the one-time rent Secret relocation entry's guards, inputs and receipt (retired with it).
       - name: Test rent Secret relocation guards
         run: python3 checks/test_relocate_rent_secrets.py
