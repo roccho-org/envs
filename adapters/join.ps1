@@ -109,8 +109,9 @@ function Read-Settings([string]$Text) {
     return $value
 }
 
-# A child with no shell and no window. Its standard output is returned; its standard error is drained and dropped.
-function Invoke-Tool([string]$Exe, [string]$Arguments, [hashtable]$Environment = @{}) {
+# A child with no shell and no window. Its standard output is returned; its standard error is drained and dropped. Both
+# are read while it runs, so one that never finishes is stopped at its limit and not waited on.
+function Invoke-Tool([string]$Exe, [string]$Arguments, [hashtable]$Environment = @{}, [int]$Limit = 120000) {
     $info = New-Object Diagnostics.ProcessStartInfo($Exe, $Arguments)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -123,9 +124,14 @@ function Invoke-Tool([string]$Exe, [string]$Arguments, [hashtable]$Environment =
     $child = [Diagnostics.Process]::Start($info)
     try { $child.StandardInput.Close() } catch { }
     $dropped = $child.StandardError.ReadToEndAsync()
-    $text = $child.StandardOutput.ReadToEnd()
-    if (-not $child.WaitForExit(120000)) { try { $child.Kill() } catch { }; throw [TimeoutException]::new('join: a pinned tool did not finish; nothing changed') }
+    $printed = $child.StandardOutput.ReadToEndAsync()
+    if (-not $child.WaitForExit($Limit)) {
+        try { $child.Kill() } catch { }
+        throw [TimeoutException]::new('join: a pinned tool did not finish; nothing changed')
+    }
+    $child.WaitForExit()
     $null = $dropped.Result
+    $text = $printed.Result
     if ($child.ExitCode -ne 0) { Stop-Join 'a pinned tool failed' }
     return $text
 }
