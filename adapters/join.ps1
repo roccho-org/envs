@@ -11,11 +11,13 @@
 #   a row whose public values are not this terminal's      refuse
 #   a row, and no seal             say the seal is awaited and stop
 #   a seal addressed to another    refuse
-#   a seal addressed to this terminal   say so (placing what it holds is the next part of this join)
+#   a seal addressed to this terminal   keep its bytes, open it and hold what it holds to the row (starting what it
+#                                       is for is the next part of this join)
 #
 # The row is one line on standard output and nothing else is written there; every other word goes to standard error.
 # The row holds public values only. A private key is created here and stays here: it is never printed, passed as an
-# argument or sent anywhere.
+# argument or sent anywhere. What a seal holds is opened into this process's memory when it is needed and is never
+# written down: the copy this terminal keeps is the seal's own sealed bytes.
 #
 # Everything this join reads from the fleet it reads over HTTPS from the one address below. The values the fleet has
 # decided (the entrance words, the sealed ref and its suffix, the tools and their digests, this join's directory) are
@@ -30,6 +32,8 @@ $ErrorActionPreference = 'Stop'
 $FleetBase = 'https://raw.githubusercontent.com/roccho-org/envs/proposals/'
 $FleetSystem = 'windows'
 $FleetTools = @('age', 'cloudflared', 'openssh', 'sops')
+$FleetSealKeys = @('FLEET_ACCESS_CLIENT_ID', 'FLEET_ACCESS_CLIENT_SECRET')
+$FleetTunnelKey = 'FLEET_TUNNEL_TOKEN'
 
 function Stop-Join([string]$Reason) {
     throw [InvalidOperationException]::new("join: $Reason")
@@ -106,13 +110,14 @@ function Read-Settings([string]$Text) {
 }
 
 # A child with no shell and no window. Its standard output is returned; its standard error is drained and dropped.
-function Invoke-Tool([string]$Exe, [string]$Arguments) {
+function Invoke-Tool([string]$Exe, [string]$Arguments, [hashtable]$Environment = @{}) {
     $info = New-Object Diagnostics.ProcessStartInfo($Exe, $Arguments)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    foreach ($name in $Environment.Keys) { $info.EnvironmentVariables[$name] = $Environment[$name] }
     $child = [Diagnostics.Process]::Start($info)
     try { $child.StandardInput.Close() } catch { }
     $dropped = $child.StandardError.ReadToEndAsync()
@@ -184,6 +189,27 @@ function Format-Row([string]$Identity, [string[]]$Entrances, [string]$Recipient,
     $row = '{"id":"' + $Identity + '","kind":"envs.fleet.v1","os":"' + $FleetSystem + '","entrances":[' + $offered + '],"recipient":"' + $Recipient + '","ssh_key":"' + $Enter + '"'
     if ($Entrances.Count -gt 0) { $row += ',"host_key":"' + $HostKey + '"' }
     return $row + '}'
+}
+
+# What this terminal's seal holds, opened into memory by the pinned tool with this terminal's own identity and returned
+# to the caller alone. It is held to the row: the Access service token, and the Tunnel's token exactly when the row
+# offers an entrance.
+function Open-Seal($Settings, [string]$Dir, [string]$File, [bool]$Entered) {
+    $sops = Get-Binary $Settings 'sops' $Dir
+    $retire = 'retire it (remove the row, apply, remove this directory) and join again'
+    try {
+        $text = Invoke-Tool $sops ('--decrypt --input-type yaml --output-type json "' + $File + '"') @{ SOPS_AGE_KEY_FILE = (Join-Path $Dir 'identity.age') }
+        $held = ConvertFrom-Json $text
+    } catch {
+        Stop-Join ('the seal of this id is not one this terminal opens; ' + $retire)
+    }
+    $want = $FleetSealKeys
+    if ($Entered) { $want = $FleetSealKeys + $FleetTunnelKey }
+    if (-not (Test-Keys $held $want)) { Stop-Join ('the seal of this id does not hold what its row asks for; ' + $retire) }
+    foreach ($name in $want) {
+        if (-not ($held.$name -is [string]) -or $held.$name -ceq '') { Stop-Join ('the seal of this id does not hold what its row asks for; ' + $retire) }
+    }
+    return $held
 }
 
 function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root) {
@@ -258,7 +284,24 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     if ($addressed.Count -ne 1 -or $addressed[0] -cne $recipient) {
         Stop-Join 'the seal of this id is not addressed to this terminal alone; retire it (remove the row, apply, remove this directory) and join again'
     }
-    return @{ State = 'sealed'; Row = $null; Note = 'the seal of this id is addressed to this terminal' }
+    # The seal's own bytes are what this terminal keeps, and only once they open and hold what the row asks for; a
+    # newer seal that does replaces them. What they hold is opened here to be held to the row, and let go.
+    $copy = Join-Path $dir 'sealed'
+    $next = $copy + '.next'
+    [IO.File]::WriteAllText($next, $sealed, (New-Object Text.UTF8Encoding($false)))
+    try {
+        $null = Open-Seal $settings $dir $next $entered
+        if ((Test-Path -LiteralPath $copy -PathType Leaf) -and [IO.File]::ReadAllText($copy) -ceq $sealed) {
+            Remove-Item -LiteralPath $next -Force
+        } else {
+            if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy -Force }
+            [IO.File]::Move($next, $copy)
+        }
+    } catch {
+        if (Test-Path -LiteralPath $next) { Remove-Item -LiteralPath $next -Force }
+        throw
+    }
+    return @{ State = 'sealed'; Row = $null; Note = 'the seal of this id is this terminal''s and holds what its row asks for' }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {

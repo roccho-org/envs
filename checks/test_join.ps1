@@ -86,6 +86,16 @@ try {
     Check ($lines[0] -cmatch '^join: the id is not a fleet id; nothing changed\.$' -and $lines[0] -cnotmatch '[\\/]') "the entrance said: $($lines[0])"
     Check (@(Get-ChildItem -LiteralPath $root).Count -eq 0) 'the refused entrance wrote something'
     $null = $script:said.AppendLine($printed + $errors.Result)
+    # A failure the join has no word for: one fixed line that names no path and no error, and nothing on standard output.
+    $info.Arguments = $info.Arguments -creplace 'Probe0$', 'probe0'
+    $info.EnvironmentVariables['LOCALAPPDATA'] = ''
+    $child = [Diagnostics.Process]::Start($info)
+    $errors = $child.StandardError.ReadToEndAsync()
+    $printed = $child.StandardOutput.ReadToEnd()
+    $child.WaitForExit()
+    $lines = @($errors.Result -split "`r?`n" | Where-Object { $_ -ne '' })
+    Check ($child.ExitCode -eq 2 -and $printed -ceq '' -and $lines.Count -eq 1 -and $lines[0] -cmatch '^join: failed; ' -and $lines[0] -cnotmatch '[\\/]|Exception') "the entrance's unnamed failure: exit $($child.ExitCode), out '$printed', err $($errors.Result)"
+    Check (@(Get-ChildItem -LiteralPath $root).Count -eq 0) 'the failed entrance wrote something'
 
     # The settings come first: a shape the join does not know stops it before anything is created. The same three
     # changes are refused by the reader in checks/test_fleet.py.
@@ -109,10 +119,13 @@ try {
     Check (-not (Test-Path -LiteralPath $dir)) 'a refused tool left a directory'
     Set-Site $settingsFile $real
 
-    # Every pinned tool is at its address and is the pinned bytes.
+    # Every pinned tool is at its address and is the pinned bytes. An unpacking that was cut short is cleared, not used.
     $spare = Join-Path $work 'tools'
-    $null = New-Item -ItemType Directory -Path $spare
+    $cut = Join-Path $spare ('tools\openssh-' + $decided.binaries.windows.openssh.sha256.Substring(0, 16) + '.part')
+    $null = New-Item -ItemType Directory -Path $spare, $cut
+    Set-Site (Join-Path $cut 'ssh-keygen.exe') 'cut short'
     foreach ($name in $FleetTools) { $null = Get-Binary (Read-Settings $real) $name $spare }
+    Check (-not (Test-Path -LiteralPath $cut) -and @(Get-ChildItem -LiteralPath $spare -Recurse -File -Filter 'ssh-keygen.exe').Count -eq 1) 'a cut unpacking was kept'
 
     # No key: the tools, the three keys, and the row. Again: the same bytes, and nothing here changes. The directory
     # is there before the join and open to whoever its parent is open to: the join makes it this user's alone before a
@@ -154,19 +167,65 @@ try {
     }
     Set-Site $listFile ($offer.Row + "`n")
 
-    # The seal: its one recipient, read in the clear. Not there is awaited; could not ask is not.
+    # The seal, made by the real pinned sops for the recipient created above, holding stand-in values. Its one
+    # recipient is read in the clear first; not there is awaited, could not ask is not.
+    $sops = Get-Binary (Read-Settings $real) 'sops' $spare
+    $ageKeygen = Find-Tool (Get-Binary (Read-Settings $real) 'age' $spare) 'age-keygen.exe'
+    $values = @{ FLEET_ACCESS_CLIENT_ID = ('i' * 32) + '.access'; FLEET_ACCESS_CLIENT_SECRET = 's' * 64; FLEET_TUNNEL_TOKEN = 't' * 120 }
+    function New-Seal([string[]]$Names, [string]$Recipient) {
+        $clear = Join-Path $work 'clear.json'
+        Set-Site $clear ('{' + (@($Names | ForEach-Object { '"' + $_ + '":"' + $values[$_] + '"' }) -join ',') + '}')
+        try { return Invoke-Tool $sops ('--encrypt --age ' + $Recipient + ' --input-type json --output-type yaml "' + $clear + '"') }
+        finally { Remove-Item -LiteralPath $clear -Force }
+    }
+    $all = @('FLEET_ACCESS_CLIENT_ID', 'FLEET_ACCESS_CLIENT_SECRET', 'FLEET_TUNNEL_TOKEN')
     $sealFile = Join-Path $sealedDir ('probe0' + $decided.sealed.suffix)
-    $seal = "FLEET_ACCESS_CLIENT_ID: ENC[AES256_GCM,data:AA==,type:str]`nsops:`n    age:`n        - recipient: {0}`n          enc: |`n            -----BEGIN AGE ENCRYPTED FILE-----`n            -----END AGE ENCRYPTED FILE-----`n"
+    $strangerKey = Join-Path $work 'stranger.age'
+    $null = Invoke-Tool $ageKeygen ('-o "' + $strangerKey + '"')
+    $stranger = (Invoke-Tool $ageKeygen ('-y "' + $strangerKey + '"')).Trim()
     Set-Site ($sealFile + '.broken') ''
     Refused { Invoke-Probe 'probe0' $false } 'could not be read' 'a seal that could not be asked for'
     Remove-Item -LiteralPath ($sealFile + '.broken')
-    Set-Site $sealFile ($seal -f $other)
+    # Addressed to another, or to two: refused on the recipient in the clear, before the tool is asked to open anything.
+    Set-Site $sealFile (New-Seal $all $stranger)
     Refused { Invoke-Probe 'probe0' $false } 'not addressed to this terminal alone' 'a seal for another'
-    Set-Site $sealFile (($seal -f $shape.recipient) + "        - recipient: $other`n          enc: |`n")
+    Set-Site $sealFile (New-Seal $all ($shape.recipient + ',' + $stranger))
     Refused { Invoke-Probe 'probe0' $false } 'not addressed to this terminal alone' 'a seal for two'
-    Set-Site $sealFile ($seal -f $shape.recipient)
-    Check ((Invoke-Probe 'probe0' $false).State -ceq 'sealed' -and (Tree) -ceq $before) 'a seal for this terminal is not sealed, or something changed'
+    # It names this terminal and this terminal cannot open it.
+    Set-Site $sealFile ((New-Seal $all $stranger).Replace($stranger, $shape.recipient))
+    Refused { Invoke-Probe 'probe0' $false } 'not one this terminal opens' 'a seal that only names this terminal'
+    # It opens and does not hold what the row asks for: a place's seal without its Tunnel's token.
+    Set-Site $sealFile (New-Seal $all[0..1] $shape.recipient)
+    Refused { Invoke-Probe 'probe0' $false } 'does not hold what its row asks for' 'a place''s seal without a tunnel token'
+    Check (-not (Test-Path -LiteralPath (Join-Path $dir 'sealed')) -and -not (Test-Path -LiteralPath (Join-Path $dir 'sealed.next'))) 'a refused seal was kept'
+    # This terminal's seal: kept as its sealed bytes, opened, held to the row. Again: nothing changes.
+    $good = New-Seal $all $shape.recipient
+    Set-Site $sealFile $good
+    Check ((Invoke-Probe 'probe0' $false).State -ceq 'sealed') 'a seal for this terminal is not sealed'
+    Check ([IO.File]::ReadAllText((Join-Path $dir 'sealed')) -ceq $good) 'the kept seal is not the seal''s bytes'
+    $kept = Tree
+    Check ((Invoke-Probe 'probe0' $false).State -ceq 'sealed' -and (Tree) -ceq $kept) 'a second run on the same seal changed something'
+    $opened = Open-Seal (Read-Settings $real) $dir (Join-Path $dir 'sealed') $true
+    Check ($opened.FLEET_TUNNEL_TOKEN -ceq $values.FLEET_TUNNEL_TOKEN -and $opened.FLEET_ACCESS_CLIENT_SECRET -ceq $values.FLEET_ACCESS_CLIENT_SECRET) 'the seal does not open to what was sealed'
+    # A client's row and seal: two fields, and a third is refused.
+    Set-Site $listFile ($first.Row + "`n")
+    Refused { Invoke-Probe 'probe0' $false } 'does not hold what its row asks for' 'a client''s seal with a tunnel token'
+    Check ((Tree) -ceq $kept) 'a refused seal replaced the kept one'
+    Set-Site $sealFile (New-Seal $all[0..1] $shape.recipient)
+    Check ((Invoke-Probe 'probe0' $false).State -ceq 'sealed') 'a client''s seal is not sealed'
+    Set-Site $listFile ($offer.Row + "`n")
+    # Nothing a seal held is written under this terminal's directory or said.
+    foreach ($file in @(Get-ChildItem -LiteralPath $dir -File)) {
+        $content = [IO.File]::ReadAllText($file.FullName)
+        foreach ($value in $values.Values) { Check (-not $content.Contains($value)) "a sealed value is written in $($file.Name)" }
+    }
+    foreach ($value in $values.Values) { Check (-not $script:said.ToString().Contains($value)) 'a sealed value was said' }
 
+    # The pinned connector takes its tokens from its environment, as the join will give them: never an argument.
+    $cloudflared = Get-Binary (Read-Settings $real) 'cloudflared' $spare
+    Check ((Invoke-Tool $cloudflared 'tunnel run --help').Contains('TUNNEL_TOKEN')) 'the pinned connector does not read its token from its environment'
+    $help = Invoke-Tool $cloudflared 'access ssh --help'
+    Check ($help.Contains('TUNNEL_SERVICE_TOKEN_ID') -and $help.Contains('TUNNEL_SERVICE_TOKEN_SECRET')) 'the pinned connector does not read a service token from its environment'
     # Nothing said holds a private key.
     $spoken = $script:said.ToString()
     foreach ($name in 'identity.age', 'enter', 'host') {

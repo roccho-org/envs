@@ -2056,6 +2056,12 @@ def check_fleet(root: Path, check: str) -> None:
     system = re.findall(r"(?m)^\$FleetSystem = '([a-z]+)'$", join)
     require(len(system) == 1 and system[0] in fleet.SYSTEMS and system[0] in decided["binaries"],
             "the join is not of one operating system the settings hold tools for")
+    # What a seal holds is named by the entry that seals it; the join holds a seal to exactly those names.
+    entry = load_adapter(root)
+    require(f"$FleetSealKeys = @({', '.join(repr(name) for name in entry.FLEET_KEYS)})\n" in join
+            and f"$FleetTunnelKey = {entry.FLEET_TUNNEL_KEY!r}\n" in join
+            and all(join.count(f"'{name}'") == 1 for name in (*entry.FLEET_KEYS, entry.FLEET_TUNNEL_KEY)),
+            "the join does not hold a seal to the fields the entry seals")
     shape = re.search(r"(?ms)^function Format-Row\(.*?^\}$", join)
     require(shape is not None, "the join does not print a row")
     keys = re.findall(r'"([a-z_]+)":', shape.group(0))
