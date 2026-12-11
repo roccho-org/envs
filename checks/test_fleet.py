@@ -6,6 +6,7 @@ import importlib.util
 import json
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -40,8 +41,10 @@ def ssh_key() -> str:
 
 
 def row(identity: str, entrances: list[str] | None = None, system: str = "windows") -> dict:
-    return {"id": identity, "kind": fleet.KIND, "os": system, "entrances": ["ssh"] if entrances is None else entrances,
-            "recipient": recipient(), "ssh_key": ssh_key()}
+    value = {"id": identity, "kind": fleet.KIND, "os": system, "entrances": ["ssh"] if entrances is None else entrances,
+             "recipient": recipient(), "ssh_key": ssh_key()}
+    # A terminal that offers an entrance declares the host key it is known by; one that offers none has no such field.
+    return {**value, "host_key": ssh_key()} if value["entrances"] else value
 
 
 def refused(action, pattern: str) -> None:
@@ -78,7 +81,7 @@ def main() -> None:
         finally:
             shutil.rmtree(root.parent)
 
-    # A row is exactly its six fields, with public values of their exact shapes.
+    # A row is exactly its fields, with public values of their exact shapes.
     place, client = row("alpha"), row("beta.one", entrances=[], system="nixos")
     root = written(place, client)
     try:
@@ -104,6 +107,12 @@ def main() -> None:
     bad(lambda value: value.update(token="x"), "fields differ")
     bad(lambda value: value.pop("ssh_key"), "fields differ")
     bad(lambda value: value.update(kind="envs.target.v1"), "kind is not")
+    # The host key belongs to exactly the rows that offer an entrance.
+    bad(lambda value: value.pop("host_key"), "host_key is declared exactly by a row that offers an entrance")
+    bad(lambda value: value.update(host_key=ssh_key()), "host_key is declared exactly by a row that offers an entrance",
+        base=row("alpha", entrances=[]))
+    for value in (ssh_key() + " host", "ssh-rsa AAAA", None):
+        bad(lambda item, value=value: item.update(host_key=value), "host_key is not one ed25519 public key")
     # An id is dot-joined labels without a hyphen, so two ids never derive one label.
     for identity in ("alpha-one", "Alpha", "", "a..b", ".a", "a.b.c.d", "a_b", 7):
         bad(lambda value, identity=identity: value.update(id=identity), "id shape is invalid")
@@ -126,7 +135,9 @@ def main() -> None:
     first = row("alpha")
     for change, pattern in ((lambda value: value.update(id="alpha"), "an id is declared twice"),
                             (lambda value: value.update(recipient=first["recipient"]), "one recipient is declared for two"),
-                            (lambda value: value.update(ssh_key=first["ssh_key"]), "one ssh_key is declared for two")):
+                            (lambda value: value.update(ssh_key=first["ssh_key"]), "one key is declared twice"),
+                            (lambda value: value.update(host_key=first["host_key"]), "one key is declared twice"),
+                            (lambda value: value.update(ssh_key=first["host_key"]), "one key is declared twice")):
         second = row("beta")
         change(second)
         target = written(first, second)
@@ -163,6 +174,18 @@ def main() -> None:
         sources, joined = read.declared(copy)
         assert sources == expected_sources + [fleet.FLEET.as_posix()]
         assert joined == sorted(names + [f"{new_place}-ssh.{zone}"])
+        # The same rows under every plain step of check: a test that pins this tree's declaration to today's rows would
+        # make the next terminal a change to that test, and this is where it fails. This file is left out (it would copy
+        # the copy), and so is the checker's own fixture suite, which is about the checker and not about the tree.
+        check = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
+        steps = sorted({line.split()[-1] for line in check.splitlines()
+                        if line.startswith("        run: python3 checks/test_") and len(line.split()) == 3})
+        assert "checks/test_versa_ingress_read.py" in steps and "checks/test_fleet.py" in steps, steps
+        for step in steps:
+            if step in ("checks/test_fleet.py", "checks/test_repository.py"):
+                continue
+            result = subprocess.run([sys.executable, step], cwd=copy, capture_output=True, text=True, timeout=600)
+            assert result.returncode == 0, (step, result.stdout[-2000:], result.stderr[-2000:])
         # A row the reader refuses is refused by the read and by the inspection, not skipped.
         with (copy / fleet.FLEET).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({**row("probe.bad"), "os": "linux"}, separators=(",", ":")) + "\n")

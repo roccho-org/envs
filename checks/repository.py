@@ -1909,7 +1909,12 @@ def check_fleet(root: Path, check: str) -> None:
     require("fleet.declared(root, zone_of(names, progress), names)" in source,
             "the ingress read does not take the fleet's names from the fleet's reader")
     require("run: python3 checks/test_fleet.py\n" in check, "check does not run the fleet's test")
-    require(len(rows) <= fleet.MAX_ROWS, "the fleet holds more rows than it bounds")
+    # The read bounds its declaration. A full fleet beside the roots' names must fit it, so the bound is refused here,
+    # before a merge, and not by the read after one.
+    roots = {name for relative in (VERSA_CONFIG, RENT_CONFIG)
+             for name in ingress.ingress_names((root / relative).read_text(encoding="utf-8"))}
+    require(len(rows) <= fleet.MAX_ROWS and fleet.MAX_ROWS * len(fleet.ENTRANCES) + len(roots) <= ingress.MAX_NAMES,
+            "a full fleet and the roots' names do not fit the ingress read's bound")
 
 
 def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = False) -> dict[str, Any]:

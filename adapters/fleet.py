@@ -3,13 +3,15 @@
 
 `contracts/fleet.jsonl` is the one list of the terminals that join. A row holds public values only: the terminal's id,
 its operating system, the entrances it offers (none for a terminal that only uses the others'), the age recipient its
-sealed credentials are addressed to, and the SSH public key it enters the others with. Both keys are born on the
-terminal; a row never holds anything that opens something.
+sealed credentials are addressed to, the SSH public key it enters the others with and, when it offers an entrance, the
+public host key the others know it by. Every key is born on the terminal; a row never holds anything that opens
+something.
 
 Adding a terminal is adding one row. Nothing else in this repository names a terminal of the fleet: the names a row
 publishes are derived here (`<id>-<entrance>.<zone>`, a dot in the id written as a hyphen), and every reader takes them
 from this module. A row whose derived name another row or a root already declares is refused, so one name has one
-declaration.
+declaration. The words a row may offer as entrances are a closed set here: a new word is a change to this module first,
+and only then a row.
 
 Read-only and offline: this module reads the one file and returns values.
 """
@@ -23,6 +25,9 @@ from typing import Any
 FLEET = Path("contracts/fleet.jsonl")
 KIND = "envs.fleet.v1"
 KEYS = {"id", "kind", "os", "entrances", "recipient", "ssh_key"}
+# A terminal that offers an entrance is entered, so it also declares the host key it is known by; one that offers none
+# has no such field.
+HOST_KEY = "host_key"
 SYSTEMS = ("nixos", "windows")
 # The entrances a row may offer. A word here is the second half of a published label, so the set is closed.
 ENTRANCES = ("ssh",)
@@ -46,7 +51,7 @@ def require(condition: bool, message: str) -> None:
 def row_of(value: Any, number: int) -> dict[str, Any]:
     where = f"{FLEET.as_posix()}:{number}"
     require(isinstance(value, dict), f"{where}: row is not an object")
-    require(set(value) == KEYS, f"{where}: fields differ from {sorted(KEYS)}")
+    require(KEYS <= set(value) <= KEYS | {HOST_KEY}, f"{where}: fields differ from {sorted(KEYS)}")
     require(value["kind"] == KIND, f"{where}: kind is not {KIND}")
     require(isinstance(value["id"], str) and ID.fullmatch(value["id"]) is not None, f"{where}: id shape is invalid")
     require(value["os"] in SYSTEMS, f"{where}: os is not one of {list(SYSTEMS)}")
@@ -54,10 +59,15 @@ def row_of(value: Any, number: int) -> dict[str, Any]:
     require(isinstance(entrances, list) and all(isinstance(item, str) for item in entrances)
             and entrances == sorted(set(entrances)) and set(entrances) <= set(ENTRANCES),
             f"{where}: entrances are not a sorted subset of {list(ENTRANCES)}")
+    entered = entrances != []
+    require((HOST_KEY in value) == entered, f"{where}: host_key is declared exactly by a row that offers an entrance")
     require(isinstance(value["recipient"], str) and RECIPIENT.fullmatch(value["recipient"]) is not None,
             f"{where}: recipient is not one age public recipient")
     require(isinstance(value["ssh_key"], str) and SSH_KEY.fullmatch(value["ssh_key"]) is not None,
             f"{where}: ssh_key is not one ed25519 public key without a comment")
+    if entered:
+        require(isinstance(value[HOST_KEY], str) and SSH_KEY.fullmatch(value[HOST_KEY]) is not None,
+                f"{where}: host_key is not one ed25519 public key without a comment")
     return value
 
 
@@ -78,9 +88,11 @@ def rows(root: Path) -> list[dict[str, Any]]:
         require(len(result) <= MAX_ROWS, f"{FLEET.as_posix()}: more rows than the fleet bounds")
     ids = [row["id"] for row in result]
     require(len(set(ids)) == len(ids), f"{FLEET.as_posix()}: an id is declared twice")
-    for field in ("recipient", "ssh_key"):
-        values = [row[field] for row in result]
-        require(len(set(values)) == len(values), f"{FLEET.as_posix()}: one {field} is declared for two terminals")
+    values = [row["recipient"] for row in result]
+    require(len(set(values)) == len(values), f"{FLEET.as_posix()}: one recipient is declared for two terminals")
+    # A key names one terminal in one role: no two rows share one, and no host key is also a key someone enters with.
+    values = [row["ssh_key"] for row in result] + [row[HOST_KEY] for row in result if HOST_KEY in row]
+    require(len(set(values)) == len(values), f"{FLEET.as_posix()}: one key is declared twice")
     return result
 
 

@@ -170,7 +170,7 @@ THIRD_PARTY_NOTICES.md
 - `contracts/environments.jsonl` — stage and secret-plane ownership
 - `contracts/bindings.jsonl` — application and capability bindings
 - `contracts/targets.jsonl` — desired target meaning only
-- `contracts/fleet.jsonl` — the terminals that join: one row of public values each, read only through `adapters/fleet.py`; adding a terminal is adding one row
+- `contracts/fleet.jsonl` — the terminals that join: one row of public values each, read only through `adapters/fleet.py`; adding a terminal is adding one row (a new entrance word is a change to that reader first)
 - `contracts/provider-consumer.jsonl` — envs/apps/ops responsibility and normal-path exclusions
 - `handoffs/dev-jev-api.json` — real projection/readback PASS after exact-SHA non-secret handoff
 
