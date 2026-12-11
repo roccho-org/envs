@@ -280,21 +280,29 @@ def tunnels(values: Iterable[Any], progress: dict[str, str] | None = None) -> li
 
 
 def receipt(declared_names: list[str], application_names: list[str], tunnel_names: list[str],
-            outside: list[str] | None = None, zone: str | None = None) -> dict[str, Any]:
+            outside: list[str] | None = None, zone: str | None = None,
+            fleet_names: list[str] | None = None) -> dict[str, Any]:
     """Both directions of the difference, and each entrance as the world has it.
 
     `outside` is the Access applications the account has on names this zone does not answer: they are entrances somewhere,
     but not here, so they are named and not compared (`not_in_the_zone`). `zone` is the zone the comparison was made in.
+
+    `fleet_names` is the names the fleet's rows declare. A row is declared the moment it is merged and published by the
+    dispatch that follows, so between the two its name is in the declaration and not in the world: that is the fleet's
+    ordinary state `row only`, named in `fleet_pending` and not a difference. Only that direction, and only wholly
+    unpublished: a fleet name the world holds at all is compared like any other (`entrances` shows each half), a name
+    the world holds without a row is a difference, and so is every name a root declares and the world lacks.
     """
     declared_set, access_set, tunnel_set = set(declared_names), set(application_names), set(tunnel_names)
     published = access_set | tunnel_set
+    pending = (set(fleet_names or []) & declared_set) - published
     entrances = [
         {"name": name, "access_application": name in access_set, "dns": "tunnel" if name in tunnel_set else "none"}
         for name in sorted(published | declared_set)
     ]
     difference = {
         "published_not_declared": sorted(published - declared_set),
-        "declared_not_published": sorted(declared_set - published),
+        "declared_not_published": sorted(declared_set - published - pending),
     }
     return {
         "kind": "envs.versaIngressDrift.v1",
@@ -304,6 +312,7 @@ def receipt(declared_names: list[str], application_names: list[str], tunnel_name
         "published": {"access_applications": application_names, "tunnel_names": tunnel_names,
                       "outside_the_zone": sorted(outside or [])},
         "difference": difference,
+        "fleet_pending": sorted(pending),
         "entrances": entrances,
         "not_read": [
             "the tunnels' ingress: each name is declared in one place in source and the config is derived from it, so "
@@ -362,7 +371,15 @@ def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
     states = [name for name in applications if not in_zone(name, zone)]
     applications = [name for name in applications if in_zone(name, zone)]
     state["stage"] = "difference"
-    value = receipt(declared_names, applications, records, states, zone)
+    # Which of the declared names are the fleet's rows': the same reader, the same rows and the same zone as `declared`.
+    try:
+        fleet = fleet_module()
+        joined = fleet.names(fleet.rows(root), zone)
+    except IngressError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise refused(state, "declaration", "row", "the fleet's rows are not a declaration") from exc
+    value = receipt(declared_names, applications, records, states, zone, joined)
     value["declared"]["sources"] = sources
     state["stage"] = "complete"
     return value

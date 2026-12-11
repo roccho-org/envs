@@ -272,6 +272,36 @@ def main() -> None:
                 expected = subprocess.run([sys.executable, step], cwd=ROOT, capture_output=True, text=True,
                                           timeout=1800).returncode
             assert result.returncode == expected, (step, expected, result.stdout[-2000:], result.stderr[-2000:])
+        # A row's name that no dispatch has applied yet is pending, not a difference; once the world holds it, it is
+        # neither. A root's name the world lacks stays a difference, and so does a name the world holds without a row.
+        place_name = f"{new_place}-ssh.{zone}"
+
+        def world(apps: list[str], records: list[str]):
+            def api(method: str, path: str, token: str, body: object):
+                rows = ([{"type": "self_hosted", "domain": name} for name in apps] if "/access/apps" in path else
+                        [{"type": "CNAME", "name": name, "content": "t" + read.TUNNEL_SUFFIX} for name in records])
+                return 200, {"success": True, "result": rows,
+                             "result_info": {"page": 1, "count": len(rows), "total_count": len(rows)}}
+            return read.read(copy, api, {"account": "0" * 32, "zone": "0" * 32}, "stand-in")
+
+        value = world(names, names)
+        assert value["status"] == "GREEN" and value["fleet_pending"] == [place_name], value["difference"]
+        assert value["difference"] == {"published_not_declared": [], "declared_not_published": []}
+        value = world(names + [place_name], names + [place_name])
+        assert value["status"] == "GREEN" and value["fleet_pending"] == []
+        rest = [name for name in names if name != roots[0]]
+        value = world(rest, rest)
+        assert value["status"] == "RED" and value["fleet_pending"] == [place_name]
+        assert value["difference"]["declared_not_published"] == [roots[0]]
+        for apps, records in ((names + [place_name], names), (names, names + [place_name])):
+            value = world(apps, records)
+            assert value["fleet_pending"] == [] and value["status"] == "GREEN", value["difference"]
+            assert {"name": place_name, "access_application": place_name in apps,
+                    "dns": "tunnel" if place_name in records else "none"} in value["entrances"]
+        stray = f"{new_place}x-ssh.{zone}"
+        value = world(names + [stray], names + [stray])
+        assert value["status"] == "RED" and value["difference"]["published_not_declared"] == [stray]
+        assert read.receipt(names, names, names)["fleet_pending"] == []
         # A row the reader refuses is refused by the read and by the inspection, not skipped.
         with (copy / fleet.FLEET).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({**row("probe.bad"), "os": "linux"}, separators=(",", ":")) + "\n")
