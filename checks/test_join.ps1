@@ -432,7 +432,11 @@ try {
     Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a running server was started again'
     # The terminal's own try of its second gate: its key under its row's login enters as this user; under another
     # name, or a name that is not a login's shape, it does not -- and the try changes nothing but its own known host.
-    Check ((Test-Entry $serverPlan $dir ([Environment]::UserName)) -and -not (Test-Entry $serverPlan $dir 'nosuchname0') -and -not (Test-Entry $serverPlan $dir 'a b')) 'the terminal''s own try of its entrance'
+    Check ((Test-Entry $serverPlan $dir ([Environment]::UserName)) -and -not (Test-Entry $serverPlan $dir 'nosuchname0') -and -not (Test-Entry $serverPlan $dir 'a b') -and -not (Test-Entry $serverPlan $dir '-oProxyCommand=x')) 'the terminal''s own try of its entrance'
+    # A try that cannot even be set up says no; it does not fail the run.
+    $noHost = $serverPlan.Clone(); $noHost.HostKey = (Join-Path $work 'nothing')
+    Check (-not (Test-Entry $noHost $dir ([Environment]::UserName))) 'a try that could not be set up did not say no'
+    Check ((Test-Foreign 'CORP' 'PC1') -and -not (Test-Foreign 'pc1' 'PC1')) 'an account of a domain is not told from a local one'
     Check ((Get-Marked $serverMark).Process.Id -eq $serving) 'the try of the entrance restarted the server'
     # The list grows and shrinks: the keys are replaced whole and the server is not touched.
     $grown = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @($shape.ssh_key, $strangerPub)

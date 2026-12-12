@@ -50,7 +50,7 @@ $FleetSealKeys = @('FLEET_ACCESS_CLIENT_ID', 'FLEET_ACCESS_CLIENT_SECRET')
 $FleetTunnelKey = 'FLEET_TUNNEL_TOKEN'
 $FleetServerWord = 'ssh'
 # The name a row that offers an entrance is entered under: the account this join runs as, when it can be written so.
-$FleetLogin = '^[A-Za-z0-9._-]{1,32}$'
+$FleetLogin = '^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$'
 
 function Stop-Join([string]$Reason) {
     throw [InvalidOperationException]::new("join: $Reason")
@@ -302,16 +302,18 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
     }
 }
 
+function Test-Foreign([string]$Domain, [string]$Machine) { return $Domain -ine $Machine }
+
 # The second gate, tried by the terminal itself: its own key, under the login its row names, enters its own server from
 # its own loopback as this user. It tells whether another terminal of the list could; it changes nothing.
 function Test-Entry($Plan, [string]$Dir, [string]$Login) {
     if ($Login -cnotmatch $FleetLogin) { return $false }
     $known = Join-Path $Dir 'known_self'
-    $null = Set-Kept $known ('[127.0.0.1]:' + $Plan.Port + ' ' + (Read-PublicKey ($Plan.HostKey + '.pub')) + "`n")
     $answer = ''
     try {
+        $null = Set-Kept $known ('[127.0.0.1]:' + $Plan.Port + ' ' + (Read-PublicKey ($Plan.HostKey + '.pub')) + "`n")
         $answer = Invoke-Tool $Plan.Client ('-F none -i "' + (Join-Path $Dir 'enter') + '" -p ' + $Plan.Port + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=10 -l "' + $Login + '" 127.0.0.1 whoami') @{} 20000
-    } catch [InvalidOperationException], [TimeoutException] { return $false }
+    } catch { return $false }
     return $answer.Trim() -ieq [Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
 
@@ -657,6 +659,8 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
         if ($AndRun) { $null = Stop-Connector $connectorMark; $null = Stop-Connector $serverMark }
         $offered = @()
         if ($AsPlace) { $offered = $words }
+        # The server looks the row's name up among this terminal's own accounts: an account of a domain is not one.
+        if ($offered.Count -gt 0 -and (Test-Foreign ([Environment]::UserDomainName) ([Environment]::MachineName))) { Stop-Join 'this account is not one of this terminal''s own; join as a local account' }
         if ($offered.Count -gt 0 -and $login -cnotmatch $FleetLogin) { Stop-Join 'the name of this account cannot be written in a row; join as an account whose name is letters, digits, dot, hyphen or underscore' }
         return @{ State = 'row'; Row = (Format-Row $Identity $offered $recipient $enterKey $knownAs $login)
                   Note = 'this is the row of this terminal: add it to the fleet''s list. Run this join again after the row is merged and applied (the list is read through a cache: allow a few minutes)' }
