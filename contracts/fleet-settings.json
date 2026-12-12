@@ -33,5 +33,6 @@
     "ref": "refs/heads/fleet-sealed",
     "suffix": ".sops.yaml"
   },
+  "service_token_duration": "8760h",
   "zone": "roccho.com"
 }

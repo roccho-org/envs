@@ -77,7 +77,6 @@ VALUES = {
     "VERSA_STATE_PASSPHRASE": secrets.token_hex(32),
     "CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
     "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
-    "VERSA_SERVICE_TOKEN_DURATION": f"{secrets.randbelow(90000) + 10000}h",
     jev.ROOT_STATE_GIT_TOKEN: REF_TOKEN,
 }
 
@@ -272,14 +271,12 @@ def test_apply() -> None:
             for _, stdin, env in tofu:
                 assert stdin is None and set(env) - AMBIENT == {
                     "PATH", "HOME", "CLOUDFLARE_API_TOKEN", "TF_ENCRYPTION", "TF_VAR_account_id", "TF_VAR_zone_id",
-                    "TF_VAR_zone", "TF_VAR_service_token_duration", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
+                    "TF_VAR_zone", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
                 # Its own key name on the shared passphrase; the zone is the one the declared names share.
                 assert env["TF_ENCRYPTION"] == jev.encryption_config("kf", VALUES["VERSA_STATE_PASSPHRASE"])
                 assert env["CLOUDFLARE_API_TOKEN"] == APPLY_TOKEN
-                assert (env["TF_VAR_account_id"], env["TF_VAR_zone_id"], env["TF_VAR_zone"],
-                        env["TF_VAR_service_token_duration"]) == (
-                    VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"], zone,
-                    VALUES["VERSA_SERVICE_TOKEN_DURATION"])
+                assert (env["TF_VAR_account_id"], env["TF_VAR_zone_id"], env["TF_VAR_zone"]) == (
+                    VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"], zone)
             # One seal per row, for that row's recipient alone; the Tunnel's token only where the row offers an entrance.
             sealed = {}
             for item, (_, stdin, env) in zip(rows, children.of("sops"), strict=True):
@@ -363,8 +360,7 @@ def test_red() -> None:
         pushes = [argv for argv, _, _ in children.of("git", "push") if argv[-1].endswith(fleet.SEALED_REF)]
         assert stage == "publish" and steps[-1] == "push" or not pushes, f"a refusal at {stage} published"
     # A missing input is named with its closed reason, before any child.
-    for name in ("VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID",
-                 "VERSA_SERVICE_TOKEN_DURATION"):
+    for name in ("VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID"):
         root, children, backend = fresh_root(ROWS), Children(), Backend()
         values = {key: value for key, value in VALUES.items() if key != name}
         saved = os.environ.pop(name, None)
