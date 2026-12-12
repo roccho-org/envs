@@ -596,7 +596,12 @@ try {
     Set-Site $listFile $both
     Refused { Assert-Asked 'probe1' $true $false } '^join: usage: ' 'entering together with -Place'
     Refused { Assert-Asked 'probe1' $false $true } '^join: usage: ' 'entering together with -Run'
-    Assert-Asked 'probe1' $false $false; Assert-Asked '' $true $true
+    Assert-Asked 'probe1' $false $false; Assert-Asked '' $true $true; Assert-Asked 'probe1' $false $false @('whoami')
+    Refused { Assert-Asked '' $false $false @('probe1') } '^join: usage: ' 'a second word without -Enter'
+    # As a terminal runs it: a second word by position is neither a place nor a far command, and nothing is asked.
+    $words = Join-Path $work 'usage.txt'
+    $asked = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $source 'adapters\join.ps1') + '" probe0 probe1') -Wait -PassThru -WindowStyle Hidden -RedirectStandardError $words -RedirectStandardOutput ($words + '.out')
+    Check ($asked.ExitCode -eq 2 -and [IO.File]::ReadAllText($words) -cmatch '^join: usage: ' -and [IO.File]::ReadAllText($words + '.out') -ceq '') "a second word by position: $($asked.ExitCode) $([IO.File]::ReadAllText($words))"
     Check ((Get-Label 'a.b' 'ssh') -ceq 'a-b-ssh' -and (Get-Label 'a.b.c' 'ssh') -ceq 'a-b-c-ssh') 'the label is not the reader''s'
     Check ((Format-Argument 'whoami') -ceq 'whoami' -and (Format-Argument 'a b') -ceq '"a b"' -and (Format-Argument 'a"b\') -ceq '"a\"b\\"' -and (Format-Argument '') -ceq '""') 'a word of a far command is not written as one word'
     Set-Site $settingsFile $real

@@ -41,8 +41,9 @@
 # (the settings, the list and the seal its last run kept there) and asks the fleet's address for nothing. The place's
 # login and host key are its row's; the Access service token is opened from the seal into the environment of the one
 # child that enters. It writes nothing under the user's own ssh directory, takes no lock and leaves no last word.
+# The id is the one word taken by its position; a place is entered by name alone.
 param(
-    [string]$Id,
+    [Parameter(Position = 0)][string]$Id,
     [switch]$Place,
     [switch]$Run,
     [string]$Enter = '',
@@ -384,8 +385,8 @@ function Start-Entry($Plan) {
 }
 
 # Entering changes nothing of this terminal: it is not asked for together with what makes or runs one.
-function Assert-Asked([string]$To, [bool]$AsPlace, [bool]$AndRun) {
-    if ($To -ne '' -and ($AsPlace -or $AndRun)) { Stop-Join 'usage: join.ps1 <id> [-Place] [-Run] | join.ps1 <id> -Enter <place> [command]' }
+function Assert-Asked([string]$To, [bool]$AsPlace, [bool]$AndRun, [string[]]$Words = @()) {
+    if (($To -ne '' -and ($AsPlace -or $AndRun)) -or ($To -eq '' -and @($Words).Count -gt 0)) { Stop-Join 'usage: join.ps1 <id> [-Place] [-Run] | join.ps1 <id> -Enter <place> [command]' }
 }
 
 # Enter a place; what the far side's command ends with is what this ends with. ssh's own failure (255) is tried once
@@ -847,7 +848,7 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
 if ($MyInvocation.InvocationName -ne '.') {
     $data = $env:LOCALAPPDATA
     try {
-        Assert-Asked $Enter $Place.IsPresent $Run.IsPresent
+        Assert-Asked $Enter $Place.IsPresent $Run.IsPresent $Command
         if ($Enter -ne '') { exit (Invoke-Enter $Id $Enter $Command $FleetBase $data $PSScriptRoot) }
         $result = Invoke-Join $Id $Place.IsPresent $FleetBase $data $Run.IsPresent $Run.IsPresent $PSScriptRoot
         if ($null -ne $result.Row) { [Console]::Out.Write($result.Row + "`n") }
