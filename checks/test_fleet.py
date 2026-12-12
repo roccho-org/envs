@@ -46,7 +46,7 @@ def row(identity: str, entrances: list[str] | None = None, system: str = "window
     value = {"id": identity, "kind": fleet.KIND, "os": system, "entrances": ["ssh"] if entrances is None else entrances,
              "recipient": recipient(), "ssh_key": ssh_key()}
     # A terminal that offers an entrance declares the host key it is known by; one that offers none has no such field.
-    return {**value, "host_key": ssh_key()} if value["entrances"] else value
+    return {**value, "host_key": ssh_key(), "login": "user0"} if value["entrances"] else value
 
 
 def refused(action, pattern: str) -> None:
@@ -272,6 +272,12 @@ def main() -> None:
     bad(lambda value: value.pop("host_key"), "host_key is declared exactly by a row that offers an entrance")
     bad(lambda value: value.update(host_key=ssh_key()), "host_key is declared exactly by a row that offers an entrance",
         base=row("alpha", entrances=[]))
+    # So does the login: the account a place is entered under, in a shape a row can carry.
+    bad(lambda value: value.pop("login"), "login is declared exactly by a row that offers an entrance")
+    bad(lambda value: value.update(login="user0"), "login is declared exactly by a row that offers an entrance",
+        base=row("alpha", entrances=[]))
+    for value in ("a b", "", "x" * 33, "dom\\user", "user@host", None, 7):
+        bad(lambda item, value=value: item.update(login=value), "login is not one account name")
     for value in (ssh_key() + " host", "ssh-rsa AAAA", None):
         bad(lambda item, value=value: item.update(host_key=value), "host_key is not one ed25519 public key")
     # An id is dot-joined labels without a hyphen, so two ids never derive one label.

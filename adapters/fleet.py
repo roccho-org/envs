@@ -33,6 +33,9 @@ KEYS = {"id", "kind", "os", "entrances", "recipient", "ssh_key"}
 # A terminal that offers an entrance is entered, so it also declares the host key it is known by; one that offers none
 # has no such field.
 HOST_KEY = "host_key"
+# The name a row that offers an entrance is entered under, declared by exactly those rows: an account of the terminal.
+LOGIN = "login"
+LOGIN_NAME = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 MAX_ROWS = 200
 SETTINGS = Path("contracts/fleet-settings.json")
 SETTINGS_KIND = "envs.fleetSettings.v1"
@@ -135,7 +138,8 @@ ZONE: str = settings(HERE)["zone"]
 def row_of(value: Any, number: int) -> dict[str, Any]:
     where = f"{FLEET.as_posix()}:{number}"
     require(isinstance(value, dict), f"{where}: row is not an object")
-    require(KEYS <= set(value) <= KEYS | {HOST_KEY}, f"{where}: fields differ from {sorted(KEYS)} (and {HOST_KEY}, declared exactly by a row that offers an entrance)")
+    require(KEYS <= set(value) <= KEYS | {HOST_KEY, LOGIN},
+            f"{where}: fields differ from {sorted(KEYS)} (and {HOST_KEY} and {LOGIN}, declared exactly by a row that offers an entrance)")
     require(value["kind"] == KIND, f"{where}: kind is not {KIND}")
     require(isinstance(value["id"], str) and ID.fullmatch(value["id"]) is not None, f"{where}: id shape is invalid")
     require(value["os"] in SYSTEMS, f"{where}: os is not one of {list(SYSTEMS)}")
@@ -145,6 +149,7 @@ def row_of(value: Any, number: int) -> dict[str, Any]:
             f"{where}: entrances are not a sorted subset of {list(ENTRANCES)}")
     entered = entrances != []
     require((HOST_KEY in value) == entered, f"{where}: host_key is declared exactly by a row that offers an entrance")
+    require((LOGIN in value) == entered, f"{where}: login is declared exactly by a row that offers an entrance")
     require(isinstance(value["recipient"], str) and RECIPIENT.fullmatch(value["recipient"]) is not None,
             f"{where}: recipient is not one age public recipient")
     require(isinstance(value["ssh_key"], str) and SSH_KEY.fullmatch(value["ssh_key"]) is not None,
@@ -152,6 +157,8 @@ def row_of(value: Any, number: int) -> dict[str, Any]:
     if entered:
         require(isinstance(value[HOST_KEY], str) and SSH_KEY.fullmatch(value[HOST_KEY]) is not None,
                 f"{where}: host_key is not one ed25519 public key without a comment")
+        require(isinstance(value[LOGIN], str) and LOGIN_NAME.fullmatch(value[LOGIN]) is not None,
+                f"{where}: login is not one account name")
     return value
 
 

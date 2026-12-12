@@ -164,7 +164,8 @@ try {
     # -Place before a row exists: the row of a terminal that offers the fleet's entrances, with its host key.
     $offer = Invoke-Probe 'probe0' $true
     $shape = ConvertFrom-Json $offer.Row
-    Check ((@($shape.PSObject.Properties | ForEach-Object { $_.Name }) -join ' ') -ceq 'id kind os entrances recipient ssh_key host_key') "the place row's keys: $($offer.Row)"
+    Check ((@($shape.PSObject.Properties | ForEach-Object { $_.Name }) -join ' ') -ceq 'id kind os entrances recipient ssh_key host_key login' -and $shape.login -ceq [Environment]::UserName) "the place row's keys: $($offer.Row)"
+    Check ((@((ConvertFrom-Json $first.Row).PSObject.Properties | ForEach-Object { $_.Name }) -join ' ') -ceq 'id kind os entrances recipient ssh_key') 'a row that offers nothing names a login'
     Check ((@($shape.entrances) -join ' ') -ceq (@($decided.origins.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object) -join ' ')) 'the place row does not offer the settings'' words'
     Check ($shape.host_key -cne $shape.ssh_key -and $shape.recipient -ceq (ConvertFrom-Json $first.Row).recipient -and (Tree) -ceq $before) 'the place row is not of the same keys'
 
@@ -178,10 +179,14 @@ try {
     # A row whose public values are another terminal's.
     $other = 'age1' + ('q' * 58)
     foreach ($row in @(($offer.Row -creplace 'age1[02-9ac-hj-np-z]{58}', $other), ($offer.Row -creplace '"os":"windows"', '"os":"nixos"'),
-            ($offer.Row -creplace ',"host_key":"[^"]+"', (',"host_key":"' + $shape.ssh_key + '"')))) {
+            ($offer.Row -creplace ',"host_key":"[^"]+"', (',"host_key":"' + $shape.ssh_key + '"')),
+            ($offer.Row -creplace ',"login":"[^"]+"', ',"login":"nosuchname0"'), ($offer.Row -creplace ',"login":"[^"]+"', ''))) {
         Set-Site $listFile ($row + "`n")
         Refused { Invoke-Probe 'probe0' $false } 'not this terminal' 'a row of other public values'
     }
+    # The login is this account's in whatever case the row writes it.
+    Set-Site $listFile (($offer.Row -creplace ',"login":"[^"]+"', (',"login":"' + [Environment]::UserName.ToUpperInvariant() + '"')) + "`n")
+    Check ((Invoke-Probe 'probe0' $false).State -ceq 'awaited') 'a login written in another case is not this terminal''s'
     Set-Site $listFile ($offer.Row + "`n")
 
     # The seal, made by the real pinned sops for the recipient created above, holding stand-in values. Its one
@@ -425,6 +430,10 @@ try {
         'JOIN_PROBE a key of the list under the name ' + $other + ': ' + $how
     }
     Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a running server was started again'
+    # The terminal's own try of its second gate: its key under its row's login enters as this user; under another
+    # name, or a name that is not a login's shape, it does not -- and the try changes nothing but its own known host.
+    Check ((Test-Entry $serverPlan $dir ([Environment]::UserName)) -and -not (Test-Entry $serverPlan $dir 'nosuchname0') -and -not (Test-Entry $serverPlan $dir 'a b')) 'the terminal''s own try of its entrance'
+    Check ((Get-Marked $serverMark).Process.Id -eq $serving) 'the try of the entrance restarted the server'
     # The list grows and shrinks: the keys are replaced whole and the server is not touched.
     $grown = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @($shape.ssh_key, $strangerPub)
     Check ((Start-Server $grown 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'new keys restarted the server'
@@ -529,6 +538,23 @@ try {
     Check ([IO.File]::ReadAllText((Join-Path $dir 'join.ps1')) -ceq $newer) 'a kept join did not take its successor before the settings'
     Check ([IO.File]::ReadAllText((Join-Path $dir 'last')) -cmatch '^[0-9TZ:-]{20} stopped .*settings are not the shape') 'settings a kept join does not know left no last word'
     Check (-not (Test-Path -LiteralPath (Join-Path $dir 'lock'))) 'the lock outlived a stopped run'
+    # The next run is the kept join: one that knows the settings' new key goes on where the old one stopped.
+    $after = & {
+        . (Join-Path $dir 'join.ps1')
+        $knows = ${function:Read-Settings}
+        function Read-Settings([string]$Text) { $value = ConvertFrom-Json $Text; $value.PSObject.Properties.Remove('extra'); return (& $knows (ConvertTo-Json $value -Depth 8)) }
+        Invoke-Join 'probe0' $false $base $root $true $true $dir
+    }
+    Check ($after.State -ceq 'row') "the kept join did not go on with settings it knows: $($after.State)"
+    # A join kept beside keys in a directory the settings do not name stops, and makes no terminal of the named one.
+    $moved = Join-Path $work 'moved'
+    $null = New-Item -ItemType Directory -Path $moved
+    foreach ($name in 'identity.age', 'enter', 'host') { Set-Site (Join-Path $moved $name) 'x' }
+    Set-Site $settingsFile $real
+    $treeNow = Tree
+    Refused { Invoke-Join 'probe0' $false $base $root $false $false $moved } 'no longer name' 'a join kept in a directory the settings do not name'
+    Check ((Tree) -ceq $treeNow) 'a join kept elsewhere changed this terminal''s directory'
+    Set-Site $settingsFile (ConvertTo-Json $more -Depth 8)
     # A join run from anywhere else (the first hand's copy) takes nothing before the settings.
     Set-Site $joinFile $joinText
     Refused { Invoke-Join 'probe0' $false $base $root $true $true $spare } 'settings are not the shape' 'settings a join does not know'

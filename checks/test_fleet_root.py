@@ -53,6 +53,7 @@ def row(identity: str, entrances: tuple[str, ...] = fleet.ENTRANCES, system: str
              "recipient": recipient() if to is None else to, "ssh_key": public_key()}
     if entrances:
         value[fleet.HOST_KEY] = public_key()
+        value[fleet.LOGIN] = "user0"
     return value
 
 
