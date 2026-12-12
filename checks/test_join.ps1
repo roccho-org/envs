@@ -383,9 +383,9 @@ try {
     # Entering, as another terminal of the list would from this loopback: the host key is the row's, the key is the list's.
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $known = Join-Path $work 'known'
-    function Enter([string]$Key, [int]$Port) {
+    function Enter([string]$Key, [int]$Port, [string]$As = [Environment]::UserName) {
         Set-Site $known ('[127.0.0.1]:' + $Port + ' ' + $shape.host_key + "`n")
-        $info = New-Object Diagnostics.ProcessStartInfo($ssh, ('-F none -i "' + $Key + '" -p ' + $Port + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=20 -l "' + [Environment]::UserName + '" 127.0.0.1 whoami'))
+        $info = New-Object Diagnostics.ProcessStartInfo($ssh, ('-F none -i "' + $Key + '" -p ' + $Port + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=20 -l "' + $As + '" 127.0.0.1 whoami'))
         $info.UseShellExecute = $false; $info.CreateNoWindow = $true
         $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
         $entering = [Diagnostics.Process]::Start($info)
@@ -415,6 +415,13 @@ try {
     $serving = (Get-Marked $serverMark).Process.Id
     Entered (Join-Path $dir 'enter') $sshPort 'a key of the list did not enter as this user'
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key the list does not hold'
+    # Not held to an answer, only reported: what this server does with a key of the list under a name that is not the
+    # user it runs as. (This runner is elevated; a terminal's own run is what decides.)
+    foreach ($other in 'nosuchname0', 'Administrator') {
+        $how = 'refused'
+        try { if ((Enter (Join-Path $dir 'enter') $sshPort $other).Trim() -ieq $me) { $how = 'entered as the user the server runs as' } else { $how = 'entered as another' } } catch [InvalidOperationException] { }
+        'JOIN_PROBE a key of the list under the name ' + $other + ': ' + $how
+    }
     Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a running server was started again'
     # The list grows and shrinks: the keys are replaced whole and the server is not touched.
     $grown = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @($shape.ssh_key, $strangerPub)
@@ -493,7 +500,21 @@ try {
     try {
         $second = Invoke-Join 'probe0' $false $base $root $true $true
         Check ($second.State -ceq 'busy' -and [IO.File]::ReadAllText((Join-Path $dir 'last')) -ceq $last) 'a second run did not stay out'
+        # Without -Run too: a terminal that has its keys is worked on by one run at a time.
+        Check ((Invoke-Join 'probe0' $false $base $root $false $false).State -ceq 'busy') 'a run without -Run did not stay out'
     } finally { $lock.Dispose() }
+    # The join's own lock exists only while its run holds it (the one held above was this test's, and is removed).
+    Remove-Item -LiteralPath (Join-Path $dir 'lock')
+    Check ((Invoke-Join 'probe0' $false $base $root $false $false).State -ceq 'row' -and -not (Test-Path -LiteralPath (Join-Path $dir 'lock'))) 'the lock outlived its run'
+    # A failure the join has no word for leaves its kind as the last word, and never its message.
+    $original = ${function:Get-FleetText}
+    $script:asked = 0
+    function Get-FleetText([string]$Url) { $script:asked++; if ($script:asked -ge 2) { throw [IO.IOException]::new('a word with a path C:\nowhere') }; return (& $original $Url) }
+    $unnamed = $false
+    try { $null = Invoke-Join 'probe0' $false $base $root $true $false } catch [InvalidOperationException] { } catch { $unnamed = $true }
+    ${function:Get-FleetText} = $original
+    $last = [IO.File]::ReadAllText((Join-Path $dir 'last'))
+    Check ($unnamed -and $last -cmatch '^[0-9TZ:-]{20} failed IOException\n$') "the last word of an unnamed failure: $last"
     Set-Site $joinFile $joinText
     # The task's plan: this terminal's name, the kept join with -Run and nothing sealed, no window.
     $taskPlan = Get-TaskPlan (Read-Settings $real) $dir 'probe0'
