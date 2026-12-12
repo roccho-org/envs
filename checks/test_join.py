@@ -170,15 +170,54 @@ def main() -> None:
         argv, env = join.enter_plan("probe0.user", "probe0", ["whoami"], root)
         name = fleet.label("probe0", "ssh") + "." + decided["zone"]
         assert asked == [], "entering asked the fleet's address"
-        assert argv[0] == "ssh" and argv[1:3] == ["-F", "none"] and argv[-2:] == [name, "whoami"]
+        assert argv[0] == shutil.which("ssh") and argv[0].startswith("/") and argv[1:3] == ["-F", "none"] and argv[-2:] == [name, "whoami"]
         assert argv[argv.index("-l") + 1] == "user0" and argv[argv.index("-i") + 1] == str(directory / "enter")
-        assert "ProxyCommand=cloudflared access ssh --hostname " + name in argv and "StrictHostKeyChecking=yes" in argv
+        assert "ProxyCommand=" + shutil.which("cloudflared") + " access ssh --hostname " + name in argv and "StrictHostKeyChecking=yes" in argv
         assert (directory / "known_probe0").read_text(encoding="utf-8") == name + " " + place["host_key"] + "\n"
         assert not any(value in " ".join(argv) for value in VALUES.values()), "the token is in the arguments"
         assert (env["TUNNEL_SERVICE_TOKEN_ID"], env["TUNNEL_SERVICE_TOKEN_SECRET"]) == tuple(VALUES.values())
         refused(lambda: join.enter_plan("probe0.user", "probe0.user", [], root), "not a terminal of the list that offers")
         refused(lambda: join.enter_plan("probe0.user", "probe9", [], root), "not a terminal of the list that offers")
         refused(lambda: join.enter_plan("probe1", "probe0", [], root), "no seal yet")
+        # Without a connector of its own on PATH the join does not enter.
+        path = os.environ["PATH"]
+        os.environ["PATH"] = str(work)
+        try:
+            refused(lambda: join.enter_plan("probe0.user", "probe0", [], root), "no ssh or no connector of its own")
+        finally:
+            os.environ["PATH"] = path
+
+        # The far side's exit is the join's exit. ssh's own failure is tried once more, and only when taking the seal
+        # and the list again changed what this terminal keeps.
+        class Done:
+            def __init__(self, code: int) -> None:
+                self.returncode = code
+
+        def entered(codes: list[int], change: bool) -> tuple[int, int, int]:
+            runs: list[list[str]] = []
+            joins: list[str] = []
+
+            def far(plan, env, check):
+                assert env["TUNNEL_SERVICE_TOKEN_ID"] == VALUES["FLEET_ACCESS_CLIENT_ID"] and check is False
+                runs.append(plan)
+                return Done(codes[len(runs) - 1])
+
+            def again(identity, where):
+                joins.append(identity)
+                if change:
+                    turned = lines(row, place) if (directory / "fleet.jsonl").read_text(encoding="utf-8") == lines(place, row) else lines(place, row)
+                    site[BASE + fleet.FLEET.as_posix()] = turned
+                    assert run()["state"] == "sealed"
+
+            code = join.main(["probe0.user", "enter", "probe0", "whoami"], root=root, run=far, again=again)
+            return code, len(runs), len(joins)
+
+        word = (directory / "last").read_bytes() if (directory / "last").exists() else None
+        assert entered([0], True) == (0, 1, 0) and entered([1], True) == (1, 1, 0), "an entry that ssh made was tried again"
+        assert entered([255, 0], True) == (0, 2, 1) and entered([255, 255], True) == (255, 2, 1)
+        assert entered([255], False) == (255, 1, 1), "the same seal and the same list were tried twice"
+        assert join.main(["probe0.user", "enter", "probe9"], root=root) == 2
+        assert ((directory / "last").read_bytes() if (directory / "last").exists() else None) == word, "entering wrote the word of the last join"
         print("JOIN_NIXOS_TEST=PASS")
     finally:
         shutil.rmtree(work)
