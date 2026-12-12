@@ -314,10 +314,11 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
         foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
     # It is marked the moment it exists, so a join that is cut short here leaves no connector the next run cannot see.
+    # The mark's file is the plan's: a process that has just started cannot be asked for its own yet.
     $began = $null
     try {
         $began = $child.StartTime.ToFileTimeUtc().ToString()
-        [IO.File]::WriteAllText($Plan.Mark, ($child.Id.ToString() + "`n" + $began + "`n" + $child.Path), (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText($Plan.Mark, ($child.Id.ToString() + "`n" + $began + "`n" + [IO.Path]::GetFullPath($Plan.Exe)), (New-Object Text.UTF8Encoding($false)))
     } catch { $began = $null }
     if ($null -eq $began) {
         try { $child.Kill(); $null = $child.WaitForExit(10000) } catch { }
