@@ -347,6 +347,7 @@ function Get-EnterPlan([string]$Identity, [string]$Place, [string[]]$Rest, [stri
     try {
         $offers = $Place -cmatch $FleetId -and @($target.entrances) -ccontains $FleetServerWord -and $target.host_key -is [string] -and $target.host_key -cmatch $FleetKey -and $target.login -is [string] -and $target.login -cmatch $FleetLogin
     } catch { }
+    if ($Place -ceq $Identity) { Stop-Join 'a terminal does not enter itself' }
     if (-not $offers) { Stop-Join 'the place is not a terminal of the list that offers this entrance' }
     $null = Get-Binary $settings 'sops' $Dir $false
     $ssh = Find-Tool (Get-Binary $settings 'openssh' $Dir $false) 'ssh.exe'
@@ -380,6 +381,11 @@ function Start-Entry($Plan) {
     $child = [Diagnostics.Process]::Start($info)
     $child.WaitForExit()
     return $child.ExitCode
+}
+
+# Entering changes nothing of this terminal: it is not asked for together with what makes or runs one.
+function Assert-Asked([string]$To, [bool]$AsPlace, [bool]$AndRun) {
+    if ($To -ne '' -and ($AsPlace -or $AndRun)) { Stop-Join 'usage: join.ps1 <id> [-Place] [-Run] | join.ps1 <id> -Enter <place> [command]' }
 }
 
 # Enter a place; what the far side's command ends with is what this ends with. ssh's own failure (255) is tried once
@@ -841,6 +847,7 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
 if ($MyInvocation.InvocationName -ne '.') {
     $data = $env:LOCALAPPDATA
     try {
+        Assert-Asked $Enter $Place.IsPresent $Run.IsPresent
         if ($Enter -ne '') { exit (Invoke-Enter $Id $Enter $Command $FleetBase $data $PSScriptRoot) }
         $result = Invoke-Join $Id $Place.IsPresent $FleetBase $data $Run.IsPresent $Run.IsPresent $PSScriptRoot
         if ($null -ne $result.Row) { [Console]::Out.Write($result.Row + "`n") }
