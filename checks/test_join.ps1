@@ -107,7 +107,9 @@ try {
     foreach ($change in @(
             { param($value) $value.kind = 'envs.fleetSettings.v2' },
             { param($value) $value | Add-Member -NotePropertyName extra -NotePropertyValue 1 },
-            { param($value) $value.origins.ssh.windows = '2222' })) {
+            { param($value) $value.origins.ssh.windows = '2222' },
+            { param($value) $value.zone = 'Example.test' },
+            { param($value) $value.PSObject.Properties.Remove('zone') })) {
         $bad = ConvertFrom-Json $real
         & $change $bad
         Set-Site $settingsFile (ConvertTo-Json $bad -Depth 8)

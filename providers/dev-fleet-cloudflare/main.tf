@@ -48,8 +48,8 @@ variable "service_token_duration" {
   type = string
 }
 
-# The zone's name, bound at apply from the one place the declared names already share it (the ingress read's zone); it is
-# not written in this root and not read from the zone, so a plan needs no network.
+# The zone's name, bound at apply from the one place it is written (contracts/fleet-settings.json, held to the suffix the
+# roots' names share); it is not written in this root and not read from the zone, so a plan needs no network.
 variable "zone" {
   type = string
 }

@@ -1958,9 +1958,11 @@ def check_fleet(root: Path, check: str) -> None:
     targets = (root / "contracts/targets.jsonl").read_text(encoding="utf-8")
     require(fleet.KIND not in targets, "a fleet row sits among the target rows")
     try:
-        ingress.declared(root)
+        declared_zone = ingress.zone_of(ingress.declared(root)[1])
     except ValueError as exc:
         raise RepositoryError(f"the ingress read refuses the fleet: {exc}") from exc
+    # The zone is written once, in the fleet's settings: the suffix the declared names share is held to it.
+    require(declared_zone == fleet.ZONE, "the declared names are not in the zone the fleet's settings decide")
     source = (root / "adapters/versa_ingress_read.py").read_text(encoding="utf-8")
     require("fleet.declared(root, zone_of(names, progress), names)" in source,
             "the ingress read does not take the fleet's names from the fleet's reader")
@@ -2000,7 +2002,8 @@ def check_fleet(root: Path, check: str) -> None:
         raise RepositoryError(str(exc)) from exc
     require(fleet.HERE == root.resolve() and fleet.ENTRANCES == tuple(decided["origins"])
             and all(fleet.SYSTEMS == tuple(ports) for ports in decided["origins"].values())
-            and (fleet.SEALED_REF, fleet.SEALED_SUFFIX) == (decided["sealed"]["ref"], decided["sealed"]["suffix"]),
+            and (fleet.SEALED_REF, fleet.SEALED_SUFFIX) == (decided["sealed"]["ref"], decided["sealed"]["suffix"])
+            and fleet.ZONE == decided["zone"],
             "the fleet's reader does not hold this tree's settings")
     require(code.count("://") == 1, "the fleet root routes an entrance somewhere other than the terminal's own loopback")
     reader = (root / "adapters/fleet.py").read_text(encoding="utf-8")
@@ -2009,7 +2012,7 @@ def check_fleet(root: Path, check: str) -> None:
     for where, text in (("the fleet root", code), ("the fleet's reader", reader)):
         require(not any(re.search(rf"(?<![0-9.]){port}(?![0-9.])", text) for port in ports)
                 and not any(re.search(rf'(?<!backend )"{word}"', text) for word in words)
-                and decided["sealed"]["suffix"] not in text,
+                and decided["sealed"]["suffix"] not in text and decided["zone"] not in text,
                 f"{where} writes a value that contracts/fleet-settings.json decides")
     require(check.count(FLEET_VALIDATE) == 1, "check does not validate the fleet root with the pinned tofu")
     # The label is derived once in the root: every other place reads `local.labels`.
@@ -2073,16 +2076,17 @@ def check_fleet(root: Path, check: str) -> None:
     require(all(join.count(f"'{item}'") == 1 for item in (
         "contracts/fleet-settings.json", "contracts/fleet.jsonl", fleet.SETTINGS_KIND, fleet.ID.pattern,
         fleet.RECIPIENT.pattern, fleet.WORD.pattern, fleet.BRANCH.pattern, fleet.SUFFIX.pattern, fleet.DIGEST.pattern,
-        fleet.DIRECTORY.pattern))
+        fleet.DIRECTORY.pattern, fleet.DOMAIN.pattern))
             and (fleet.SETTINGS.as_posix(), fleet.FLEET.as_posix()) == ("contracts/fleet-settings.json", "contracts/fleet.jsonl")
             and join.count(fleet.SSH_KEY.pattern) == 1
             and f"$FleetTools = @({', '.join(repr(name) for name in fleet.TOOLS)})\n" in join,
             "the join does not hold the reader's shapes")
     require(all(f"{key}" in join for key in ("binaries", "join", "kind", "origins", "sealed", ".ref", ".suffix", ".dir",
-                                             ".url", ".sha256")),
+                                             ".url", ".sha256", ".zone")),
             "the join does not read every key of the settings")
     require(not any(re.search(rf"(?<![0-9.]){port}(?![0-9.])", join) for port in ports)
             and decided["sealed"]["suffix"] not in join and decided["join"]["dir"] not in join
+            and decided["zone"] not in join
             and not any(tool[key] in join for tools in decided["binaries"].values() for tool in tools.values()
                         for key in ("sha256", "url")),
             "the join writes a value that contracts/fleet-settings.json decides")

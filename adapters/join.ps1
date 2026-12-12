@@ -90,7 +90,9 @@ function Read-Settings([string]$Text) {
     $bad = 'the fleet''s settings are not the shape this join knows; nothing changed'
     $word = '^[a-z]{2,10}$'
     try { $value = ConvertFrom-Json $Text } catch { Stop-Join $bad }
-    if (-not (Test-Keys $value @('binaries', 'join', 'kind', 'origins', 'sealed'))) { Stop-Join $bad }
+    if (-not (Test-Keys $value @('binaries', 'join', 'kind', 'origins', 'sealed', 'zone'))) { Stop-Join $bad }
+    # The zone every entrance's name is in. This join holds it to its shape; the entering side is what reads it.
+    if (-not ($value.zone -is [string]) -or $value.zone -cnotmatch '^[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,3}$') { Stop-Join $bad }
     if (-not ($value.kind -is [string]) -or $value.kind -cne 'envs.fleetSettings.v1') { Stop-Join $bad }
     if (-not (Test-Keys $value.sealed @('ref', 'suffix'))) { Stop-Join $bad }
     if (-not ($value.sealed.ref -is [string]) -or $value.sealed.ref -cnotmatch '^refs/heads/[a-z][a-z0-9-]{0,40}$') { Stop-Join $bad }

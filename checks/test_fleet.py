@@ -216,6 +216,10 @@ def main() -> None:
         lambda value: value["binaries"]["windows"]["age"].update(url="https://example.test/a b.zip"),
         lambda value: value["binaries"]["windows"]["age"].update(version="1"),
         lambda value: value.pop("sealed"),
+        lambda value: value.pop("zone"),
+        lambda value: value.update(zone="Example.test"),
+        lambda value: value.update(zone="test"),
+        lambda value: value.update(zone=["example.test"]),
         lambda value: value["sealed"].update(ref="refs/tags/fleet"),
         lambda value: value["sealed"].update(ref="fleet"),
         lambda value: value["sealed"].update(suffix="sops.yaml"),
@@ -307,6 +311,8 @@ def main() -> None:
     roots = sorted(set(read.ingress_names((ROOT / read.VERSA_ROOT).read_text(encoding="utf-8")))
                    | set(read.ingress_names((ROOT / read.RENT_ROOT).read_text(encoding="utf-8"))))
     zone = read.zone_of(roots)
+    # The zone is written once: the settings' is the one the roots' names share.
+    assert zone == fleet.ZONE == fleet.settings(ROOT)["zone"]
     current = fleet.rows(ROOT)
     sources, names = read.declared(ROOT)
     assert names == sorted(roots + fleet.names(current, zone)) and len(set(names)) == len(names)
@@ -331,6 +337,14 @@ def main() -> None:
         sources, joined = read.declared(copy)
         assert sources == expected_sources + [fleet.FLEET.as_posix()]
         assert joined == sorted(names + [f"{new_place}-ssh.{zone}"])
+        # A tree whose settings name another zone than its declared names share does not pass.
+        decided = (copy / fleet.SETTINGS).read_text(encoding="utf-8")
+        assert decided.count(f'"{zone}"') == 1
+        (copy / fleet.SETTINGS).write_text(decided.replace(f'"{zone}"', '"other.example"'), encoding="utf-8")
+        try:
+            refused(lambda: repository.inspect(copy), "not in the zone the fleet's settings decide")
+        finally:
+            (copy / fleet.SETTINGS).write_text(decided, encoding="utf-8")
         # The same rows under every plain step of check: a test that pins this tree's declaration to today's rows would
         # make the next terminal a change to that test, and this is where it fails. This file is left out (it would copy
         # the copy). The checker's own fixture suite is held to the result it has on this tree: a row must not change it.

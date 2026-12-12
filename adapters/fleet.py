@@ -49,6 +49,7 @@ DIGEST = re.compile(r"^[0-9a-f]{64}$")
 DIRECTORY = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,40}$")
 BRANCH = re.compile(r"^refs/heads/[a-z][a-z0-9-]{0,40}$")
 SUFFIX = re.compile(r"^(?:\.[a-z0-9]{1,10}){1,3}$")
+DOMAIN = re.compile(r"^[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,3}$")
 # Labels joined by dots, no hyphen: the derived label writes a dot as a hyphen, so two ids never derive the same one.
 ID = re.compile(r"^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$")
 # The public halves, by their exact shapes. An age identity (`AGE-SECRET-KEY-1…`) or a private key block matches neither.
@@ -68,7 +69,7 @@ def require(condition: bool, message: str) -> None:
 def settings_of(value: Any) -> dict[str, Any]:
     """The fleet's decided values, refused unless they are exactly the shape this reader knows."""
     where = SETTINGS.as_posix()
-    require(isinstance(value, dict) and set(value) == {"kind", "binaries", "join", "origins", "sealed"},
+    require(isinstance(value, dict) and set(value) == {"kind", "binaries", "join", "origins", "sealed", "zone"},
             f"{where}: keys differ")
     require(value["kind"] == SETTINGS_KIND, f"{where}: kind is not {SETTINGS_KIND}")
     sealed = value["sealed"]
@@ -104,6 +105,8 @@ def settings_of(value: Any) -> dict[str, Any]:
     join = value["join"]
     require(isinstance(join, dict) and set(join) == {"dir"} and isinstance(join["dir"], str)
             and DIRECTORY.fullmatch(join["dir"]) is not None, f"{where}: join is not one directory name")
+    require(isinstance(value["zone"], str) and DOMAIN.fullmatch(value["zone"]) is not None,
+            f"{where}: zone is not one name")
     return value
 
 
@@ -124,6 +127,9 @@ SYSTEMS = tuple(next(iter(ORIGINS.values())))
 # a joining terminal. Its tree is exactly one file per row, named by `sealed_path`.
 SEALED_REF: str = settings(HERE)["sealed"]["ref"]
 SEALED_SUFFIX: str = settings(HERE)["sealed"]["suffix"]
+# The zone every entrance's name is in. It is written here once; the suffix the roots' names share is held to it by the
+# repository's inspection and again by the fleet root's entry, so the root, the read and a joining terminal hold one.
+ZONE: str = settings(HERE)["zone"]
 
 
 def row_of(value: Any, number: int) -> dict[str, Any]:

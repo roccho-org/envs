@@ -32,5 +32,6 @@
   "sealed": {
     "ref": "refs/heads/fleet-sealed",
     "suffix": ".sops.yaml"
-  }
+  },
+  "zone": "roccho.com"
 }
