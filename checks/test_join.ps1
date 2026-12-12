@@ -19,6 +19,11 @@ $plain = New-Object Text.UTF8Encoding($false)
 function Set-Site([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, $plain) }
 Set-Site $settingsFile $real
 Set-Site $listFile ''
+$null = New-Item -ItemType Directory -Path (Join-Path $site 'proposals\adapters')
+$joinFile = Join-Path $site 'proposals\adapters\join.ps1'
+$joinText = [IO.File]::ReadAllText((Join-Path $source 'adapters\join.ps1')).Replace("`r`n", "`n")
+Set-Site $joinFile $joinText
+$taskNames = @()
 
 $probe = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
 $probe.Start(); $port = $probe.LocalEndpoint.Port; $probe.Stop()
@@ -372,6 +377,7 @@ try {
     # Refused entries do not shut the next one out: all of them come from the same loopback (seen below, where a key of
     # the list enters after three that were refused).
     Check ($text -cmatch '(?m)^PerSourcePenalties no$') 'the server keeps a penalty per source'
+    Check ($text -cmatch '(?m)^AuthenticationMethods publickey$') 'the server does not say keys alone in one line'
     Check ((Get-ServerPlan (Read-Settings $real) $dir @('b', 'a', 'b')).KeysText -ceq "a`nb`n" -and (Get-ServerPlan (Read-Settings $real) $dir @()).KeysText -ceq '') 'the plan''s keys are not the list''s, each once'
     foreach ($value in $values.Values) { Check (-not ($text + $serverPlan.Arguments + $serverPlan.KeysText).Contains($value)) 'the server''s plan holds a sealed value' }
     # Entering, as another terminal of the list would from this loopback: the host key is the row's, the key is the list's.
@@ -413,8 +419,10 @@ try {
     # The list grows and shrinks: the keys are replaced whole and the server is not touched.
     $grown = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @($shape.ssh_key, $strangerPub)
     Check ((Start-Server $grown 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'new keys restarted the server'
+    Check (-not $grown.Shrunk) 'a list that grew was taken for one that lost a key'
     Entered $strangerSsh $sshPort 'a key added to the list did not enter'
     Check ((Start-Server $serverPlan 3000) -ceq 'running') 'fewer keys restarted the server'
+    Check ($serverPlan.Shrunk) 'a key that left the list was not seen to leave'
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key removed from the list'
     $none = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @()
     Check ((Start-Server $none 3000) -ceq 'running' -and (Get-Item -LiteralPath $none.Keys).Length -eq 0) 'a list of no key kept a key'
@@ -458,6 +466,36 @@ try {
         foreach ($value in $values.Values) { Check (-not $content.Contains($value)) "a sealed value is written in $($file.Name) after the server" }
     }
 
+    # The kept join: the one at the fleet's address, taken when it is plain text that parses, and only then.
+    Check ((Save-Join $base $dir) -and [IO.File]::ReadAllText((Join-Path $dir 'join.ps1')) -ceq $joinText.Replace("`r`n", "`n") -and -not (Save-Join $base $dir)) 'the join was not kept, or was kept twice'
+    foreach ($broken in @(($joinText + "`nfunction {"), ($joinText + "`n# " + [char]0x3042))) {
+        Set-Site $joinFile $broken
+        Refused { Save-Join $base $dir } 'not one this terminal takes' 'a join that is not plain text that parses'
+        Check ([IO.File]::ReadAllText((Join-Path $dir 'join.ps1')) -ceq $joinText.Replace("`r`n", "`n")) 'a refused join replaced the kept one'
+    }
+    Remove-Item -LiteralPath $joinFile
+    Refused { Save-Join $base $dir } 'not at its address' 'a join that is not there'
+    Set-Site $joinFile $joinText
+    # The task's plan: this terminal's name, the kept join with -Run and nothing sealed, no window.
+    $taskPlan = Get-TaskPlan (Read-Settings $real) $dir 'probe0'
+    Check ($taskPlan.Name -ceq ($decided.join.dir + '-probe0') -and $taskPlan.Arguments.EndsWith('-File "' + (Join-Path $dir 'join.ps1') + '" probe0 -Run') -and $taskPlan.Arguments.StartsWith('--headless ') -and $taskPlan.Every -ge 1 -and $taskPlan.Every -le 15) "the task's plan: $($taskPlan.Name) $($taskPlan.Arguments)"
+    foreach ($value in $values.Values) { Check (-not ($taskPlan.Name + $taskPlan.Execute + $taskPlan.Arguments).Contains($value)) 'the task''s plan holds a sealed value' }
+    # Set once, kept as often as asked, set again when its plan changes. It is never started here: what it would run
+    # is the real fleet's join.
+    $taskPlan.Name = 'envs-join-test-' + [Guid]::NewGuid().ToString('N')
+    $taskNames += $taskPlan.Name
+    Check ((Set-Task $taskPlan) -ceq 'set' -and (Set-Task $taskPlan) -ceq 'kept') 'the task was not set once and kept'
+    $set = Get-ScheduledTask -TaskName $taskPlan.Name
+    Check (@($set.Triggers).Count -eq 2 -and [string]$set.Settings.MultipleInstances -ceq 'IgnoreNew' -and @($set.Actions).Count -eq 1 -and [string]$set.Principal.RunLevel -ceq 'Limited') 'the task is not the plan''s'
+    $taskPlan.Arguments = $taskPlan.Arguments -creplace 'probe0 -Run$', 'probe1 -Run'
+    Check ((Set-Task $taskPlan) -ceq 'set' -and (Get-ScheduledTask -TaskName $taskPlan.Name).Actions[0].Arguments.EndsWith('probe1 -Run')) 'a changed plan did not set the task again'
+    # Through the join, in the state before a row: the kept join and the task are there, and the row is printed as ever.
+    $taskNames += ($decided.join.dir + '-probe0')
+    Remove-Item -LiteralPath (Join-Path $dir 'join.ps1')
+    Set-Site $listFile ''
+    Check ((Invoke-Join 'probe0' $false $base $root $true $true).State -ceq 'row' -and (Test-Path -LiteralPath (Join-Path $dir 'join.ps1')) -and $null -ne (Get-ScheduledTask -TaskName ($decided.join.dir + '-probe0') -ErrorAction SilentlyContinue)) 'the join did not keep itself and set its task'
+    Set-Site $listFile ($offer.Row + "`n")
+
     # Some keys and not all: refused, never filled in.
     Remove-Item -LiteralPath (Join-Path $dir 'host')
     Refused { Invoke-Probe 'probe0' $false } 'some of its keys' 'a directory with some keys'
@@ -465,6 +503,7 @@ try {
 } finally {
     try { $null = Stop-Connector (Join-Path (Join-Path $root $decided.join.dir) 'connector.mark') } catch { }
     try { $null = Stop-Connector (Join-Path (Join-Path $root $decided.join.dir) 'server.mark') } catch { }
+    foreach ($name in $taskNames) { try { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop } catch { } }
     try { $null = (New-Object Net.WebClient).DownloadData("http://127.0.0.1:$port/stop") } catch { }
     $null = Wait-Job $server -Timeout 10
     Stop-Job $server; Remove-Job $server -Force

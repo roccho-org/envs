@@ -20,6 +20,13 @@
 # connector, this terminal's ssh server: the pinned one, on this terminal's loopback alone, as the user who ran this
 # join, keys only, and the keys are the list's -- every row's and no other. Running it again changes nothing.
 #
+# -Run is also what keeps it so, and it needs running by hand once: from the moment this terminal has its keys, it
+# keeps a copy of this join in this terminal's directory and a task of this user's that runs that copy with -Run at
+# every logon and every few minutes after. So a row that is merged, a seal that is published, a list that changes, a
+# pinned tool that changes and a newer join all reach this terminal without a hand. The task runs as this user while
+# this user is logged on, unelevated, and holds no password. A terminal leaves the fleet by its row being removed;
+# the task and the directory are then removed by hand on the terminal, or left: with no row they run nothing.
+#
 # The row is one line on standard output and nothing else is written there; every other word goes to standard error.
 # The row holds public values only. A private key is created here and stays here: it is never printed, passed as an
 # argument or sent anywhere. What a seal holds is opened into this process's memory when it is needed and is never
@@ -267,6 +274,7 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
         ('Port ' + [string]$Settings.origins.$FleetServerWord.$FleetSystem), 'ListenAddress 127.0.0.1',
         ('HostKey "' + $at + '/host"'), ('AuthorizedKeysFile "' + $at + '/authorized_keys"'), ('PidFile "' + $at + '/server.pid"'),
         'PubkeyAuthentication yes', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PermitEmptyPasswords no',
+        'AuthenticationMethods publickey',
         # Every entry reaches this server from this terminal's own loopback, through its connector: a penalty kept per
         # source would shut every terminal out for the failures of one. The gate against the many is the entrance's.
         'PerSourcePenalties no')
@@ -430,6 +438,11 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
 # whole and the server is not touched for them: it reads them at every entry. A configuration the pinned server does
 # not take is never put in place; one it takes replaces the old, and only then is the server started again.
 function Start-Server($Plan, [int]$Settle = 5000) {
+    # Whether a key that could enter until now no longer can: the caller then cuts whoever is in.
+    $before = @()
+    if (Test-Path -LiteralPath $Plan.Keys -PathType Leaf) { $before = @([IO.File]::ReadAllLines($Plan.Keys) | Where-Object { $_ -ne '' }) }
+    $now = @($Plan.KeysText -split "`n" | Where-Object { $_ -ne '' })
+    $Plan.Shrunk = @($before | Where-Object { $now -cnotcontains $_ }).Count -gt 0
     $null = Set-Kept $Plan.Keys $Plan.KeysText
     foreach ($file in @($Plan.Keys, $Plan.HostKey)) { Protect-File $file }
     if (-not ((Test-Path -LiteralPath $Plan.Config -PathType Leaf) -and [IO.File]::ReadAllText($Plan.Config) -ceq $Plan.ConfigText)) {
@@ -446,7 +459,44 @@ function Start-Server($Plan, [int]$Settle = 5000) {
     return Start-Connector $Plan $Settle
 }
 
-function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun = $false) {
+# This join, kept in this terminal's directory for its task to run: the one at the fleet's address, taken only when it
+# is plain text that parses. One that is not leaves the copy this terminal has.
+function Save-Join([string]$Base, [string]$Dir) {
+    $text = Get-FleetText ($Base + 'adapters/join.ps1')
+    if ($null -eq $text) { Stop-Join 'the join is not at its address; the one this terminal has stays' }
+    $errors = $null
+    $null = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+    if ($text -cmatch '[^\x0A\x20-\x7E]' -or @($errors).Count -ne 0) { Stop-Join 'the join at its address is not one this terminal takes; the one it has stays' }
+    return Set-Kept (Join-Path $Dir 'join.ps1') $text
+}
+
+# The task that keeps this terminal what its row says: this user's, unelevated, no password; at this user's logon and
+# every few minutes after; never two at once. It runs the kept join with -Run and nothing else, with no window.
+function Get-TaskPlan($Settings, [string]$Dir, [string]$Identity) {
+    $system = [Environment]::SystemDirectory
+    return @{
+        Name      = ($Settings.join.dir + '-' + $Identity)
+        Execute   = (Join-Path $system 'conhost.exe')
+        Arguments = ('--headless "' + (Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe') + '" -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $Dir 'join.ps1') + '" ' + $Identity + ' -Run')
+        Every     = 5
+        Limit     = 10
+    }
+}
+
+function Set-Task($Plan) {
+    $have = Get-ScheduledTask -TaskName $Plan.Name -ErrorAction SilentlyContinue
+    if ($null -ne $have -and @($have.Actions).Count -eq 1 -and $have.Actions[0].Execute -ceq $Plan.Execute -and $have.Actions[0].Arguments -ceq $Plan.Arguments -and
+        @($have.Triggers).Count -eq 2 -and [string]$have.State -cne 'Disabled') { return 'kept' }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $action = New-ScheduledTaskAction -Execute $Plan.Execute -Argument $Plan.Arguments
+    $triggers = @((New-ScheduledTaskTrigger -AtLogOn -User $me),
+                  (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $Plan.Every)))
+    $rules = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes $Plan.Limit) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    try { $null = Register-ScheduledTask -TaskName $Plan.Name -Action $action -Trigger $triggers -Settings $rules -Force } catch { Stop-Join 'the task that keeps this terminal could not be set' }
+    return 'set'
+}
+
+function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun = $false, [bool]$AndTask = $false) {
     if ($Identity -cnotmatch '^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$') { Stop-Join 'the id is not a fleet id; nothing changed' }
     if ($Base -cnotmatch '/[a-z]+/$' -or -not (Test-Path -LiteralPath $Root -PathType Container)) { Stop-Join 'nothing changed' }
 
@@ -482,6 +532,11 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     $recipient = (Invoke-Tool $keygen ('-y "' + $age + '"')).Trim()
     if ($recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') { Stop-Join 'a key of this terminal is not readable' }
     $enterKey, $knownAs = (Read-PublicKey ($enter + '.pub')), (Read-PublicKey ($hostKey + '.pub'))
+    # From here this terminal keeps itself: the kept join and its task, whatever state the rest of this run finds.
+    if ($AndTask) {
+        $null = Save-Join $Base $dir
+        $null = Set-Task (Get-TaskPlan $settings $dir $Identity)
+    }
 
     # 3. The list. No row yet: the row is printed, as often as asked, and nothing else happens.
     $list = Get-FleetText ($Base + 'contracts/fleet.jsonl')
@@ -556,7 +611,12 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
         return @{ State = 'sealed'; Row = $null; Note = ($note + '; its row offers no entrance, so this join runs no connector here') }
     }
     $server = $null
-    if (@($mine.entrances) -ccontains $FleetServerWord) { $server = Start-Server (Get-ServerPlan $settings $dir $keys) } else { $null = Stop-Connector $serverMark }
+    if (@($mine.entrances) -ccontains $FleetServerWord) {
+        $serverPlan = Get-ServerPlan $settings $dir $keys
+        $server = Start-Server $serverPlan
+        # A key left the list: the connector is started again, so whoever entered with it is no longer in.
+        if ($serverPlan.Shrunk) { $null = Stop-Connector $connectorMark }
+    } else { $null = Stop-Connector $serverMark }
     $state = Start-Connector (Get-RunPlan $settings $dir $held)
     $said = 'the connector of this terminal is ' + $state.Replace('started', 'started and running')
     if ($null -ne $server) { $said += '; its ssh server is ' + $server.Replace('started', 'started and running') }
@@ -566,7 +626,7 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $env:LOCALAPPDATA $Run.IsPresent
+        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $env:LOCALAPPDATA $Run.IsPresent $Run.IsPresent
         if ($null -ne $result.Row) { [Console]::Out.Write($result.Row + "`n") }
         [Console]::Error.WriteLine('join: ' + $result.Note + '.')
         exit 0
