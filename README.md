@@ -195,7 +195,8 @@ its seal. It keeps a link to the join it built there (`join`), so `<that directo
 enters a place of the list with nothing asked of this address: the place's login and host key are its row's, the name
 is the reader's label in the settings' zone, the Access service token is opened from the seal into the environment of
 the one child that enters. It writes nothing under `~/.ssh`, runs nothing and keeps no task; an entry that fails is
-tried once more after the seal and the list are taken again.
+tried once more only when ssh itself failed and taking the seal and the list again changed what the terminal keeps.
+`join.dir` is not changed once a terminal has joined: changing it is retiring every terminal and joining again.
 
 One hand on a new terminal, once: `join.ps1 <id> -Run` (with `-Place` for a terminal that offers the fleet's
 entrances). It prints the row and from then on keeps itself: a copy of the join in the terminal's directory and a task

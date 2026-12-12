@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -280,13 +281,17 @@ def enter_plan(identity: str, place: str, rest: list[str], root: Path) -> tuple[
     target = next((row for row in rows if row["id"] == place), None)
     if target is None or ENTRANCE not in target["entrances"]:
         raise JoinError("the place is not a terminal of the list that offers this entrance")
+    # Both programs by their own paths: ssh runs the connector through the user's shell, whose PATH is not this join's.
+    ssh, connector = shutil.which("ssh"), shutil.which("cloudflared")
+    if ssh is None or connector is None or not re.fullmatch(r"/[A-Za-z0-9._+/-]+", connector):
+        raise JoinError("this join has no ssh or no connector of its own: run it as the flake's join")
     held = open_seal(directory, directory / "sealed")
     name = fleet.label(place, ENTRANCE) + "." + settings["zone"]
     known = directory / ("known_" + place)
     keep(known, name + " " + target[fleet.HOST_KEY] + "\n")
-    argv = ["ssh", "-F", "none", "-i", str(directory / "enter"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+    argv = [ssh, "-F", "none", "-i", str(directory / "enter"), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + str(known), "-o", "HostKeyAlias=" + name,
-            "-o", "ProxyCommand=cloudflared access ssh --hostname " + name, "-l", target[fleet.LOGIN], name, *rest]
+            "-o", "ProxyCommand=" + connector + " access ssh --hostname " + name, "-l", target[fleet.LOGIN], name, *rest]
     env = {key: value for key, value in os.environ.items() if not key.startswith(("SOPS_", "TUNNEL_"))}
     env["TUNNEL_SERVICE_TOKEN_ID"], env["TUNNEL_SERVICE_TOKEN_SECRET"] = (held[key] for key in SEAL_KEYS)
     return argv, env
@@ -301,17 +306,36 @@ def last_word(root: Path, word: str) -> None:
         pass
 
 
-def main(argv: list[str]) -> int:
-    root = state_root()
+def enter(identity: str, place: str, rest: list[str], root: Path, *, run: Callable[..., Any] = subprocess.run,
+          again: Callable[..., Any] = join) -> int:
+    """Enter a place; what the far side's command exits with is what this exits with.
+
+    ssh's own failure (255) is tried once more, and only when taking the seal and the list again changed what this
+    terminal keeps: with the same seal and the same list a second try is the same try, and a command that had already
+    begun when the line was lost is not run twice for nothing.
+    """
+    plan, env = enter_plan(identity, place, rest, root)
+    code = run(plan, env=env, check=False).returncode
+    if code != 255:
+        return code
+    directory = Path(plan[plan.index("-i") + 1]).parent
+    held = lambda: [(directory / name).read_bytes() for name in ("sealed", "fleet.jsonl")]  # noqa: E731
+    before = held()
+    again(identity, root)
+    if held() == before:
+        return code
+    plan, env = enter_plan(identity, place, rest, root)
+    return run(plan, env=env, check=False).returncode
+
+
+def main(argv: list[str], *, root: Path | None = None, **how: Any) -> int:
+    root = root or state_root()
+    entering = len(argv) >= 3 and argv[1] == "enter"
+    # `last` is the word of the last join; entering writes nothing there (only known_<place>).
+    said = (lambda word: None) if entering else (lambda word: last_word(root, word))
     try:
-        if len(argv) >= 3 and argv[1] == "enter":
-            # A failed entry is tried once more after the seal and the list are taken again, whatever failed.
-            for attempt in (0, 1):
-                plan, env = enter_plan(argv[0], argv[2], argv[3:], root)
-                code = subprocess.run(plan, env=env, check=False).returncode
-                if code != 255 or attempt == 1:
-                    return code
-                join(argv[0], root)
+        if entering:
+            return enter(argv[0], argv[2], argv[3:], root, **how)
         if len(argv) != 1:
             print("usage: join <id> | join <id> enter <place> [command ...]", file=sys.stderr)
             return 2
@@ -319,15 +343,15 @@ def main(argv: list[str]) -> int:
         if result["row"] is not None:
             sys.stdout.write(result["row"] + "\n")
         print("join: " + result["note"] + ".", file=sys.stderr)
-        last_word(root, result["state"] + " " + result["note"])
+        said(result["state"] + " " + result["note"])
         return 0
     except JoinError as exc:
         print("join: " + str(exc) + ".", file=sys.stderr)
-        last_word(root, "stopped " + str(exc))
+        said("stopped " + str(exc))
         return 2
     except Exception as exc:  # noqa: BLE001 - its kind is kept, never its message
         print("join: failed; see the state of this terminal's directory before running again.", file=sys.stderr)
-        last_word(root, "failed " + type(exc).__name__)
+        said("failed " + type(exc).__name__)
         return 2
 
 

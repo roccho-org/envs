@@ -432,7 +432,7 @@ try {
     Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a running server was started again'
     # The terminal's own try of its second gate: its key under its row's login enters as this user; under another
     # name, or a name that is not a login's shape, it does not -- and the try changes nothing but its own known host.
-    Check ((Test-Entry $serverPlan $dir ([Environment]::UserName)) -and -not (Test-Entry $serverPlan $dir 'nosuchname0') -and -not (Test-Entry $serverPlan $dir 'a b') -and -not (Test-Entry $serverPlan $dir '-oProxyCommand=x')) 'the terminal''s own try of its entrance'
+    Check ((Test-Entry $serverPlan $dir ([Environment]::UserName)) -and -not (Test-Entry $serverPlan $dir 'nosuchname0') -and -not (Test-Entry $serverPlan $dir 'a b') -and -not (Test-Entry $serverPlan $dir '-oProxyCommand=x') -and -not (Test-Entry $serverPlan $dir '-user')) 'the terminal''s own try of its entrance'
     # A try that cannot even be set up says no; it does not fail the run.
     $noHost = $serverPlan.Clone(); $noHost.HostKey = (Join-Path $work 'nothing')
     Check (-not (Test-Entry $noHost $dir ([Environment]::UserName))) 'a try that could not be set up did not say no'
