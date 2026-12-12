@@ -43,11 +43,6 @@ variable "zone_id" {
   type = string
 }
 
-# The service token's lifetime is a deployment decision (rotation and delivery are later gates); no default.
-variable "service_token_duration" {
-  type = string
-}
-
 # The zone's name, bound at apply from the one place it is written (contracts/fleet-settings.json, held to the suffix the
 # roots' names share); it is not written in this root and not read from the zone, so a plan needs no network.
 variable "zone" {
@@ -128,7 +123,8 @@ resource "cloudflare_zero_trust_access_service_token" "terminal" {
   for_each   = local.terminals
   account_id = var.account_id
   name       = "fleet-${each.key}"
-  duration   = var.service_token_duration
+  # A decided value of the fleet: the settings', read here and written nowhere else.
+  duration = local.settings.service_token_duration
 }
 
 # Service Auth for exactly the fleet's tokens; no identity, bypass or any-token rule. A policy with no include rule is

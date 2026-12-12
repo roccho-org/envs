@@ -84,8 +84,7 @@ def validate(tofu: Path) -> None:
     """
     environment = {**os.environ, "HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
                    "CLOUDFLARE_API_TOKEN": "0" * 40, "TF_IN_AUTOMATION": "1", "TF_INPUT": "0",
-                   "TF_VAR_account_id": "0" * 32, "TF_VAR_zone_id": "0" * 32, "TF_VAR_zone": "example.test",
-                   "TF_VAR_service_token_duration": "8760h"}
+                   "TF_VAR_account_id": "0" * 32, "TF_VAR_zone_id": "0" * 32, "TF_VAR_zone": "example.test"}
     source = (ROOT / FLEET_ROOT).read_text(encoding="utf-8")
     backend = '  backend "http" {}\n'
     encryption = "  encryption {\n    state {\n      enforced = true\n    }\n    plan {\n      enforced = true\n    }\n  }\n"
@@ -136,6 +135,10 @@ def validate(tofu: Path) -> None:
             planned: dict[str, int] = {}
             deferred = 0
             changes = json.loads(result.stdout).get("resource_changes", [])
+            # Every service token's lifetime is the settings' value, with no input given for it.
+            lifetimes = [change["change"]["after"]["duration"] for change in changes
+                         if change["type"] == "cloudflare_zero_trust_access_service_token"]
+            assert set(lifetimes) <= {fleet.settings(ROOT)["service_token_duration"]}, lifetimes
             services[case] = sorted(entry["service"] for change in changes
                                     if change["type"] == "cloudflare_zero_trust_tunnel_cloudflared_config"
                                     for entry in change["change"]["after"]["config"]["ingress"])
@@ -217,6 +220,13 @@ def main() -> None:
         lambda value: value["binaries"]["windows"]["age"].update(version="1"),
         lambda value: value.pop("sealed"),
         lambda value: value.pop("zone"),
+        lambda value: value.pop("service_token_duration"),
+        lambda value: value.update(service_token_duration=8760),
+        lambda value: value.update(service_token_duration="8760"),
+        lambda value: value.update(service_token_duration="365d"),
+        lambda value: value.update(service_token_duration="0h"),
+        lambda value: value.update(service_token_duration="8760h "),
+        lambda value: value.update(service_token_duration="1h"),
         lambda value: value.update(zone="Example.test"),
         lambda value: value.update(zone="test"),
         lambda value: value.update(zone=["example.test"]),

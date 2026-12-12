@@ -97,7 +97,6 @@ jobs:
           VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
-          VERSA_SERVICE_TOKEN_DURATION: ${{ vars.VERSA_SERVICE_TOKEN_DURATION }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" fleet-root'
 
       # The zone's entrances are the ones this revision declares: what no root and no row declares is removed here, by

@@ -918,7 +918,8 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             "state_backend": ZONE_READ_STATE_BACKEND,
         },
         # The fleet root reads what the versa root already declares in the same Environment — the state passphrase, the
-        # two shared coordinates and the service token lifetime — and nothing of its own: adding a terminal places no
+        # two shared coordinates — and nothing of its own (the service token's lifetime is a decided value, the fleet's
+        # settings', and the root reads it there): adding a terminal places no
         # Secret and no Variable. Its Cloudflare token is not an Environment value: the token root below issues it. It
         # has no recipient input; a seal's recipient is its row's.
         FLEET_PLANE: {
@@ -926,7 +927,6 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             "required_variables": entries(
                 ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
                 ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
-                ("VERSA_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
             ),
             "state_backend": FLEET_STATE_BACKEND,
         },
@@ -2836,7 +2836,7 @@ def fleet_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
         "CLOUDFLARE_API_TOKEN": apply_token,
         "TF_ENCRYPTION": encryption_config(FLEET_ROOT_KEY, inputs["VERSA_STATE_PASSPHRASE"]),
         "TF_VAR_account_id": inputs["CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
-        "TF_VAR_zone": zone, "TF_VAR_service_token_duration": inputs["VERSA_SERVICE_TOKEN_DURATION"],
+        "TF_VAR_zone": zone,
         "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
     })
     progress["stage"] = "state_ref"

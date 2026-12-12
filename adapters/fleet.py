@@ -52,6 +52,8 @@ DIGEST = re.compile(r"^[0-9a-f]{64}$")
 DIRECTORY = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,40}$")
 BRANCH = re.compile(r"^refs/heads/[a-z][a-z0-9-]{0,40}$")
 SUFFIX = re.compile(r"^(?:\.[a-z0-9]{1,10}){1,3}$")
+# A service token's lifetime, in whole hours and no other unit.
+DURATION = re.compile(r"^[1-9][0-9]{1,5}h$")
 DOMAIN = re.compile(r"^[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,3}$")
 # Labels joined by dots, no hyphen: the derived label writes a dot as a hyphen, so two ids never derive the same one.
 ID = re.compile(r"^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$")
@@ -72,7 +74,7 @@ def require(condition: bool, message: str) -> None:
 def settings_of(value: Any) -> dict[str, Any]:
     """The fleet's decided values, refused unless they are exactly the shape this reader knows."""
     where = SETTINGS.as_posix()
-    require(isinstance(value, dict) and set(value) == {"kind", "binaries", "join", "origins", "sealed", "zone"},
+    require(isinstance(value, dict) and set(value) == {"kind", "binaries", "join", "origins", "sealed", "service_token_duration", "zone"},
             f"{where}: keys differ")
     require(value["kind"] == SETTINGS_KIND, f"{where}: kind is not {SETTINGS_KIND}")
     sealed = value["sealed"]
@@ -110,6 +112,9 @@ def settings_of(value: Any) -> dict[str, Any]:
             and DIRECTORY.fullmatch(join["dir"]) is not None, f"{where}: join is not one directory name")
     require(isinstance(value["zone"], str) and DOMAIN.fullmatch(value["zone"]) is not None,
             f"{where}: zone is not one name")
+    require(isinstance(value["service_token_duration"], str)
+            and DURATION.fullmatch(value["service_token_duration"]) is not None,
+            f"{where}: service_token_duration is not a number of hours")
     return value
 
 

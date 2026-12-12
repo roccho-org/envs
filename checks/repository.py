@@ -515,8 +515,10 @@ def check_shape(root: Path) -> None:
             f"unexpected provider files (state or lock files are never committed): {providers}")
     for retired in RETIRED_PATHS:
         require(not (root / retired).exists(), f"retired probe/state-proof path survives: {retired}")
-    for config in (FLEET_CONFIG, RENT_CONFIG, VERSA_CONFIG):
+    for config in (RENT_CONFIG, VERSA_CONFIG):
         check_root_config((root / config).read_text(encoding="utf-8"))
+    # The fleet's lifetime is a decided value: the settings', read by the root, and no input of anyone's.
+    check_root_config((root / FLEET_CONFIG).read_text(encoding="utf-8"), "local.settings.service_token_duration")
     check_versa_access((root / VERSA_CONFIG).read_text(encoding="utf-8"))
     check_versa_routes((root / VERSA_CONFIG).read_text(encoding="utf-8"))
 
@@ -527,7 +529,7 @@ def check_shape(root: Path) -> None:
                 f"unexpected handoffs: {handoffs}")
 
 
-def check_root_config(source: str) -> None:
+def check_root_config(source: str, duration: str = "var.service_token_duration") -> None:
     # Only what native validate accepts and must not: a plaintext local backend, unenforced encryption, a credentials
     # output printed in clear, and a service-token lifetime fixed in source rather than bound at deployment. Comments
     # never count: /* */ blocks and #, // line comments are dropped first (this root has no # or // inside a string).
@@ -541,9 +543,10 @@ def check_root_config(source: str) -> None:
             "persistent root credentials must be a sensitive output")
     # Every remaining duration assignment line (horizontal whitespace only).
     durations = [value.strip() for value in re.findall(r"(?m)^[ \t]*duration[ \t]*=[ \t]*(.*)$", text)]
-    require('variable "service_token_duration" {\n  type = string\n}\n' in text
-            and durations == ["var.service_token_duration"],
-            "the service-token duration must be a required input with no default")
+    declared = 'variable "service_token_duration" {\n  type = string\n}\n' in text
+    require(durations == [duration] and declared == (duration == "var.service_token_duration")
+            and ('variable "service_token_duration"' in text) == declared,
+            "the service-token duration must be a required input with no default, or the fleet's settings' value")
 
 
 # The versa HTTP application admits a deployment-bound email list (VERSA_ACCESS_EMAILS as TF_VAR_access_emails): a
@@ -2029,7 +2032,8 @@ def check_fleet(root: Path, check: str) -> None:
     for where, text in (("the fleet root", code), ("the fleet's reader", reader)):
         require(not any(re.search(rf"(?<![0-9.]){port}(?![0-9.])", text) for port in ports)
                 and not any(re.search(rf'(?<!backend )"{word}"', text) for word in words)
-                and decided["sealed"]["suffix"] not in text and decided["zone"] not in text,
+                and decided["sealed"]["suffix"] not in text and decided["zone"] not in text
+                and decided["service_token_duration"] not in text,
                 f"{where} writes a value that contracts/fleet-settings.json decides")
     require(check.count(FLEET_VALIDATE) == 1, "check does not validate the fleet root with the pinned tofu")
     # The label is derived once in the root: every other place reads `local.labels`.
@@ -2052,6 +2056,7 @@ def check_fleet(root: Path, check: str) -> None:
             and jobs.count("GITHUB_TOKEN") == 3 and jobs.count("          GITHUB_TOKEN: ${{ github.token }}\n") == 3
             and workflow.count(FLEET_TOKEN_STEP) == 1 and workflow.count(FLEET_TOKEN_ISSUER) == 1
             and workflow.count("secrets.CLOUDFLARE_TOKEN_ISSUER") == 1 and "CLOUDFLARE_API_TOKEN" not in workflow
+            and "DURATION" not in workflow
             and jobs.find("GITHUB_TOKEN") < jobs.find(FLEET_TOKEN_ISSUER) < jobs.find(FLEET_TOKEN_STEP)
             < jobs.find(step) < jobs.find(FLEET_SWEEP_STEP)
             and workflow.count(FLEET_SWEEP_STEP) == 1 and workflow.endswith(FLEET_SWEEP_RECEIPT),
