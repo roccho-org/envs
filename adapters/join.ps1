@@ -16,7 +16,9 @@
 # With -Run it then makes this terminal what its row says, and only in that last state: a row that offers an entrance
 # has this terminal's connector running (started if it is not, left alone if it is, started again if the pinned tool
 # changed); a row that offers none has no connector of this join's running. The Tunnel's token reaches the connector in
-# its environment alone: never as an argument, never in a file. Running it again changes nothing.
+# its environment alone: never as an argument, never in a file. A row that offers the ssh entrance has, before its
+# connector, this terminal's ssh server: the pinned one, on this terminal's loopback alone, as the user who ran this
+# join, keys only, and the keys are the list's -- every row's and no other. Running it again changes nothing.
 #
 # The row is one line on standard output and nothing else is written there; every other word goes to standard error.
 # The row holds public values only. A private key is created here and stays here: it is never printed, passed as an
@@ -39,6 +41,7 @@ $FleetSystem = 'windows'
 $FleetTools = @('age', 'cloudflared', 'openssh', 'sops')
 $FleetSealKeys = @('FLEET_ACCESS_CLIENT_ID', 'FLEET_ACCESS_CLIENT_SECRET')
 $FleetTunnelKey = 'FLEET_TUNNEL_TOKEN'
+$FleetServerWord = 'ssh'
 
 function Stop-Join([string]$Reason) {
     throw [InvalidOperationException]::new("join: $Reason")
@@ -229,10 +232,67 @@ function Open-Seal($Settings, [string]$Dir, [string]$File, [bool]$Entered) {
     return $held
 }
 
+# One file made this user's alone, whoever else it was open to, and seen to be: the pinned server reads no key from a
+# file another may write.
+function Protect-File([string]$Path) {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [IO.File]::GetAccessControl($Path)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) { $null = $acl.RemoveAccessRule($rule) }
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'Allow')))
+    [IO.File]::SetAccessControl($Path, $acl)
+    $seen = [IO.File]::GetAccessControl($Path)
+    $who = @($seen.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    if (-not $seen.AreAccessRulesProtected -or $who.Count -ne 1 -or $who[0] -cne $me.Value) { Stop-Join 'a file of this terminal could not be made this user''s alone' }
+}
+
+# A file of this join's own words: written whole beside its place and moved there, and only when the words changed.
+function Set-Kept([string]$Path, [string]$Text) {
+    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and [IO.File]::ReadAllText($Path) -ceq $Text) { return $false }
+    $next = $Path + '.next'
+    [IO.File]::WriteAllText($next, $Text, (New-Object Text.UTF8Encoding($false)))
+    Protect-File $next
+    if (Test-Path -LiteralPath $Path -PathType Leaf) { [IO.File]::Replace($next, $Path, [NullString]::Value) } else { [IO.File]::Move($next, $Path) }
+    return $true
+}
+
+# What -Run starts for a row that offers the ssh entrance: the pinned server and the whole of its configuration. It
+# listens on this terminal's loopback alone, at the settings' port; it takes keys and nothing else; its host key is the
+# one this terminal's row publishes; the keys it takes are the list's, every row's, in one file that is replaced whole.
+function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
+    if (@($Settings.origins.PSObject.Properties | ForEach-Object { $_.Name }) -cnotcontains $FleetServerWord) { Stop-Join 'the fleet''s settings do not say where this entrance listens' }
+    if ($Dir -cmatch '["\r\n]') { Stop-Join 'this terminal''s directory cannot be named to its server' }
+    $at = $Dir.Replace('\', '/')
+    $config = @(
+        ('Port ' + [string]$Settings.origins.$FleetServerWord.$FleetSystem), 'ListenAddress 127.0.0.1',
+        ('HostKey "' + $at + '/host"'), ('AuthorizedKeysFile "' + $at + '/authorized_keys"'), ('PidFile "' + $at + '/server.pid"'),
+        'PubkeyAuthentication yes', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PermitEmptyPasswords no',
+        # Every entry reaches this server from this terminal's own loopback, through its connector: a penalty kept per
+        # source would shut every terminal out for the failures of one. The gate against the many is the entrance's.
+        'PerSourcePenalties no')
+    $listed = @($Keys | Sort-Object -Unique)
+    $config_file = Join-Path $Dir 'sshd_config'
+    return @{
+        What        = 'ssh server'
+        Exe         = (Find-Tool (Get-Binary $Settings 'openssh' $Dir) 'sshd.exe')
+        Arguments   = ('-D -e -f "' + $config_file + '"')
+        Environment = @{}
+        Log         = (Join-Path $Dir 'server.log')
+        Out         = (Join-Path $Dir 'server.out')
+        Mark        = (Join-Path $Dir 'server.mark')
+        Config      = $config_file
+        ConfigText  = (($config -join "`n") + "`n")
+        Keys        = (Join-Path $Dir 'authorized_keys')
+        KeysText    = $(if ($listed.Count -eq 0) { '' } else { ($listed -join "`n") + "`n" })
+        HostKey     = (Join-Path $Dir 'host')
+    }
+}
+
 # What -Run starts for a row that offers an entrance: the pinned connector, arguments that hold nothing sealed, and the
 # Tunnel's token in the child's environment alone. A pure function of the settings, the directory and the seal.
 function Get-RunPlan($Settings, [string]$Dir, $Held) {
     return @{
+        What        = 'connector'
         Exe         = (Get-Binary $Settings 'cloudflared' $Dir)
         Arguments   = 'tunnel --no-autoupdate run'
         Environment = @{ TUNNEL_TOKEN = $Held.$FleetTunnelKey }
@@ -261,7 +321,7 @@ function Get-Marked([string]$Mark) {
     try { $file = [string]$process.Path } catch { }
     try { $gone = $process.HasExited } catch { }
     $verdict = Get-MarkVerdict $parts[1] $parts[2] $began $file $gone
-    if ($verdict -ceq 'unseen') { Stop-Join 'the connector of this terminal cannot be seen yet; nothing changed, run this again' }
+    if ($verdict -ceq 'unseen') { Stop-Join 'what this join started here cannot be seen yet; nothing changed, run this again' }
     if ($verdict -cne 'same') { return $null }
     return @{ Process = $process; Path = $parts[2] }
 }
@@ -284,7 +344,7 @@ function Stop-Connector([string]$Mark, [int]$Limit = 10000) {
         try { $marked.Process.Kill() } catch { }
         $ended = $false
         try { $ended = $marked.Process.WaitForExit($Limit) } catch { }
-        if (-not $ended -and $null -ne (Get-Marked $Mark)) { Stop-Join 'the connector of this terminal did not stop; it is still marked as running' }
+        if (-not $ended -and $null -ne (Get-Marked $Mark)) { Stop-Join 'what this join started here did not stop; it is still marked as running' }
     }
     if (Test-Path -LiteralPath $Mark) { Remove-Item -LiteralPath $Mark -Force }
     return ($null -ne $marked)
@@ -292,7 +352,7 @@ function Stop-Connector([string]$Mark, [int]$Limit = 10000) {
 
 # Whether what the connector said holds a value the plan gave it in its environment. Read in memory; only yes or no
 # leaves here.
-function Test-Spoken($Plan) {
+function Test-Spoken($Plan, [int]$Piece = 65536) {
     $values = @(@($Plan.Environment.Values) | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
     if ($values.Count -eq 0) { return $false }
     $longest = (@($values | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
@@ -302,7 +362,7 @@ function Test-Spoken($Plan) {
         try {
             # A piece at a time, each read with the end of the one before it, so a value across two pieces is seen.
             $reader = New-Object IO.StreamReader($stream)
-            $buffer = New-Object char[] 65536
+            $buffer = New-Object char[] $Piece
             $kept = ''
             while (($count = $reader.Read($buffer, 0, $buffer.Length)) -gt 0) {
                 $text = $kept + (New-Object string($buffer, 0, $count))
@@ -317,12 +377,13 @@ function Test-Spoken($Plan) {
 # Every file a connector's words are kept in: the last start's, and the one before it.
 function Get-Spoken($Plan) { return @($Plan.Log, ($Plan.Log + '.old'), $Plan.Out) }
 
-# A connector that wrote down what it was given in its environment is stopped, and what it wrote is deleted.
+# A connector that wrote down what it was given in its environment is stopped, and what it wrote is deleted. (When it
+# cannot be stopped yet, the join stops first and what it wrote is deleted by the run that can.)
 function Assert-Unspoken($Plan) {
     if (-not (Test-Spoken $Plan)) { return }
     $null = Stop-Connector $Plan.Mark
     foreach ($file in (Get-Spoken $Plan)) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force } }
-    Stop-Join 'the connector of this terminal wrote down what was sealed; it is stopped and what it wrote is deleted'
+    Stop-Join 'what this join started here wrote down what was sealed; it is stopped and what it wrote is deleted'
 }
 
 # Makes the plan's connector the one running. It is left running when the join ends, so it is not started through
@@ -355,14 +416,34 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
     if ($null -eq $began) {
         try { $child.Kill(); $null = $child.WaitForExit(10000) } catch { }
         if (Test-Path -LiteralPath $Plan.Mark) { Remove-Item -LiteralPath $Plan.Mark -Force }
-        Stop-Join 'the connector of this terminal could not be marked; it is stopped'
+        Stop-Join 'what this join started here could not be marked; it is stopped'
     }
     if ($child.WaitForExit($Settle)) {
         Remove-Item -LiteralPath $Plan.Mark -Force
-        Stop-Join 'the connector of this terminal did not stay up; what it said is in this terminal''s directory'
+        Stop-Join ('the ' + $Plan.What + ' of this terminal did not stay up; what it said is in this terminal''s directory')
     }
     Assert-Unspoken $Plan
     return 'started'
+}
+
+# Makes the plan's server the one running, with the plan's keys and the plan's configuration. The keys are replaced
+# whole and the server is not touched for them: it reads them at every entry. A configuration the pinned server does
+# not take is never put in place; one it takes replaces the old, and only then is the server started again.
+function Start-Server($Plan, [int]$Settle = 5000) {
+    $null = Set-Kept $Plan.Keys $Plan.KeysText
+    foreach ($file in @($Plan.Keys, $Plan.HostKey)) { Protect-File $file }
+    if (-not ((Test-Path -LiteralPath $Plan.Config -PathType Leaf) -and [IO.File]::ReadAllText($Plan.Config) -ceq $Plan.ConfigText)) {
+        $next = $Plan.Config + '.next'
+        [IO.File]::WriteAllText($next, $Plan.ConfigText, (New-Object Text.UTF8Encoding($false)))
+        Protect-File $next
+        try { $null = Invoke-Tool $Plan.Exe ('-t -f "' + $next + '"') } catch [InvalidOperationException] {
+            Remove-Item -LiteralPath $next -Force
+            Stop-Join 'the configuration of this terminal''s ssh server is not one the pinned server takes; nothing changed'
+        }
+        $null = Stop-Connector $Plan.Mark
+        if (Test-Path -LiteralPath $Plan.Config -PathType Leaf) { [IO.File]::Replace($next, $Plan.Config, [NullString]::Value) } else { [IO.File]::Move($next, $Plan.Config) }
+    }
+    return Start-Connector $Plan $Settle
 }
 
 function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun = $false) {
@@ -406,14 +487,21 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     $list = Get-FleetText ($Base + 'contracts/fleet.jsonl')
     if ($null -eq $list) { Stop-Join 'the fleet''s list is not there' }
     $mine = $null
+    $keys = @()
     foreach ($line in ($list -split "`n")) {
         if ($line.Trim() -eq '') { continue }
         try { $row = ConvertFrom-Json $line } catch { Stop-Join 'the fleet''s list is not readable' }
         if ($row.id -ceq $Identity) { $mine = $row }
+        # Every row's key is a key of the fleet: one that is not the shape of a key stops the join, it is not skipped.
+        $key = $null
+        try { $key = $row.ssh_key } catch { }
+        if (-not ($key -is [string]) -or $key -cnotmatch '^ssh-ed25519 [0-9A-Za-z+/]{68}$') { Stop-Join 'the fleet''s list is not readable' }
+        $keys += $key
     }
+    $connectorMark, $serverMark = (Join-Path $dir 'connector.mark'), (Join-Path $dir 'server.mark')
     if ($null -eq $mine) {
         # -Run on a terminal whose row is gone from a list that was read: it is retired, and its connector stops.
-        if ($AndRun) { $null = Stop-Connector (Join-Path $dir 'connector.mark') }
+        if ($AndRun) { $null = Stop-Connector $connectorMark; $null = Stop-Connector $serverMark }
         $offered = @()
         if ($AsPlace) { $offered = $words }
         return @{ State = 'row'; Row = (Format-Row $Identity $offered $recipient $enterKey $knownAs)
@@ -461,12 +549,19 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     if (-not $AndRun) { return @{ State = 'sealed'; Row = $null; Note = $note } }
 
     # 5. -Run: this terminal is made what its row says. A row that offers nothing runs no connector of this join's.
+    # What is started is started server first, connector after; what is stopped, connector first.
     if (-not $entered) {
-        $null = Stop-Connector (Join-Path $dir 'connector.mark')
+        $null = Stop-Connector $connectorMark
+        $null = Stop-Connector $serverMark
         return @{ State = 'sealed'; Row = $null; Note = ($note + '; its row offers no entrance, so this join runs no connector here') }
     }
+    $server = $null
+    if (@($mine.entrances) -ccontains $FleetServerWord) { $server = Start-Server (Get-ServerPlan $settings $dir $keys) } else { $null = Stop-Connector $serverMark }
     $state = Start-Connector (Get-RunPlan $settings $dir $held)
-    return @{ State = $state; Row = $null; Note = ('the connector of this terminal is ' + $state.Replace('started', 'started and running')) }
+    $said = 'the connector of this terminal is ' + $state.Replace('started', 'started and running')
+    if ($null -ne $server) { $said += '; its ssh server is ' + $server.Replace('started', 'started and running') }
+    if ($server -ceq 'started') { $state = 'started' }
+    return @{ State = $state; Row = $null; Note = $said }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
