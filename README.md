@@ -186,7 +186,13 @@ apply gives it its entrance and its credentials. A box marked `not built` is par
 yet.
 
 Built: join, row, apply, seal, sweep (reporting), connector, ssh server, the task that keeps a terminal, the NixOS join
-of a terminal that enters. Not built: entering from a Windows terminal, a NixOS terminal that offers an entrance.
+of a terminal that enters, entering from a Windows terminal. Not built: a NixOS terminal that offers an entrance.
+
+A Windows terminal enters with the join its directory keeps: `<that directory>\join.ps1 <id> -Enter <place> [command]`.
+It means what the NixOS `enter` means: the settings, the list and the seal are the ones the last run kept, the place's
+login and host key are its row's, the Access service token is in the child's environment alone, nothing is written
+under the user's own ssh directory, no lock is taken and no last word is left. A far command that has a word
+beginning with a hyphen is given as one quoted argument.
 
 A NixOS terminal that enters others: `nix run github:roccho-org/envs/proposals#join -- <id>` (`adapters/join.py`; its
 tools are this flake's lock, the shapes are the reader's own file). It makes the same three keys in
@@ -247,7 +253,7 @@ flowchart TB
   Seal["Its seal"] -->|opened by this terminal alone| Run
   Run --> Connector["Pinned connector<br/>token in its environment alone"]
   Run --> Sshd["Pinned sshd on loopback<br/>keys only, the keys of the list"]
-  Other["Another terminal of the list"] --> Client["join enter: pinned ssh and client connector<br/>NixOS built, Windows not built"]
+  Other["Another terminal of the list"] --> Client["join enter: pinned ssh and client connector<br/>join enter / join.ps1 -Enter"]
   Client -->|service token: Access| Cloud["Cloudflare: the entrance's name"]
   Cloud -->|tunnel| Connector
   Connector -->|loopback| Sshd

@@ -36,10 +36,17 @@
 # decided (the entrance words, the sealed ref and its suffix, the tools and their digests, this join's directory) are
 # contracts/fleet-settings.json's and are written nowhere in this file. -Place is for the first run alone: it asks for
 # the row of a terminal that offers the fleet's entrances. Once a row exists, the row decides.
+#
+# -Enter <place> [command] is the kept join's: it enters a place of the list from what this terminal's directory holds
+# (the settings, the list and the seal its last run kept there) and asks the fleet's address for nothing. The place's
+# login and host key are its row's; the Access service token is opened from the seal into the environment of the one
+# child that enters. It writes nothing under the user's own ssh directory, takes no lock and leaves no last word.
 param(
     [string]$Id,
     [switch]$Place,
-    [switch]$Run
+    [switch]$Run,
+    [string]$Enter = '',
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Command = @()
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -51,6 +58,10 @@ $FleetTunnelKey = 'FLEET_TUNNEL_TOKEN'
 $FleetServerWord = 'ssh'
 # The name a row that offers an entrance is entered under: the account this join runs as, when it can be written so.
 $FleetLogin = '^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$'
+$FleetId = '^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$'
+$FleetKey = '^ssh-ed25519 [0-9A-Za-z+/]{68}$'
+# A path that can be written into a command another program's shell will read: no space, no quote, nothing to expand.
+$FleetPath = '^[A-Za-z]:\\[A-Za-z0-9._~\\-]+$'
 
 function Stop-Join([string]$Reason) {
     throw [InvalidOperationException]::new("join: $Reason")
@@ -158,13 +169,14 @@ function Invoke-Tool([string]$Exe, [string]$Arguments, [hashtable]$Environment =
 
 # One pinned tool: fetched, held to its digest, and only then unpacked. A file that is not the pinned one is deleted
 # and the join stops; nothing of it runs.
-function Get-Binary($Settings, [string]$Name, [string]$Dir) {
+function Get-Binary($Settings, [string]$Name, [string]$Dir, [bool]$Fetch = $true) {
     $pin = $Settings.binaries.$FleetSystem.$Name
     $store = Join-Path $Dir 'tools'
     $null = New-Item -ItemType Directory -Force -Path $store
     $packed = $pin.url -cmatch '\.zip$'
     $file = Join-Path $store ($Name + '-' + $pin.sha256.Substring(0, 16) + $(if ($packed) { '.zip' } else { '.exe' }))
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+        if (-not $Fetch) { Stop-Join 'this terminal has not joined: run the join first' }
         $bytes = Get-FleetBytes $pin.url
         if ($null -eq $bytes) { Stop-Join 'a pinned tool is not at its address; nothing changed' }
         [IO.File]::WriteAllBytes($file, $bytes)
@@ -303,6 +315,95 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
 }
 
 function Test-Foreign([string]$Domain, [string]$Machine) { return $Domain -ine $Machine }
+
+# The one label a row publishes for an entrance: the reader's own formula.
+function Get-Label([string]$Identity, [string]$Entrance) { return $Identity.Replace('.', '-') + '-' + $Entrance }
+
+# One word of a far command, written so the child reads it as one word.
+function Format-Argument([string]$Text) {
+    if ($Text -cmatch '^[A-Za-z0-9._:/=@,+~-]+$') { return $Text }
+    return '"' + (($Text -creplace '(\\*)"', '$1$1\"') -creplace '(\\+)$', '$1$1') + '"'
+}
+
+# What entering runs: the pinned ssh through the pinned connector, and the two values that alone are added to the
+# child's environment. Everything is read from this terminal's directory -- the settings, the list and the seal its
+# last run kept -- so entering asks the fleet's address for nothing, and no tool is fetched for it.
+function Get-EnterPlan([string]$Identity, [string]$Place, [string[]]$Rest, [string]$Dir) {
+    $first = 'this terminal has not joined: run the join first'
+    $settingsCopy, $listCopy, $copy = (Join-Path $Dir 'settings.json'), (Join-Path $Dir 'fleet.jsonl'), (Join-Path $Dir 'sealed')
+    if (-not (Test-Path -LiteralPath $settingsCopy -PathType Leaf) -or -not (Test-Path -LiteralPath $listCopy -PathType Leaf)) { Stop-Join $first }
+    $settings = Read-Settings ([IO.File]::ReadAllText($settingsCopy))
+    $mine, $target = $null, $null
+    foreach ($line in ([IO.File]::ReadAllText($listCopy) -split "`n")) {
+        if ($line.Trim() -eq '') { continue }
+        try {
+            $row = ConvertFrom-Json $line
+            if ($row.id -ceq $Identity) { $mine = $row }
+            if ($row.id -ceq $Place) { $target = $row }
+        } catch { Stop-Join $first }
+    }
+    if ($null -eq $mine -or -not (Test-Path -LiteralPath $copy -PathType Leaf)) { Stop-Join 'this terminal has no seal yet: run the join again after its row is merged and applied' }
+    $offers = $false
+    try {
+        $offers = $Place -cmatch $FleetId -and @($target.entrances) -ccontains $FleetServerWord -and $target.host_key -is [string] -and $target.host_key -cmatch $FleetKey -and $target.login -is [string] -and $target.login -cmatch $FleetLogin
+    } catch { }
+    if (-not $offers) { Stop-Join 'the place is not a terminal of the list that offers this entrance' }
+    $null = Get-Binary $settings 'sops' $Dir $false
+    $ssh = Find-Tool (Get-Binary $settings 'openssh' $Dir $false) 'ssh.exe'
+    $connector = Get-Binary $settings 'cloudflared' $Dir $false
+    # ssh runs the connector through a shell: a path that shell would split or expand is not written into its command.
+    if ($Dir -cnotmatch $FleetPath -or $connector -cnotmatch $FleetPath) { Stop-Join 'this terminal''s directory has a path the entering side cannot name to its connector; nothing ran' }
+    $held = Open-Seal $settings $Dir $copy (@($mine.entrances).Count -gt 0)
+    $name = (Get-Label $Place $FleetServerWord) + '.' + $settings.zone
+    $known = Join-Path $Dir ('known_' + $Place)
+    $null = Set-Kept $known ($name + ' ' + $target.host_key + "`n")
+    $arguments = '-F none -i ' + (Join-Path $Dir 'enter') + ' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=' + $known + ' -o HostKeyAlias=' + $name + ' -o "ProxyCommand=' + $connector + ' access ssh --hostname ' + $name + '" -l ' + $target.login + ' ' + $name
+    foreach ($word in @($Rest)) { $arguments += ' ' + (Format-Argument $word) }
+    return @{
+        Exe         = $ssh
+        Arguments   = $arguments
+        Known       = $known
+        # The Access service token and nothing else the seal holds: a place's own Tunnel token is not the child's.
+        Environment = @{ TUNNEL_SERVICE_TOKEN_ID = $held.($FleetSealKeys[0]); TUNNEL_SERVICE_TOKEN_SECRET = $held.($FleetSealKeys[1]) }
+    }
+}
+
+# The child that enters: this console is its console, nothing of it is read or limited, and what it ends with is
+# returned. Of the connector's and the seal tool's own variables it inherits none but the plan's two.
+function Start-Entry($Plan) {
+    $info = New-Object Diagnostics.ProcessStartInfo($Plan.Exe, $Plan.Arguments)
+    $info.UseShellExecute = $false
+    foreach ($name in @($info.EnvironmentVariables.Keys)) {
+        if ($name -match '^(?:TUNNEL_|SOPS_)') { $info.EnvironmentVariables.Remove($name) }
+    }
+    foreach ($name in $Plan.Environment.Keys) { $info.EnvironmentVariables[$name] = $Plan.Environment[$name] }
+    $child = [Diagnostics.Process]::Start($info)
+    $child.WaitForExit()
+    return $child.ExitCode
+}
+
+# Enter a place; what the far side's command ends with is what this ends with. ssh's own failure (255) is tried once
+# more, and only when taking the seal and the list again changed what this terminal keeps: that taking is a run
+# without -Run, so it starts nothing, stops nothing, sets no task and takes no newer join.
+function Invoke-Enter([string]$Identity, [string]$Place, [string[]]$Rest, [string]$Base, [string]$Root, [string]$From, [scriptblock]$Start = $null, [scriptblock]$Again = $null) {
+    $kept = $From -ne '' -and @(@('identity.age', 'enter', 'host') | Where-Object { Test-Path -LiteralPath (Join-Path $From $_) -PathType Leaf }).Count -eq 3
+    if (-not $kept) { Stop-Join 'entering is for the join kept in this terminal''s directory: run that one' }
+    if ($Identity -cnotmatch $FleetId) { Stop-Join 'the id is not a fleet id; nothing changed' }
+    if ($null -eq $Start) { $Start = { param($Plan) Start-Entry $Plan } }
+    if ($null -eq $Again) { $Again = { $null = Invoke-Join $Identity $false $Base $Root $false $false $From } }
+    $holds = { @(@('sealed', 'fleet.jsonl') | ForEach-Object { [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $From $_))) }) -join ' ' }
+    $code = [int](& $Start (Get-EnterPlan $Identity $Place $Rest $From))
+    if ($code -ne 255) { return $code }
+    $before = & $holds
+    [Console]::Error.WriteLine('join: the entry failed; taking the seal and the list again.')
+    try { & $Again } catch [InvalidOperationException], [TimeoutException] {
+        # ssh's failure stays the answer: 2 would read as the far side's own.
+        [Console]::Error.WriteLine($_.Exception.Message + '.')
+        return $code
+    }
+    if ((& $holds) -ceq $before) { return $code }
+    return [int](& $Start (Get-EnterPlan $Identity $Place $Rest $From))
+}
 
 # The second gate, tried by the terminal itself: its own key, under the login its row names, enters its own server from
 # its own loopback as this user. It tells whether another terminal of the list could; it changes nothing.
@@ -571,7 +672,7 @@ function Enter-Run([string]$Dir) {
 }
 
 function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun, [bool]$AndTask, [string]$From) {
-    if ($Identity -cnotmatch '^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$') { Stop-Join 'the id is not a fleet id; nothing changed' }
+    if ($Identity -cnotmatch $FleetId) { Stop-Join 'the id is not a fleet id; nothing changed' }
     if ($Base -cnotmatch '/[a-z]+/$' -or -not (Test-Path -LiteralPath $Root -PathType Container)) { Stop-Join 'nothing changed' }
     $busy = @{ State = 'busy'; Row = $null; Note = 'another run of this join is at work here; nothing changed' }
 
@@ -632,6 +733,8 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
     # The run that made the keys is the one at work from here on: its task may start before it ends.
     if ($AndRun -and $null -eq $script:JoinLock -and -not (Enter-Run $dir)) { return $busy }
     $enterKey, $knownAs = (Read-PublicKey ($enter + '.pub')), (Read-PublicKey ($hostKey + '.pub'))
+    # What entering reads is kept here: the settings this run knew, and below the list it could read.
+    $null = Set-Kept (Join-Path $dir 'settings.json') $text
     # From here this terminal keeps itself: the kept join and its task, whatever state the rest of this run finds.
     if ($AndTask) {
         if ($have.Count -eq 0) { Update-Join $Base $dir }
@@ -650,9 +753,10 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
         # Every row's key is a key of the fleet: one that is not the shape of a key stops the join, it is not skipped.
         $key = $null
         try { $key = $row.ssh_key } catch { }
-        if (-not ($key -is [string]) -or $key -cnotmatch '^ssh-ed25519 [0-9A-Za-z+/]{68}$') { Stop-Join 'the fleet''s list is not readable' }
+        if (-not ($key -is [string]) -or $key -cnotmatch $FleetKey) { Stop-Join 'the fleet''s list is not readable' }
         $keys += $key
     }
+    $null = Set-Kept (Join-Path $dir 'fleet.jsonl') $list
     $connectorMark, $serverMark = (Join-Path $dir 'connector.mark'), (Join-Path $dir 'server.mark')
     if ($null -eq $mine) {
         # -Run on a terminal whose row is gone from a list that was read: it is retired, and its connector stops.
@@ -735,8 +839,10 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
+    $data = $env:LOCALAPPDATA
     try {
-        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $env:LOCALAPPDATA $Run.IsPresent $Run.IsPresent $PSScriptRoot
+        if ($Enter -ne '') { exit (Invoke-Enter $Id $Enter $Command $FleetBase $data $PSScriptRoot) }
+        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $data $Run.IsPresent $Run.IsPresent $PSScriptRoot
         if ($null -ne $result.Row) { [Console]::Out.Write($result.Row + "`n") }
         [Console]::Error.WriteLine('join: ' + $result.Note + '.')
         exit 0
