@@ -167,19 +167,49 @@ ZONE_READ_KEY = "SOPS_AGE_KEY"
 # local part of atext and dots, exactly one "@", and a domain of two or more letter/digit/hyphen labels. An empty entry
 # (a stray separator, a blank line or a trailing newline), an invalid entry or a case-insensitive duplicate is RED.
 # The fleet root (providers/dev-fleet-cloudflare): one root for every terminal of contracts/fleet.jsonl. It applies with
-# the dev-projection environment's Cloudflare token, state passphrase and token lifetime (the values the versa root
-# already declares, not second ones), on its own state path and under its own key name. It has no envelope in this tree
+# the dev-projection environment's state passphrase and token lifetime (the values the versa root already declares, not
+# second ones) and with the token its own token root issued (below), on its own state path and under its own key name.
+# It has no envelope in this tree
 # and no recipient input: each terminal's seal is addressed to the recipient that terminal's own row declares, and is
 # published on the fleet's sealed ref (the name is the fleet reader's, `adapters/fleet.py`).
 FLEET_PLANE = "dev.fleet-root"
 FLEET_CONFIG = Path("providers/dev-fleet-cloudflare/main.tf")
-FLEET_SECRETS = ("VERSA_CLOUDFLARE_API_TOKEN", "VERSA_STATE_PASSPHRASE")
+FLEET_SECRETS = ("VERSA_STATE_PASSPHRASE",)
 FLEET_ROOT_KEY = "kf"
 FLEET_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-fleet-cloudflare.json",
                        "lock_ref": "refs/heads/locks/state/dev-fleet-cloudflare.json"}
 # What a seal holds: the terminal's own Access service token, and its Tunnel's token exactly when it offers an entrance.
 FLEET_KEYS = ("FLEET_ACCESS_CLIENT_ID", "FLEET_ACCESS_CLIENT_SECRET")
 FLEET_TUNNEL_KEY = "FLEET_TUNNEL_TOKEN"
+# The fleet's apply token is declared in a root of its own, `providers/dev-fleet-token`, as the read's token is: its
+# permission groups are resolved from the provider at plan time, so it is applied online and CI only validates it. It is
+# issued by the fleet's own dispatch while the issuer is placed, and it lives in that root's encrypted state and nowhere
+# else: not in an Environment, not in a file, not in an envelope. A step that holds no issuer takes it from the state by
+# `init` and `output` alone (a token cannot read itself, so no plan is made without the issuer), and only when the state
+# says it was issued for this tree's declaration.
+FLEET_TOKEN_PLANE = "dev.fleet-token"
+FLEET_TOKEN_CONFIG = Path("providers/dev-fleet-token/main.tf")
+FLEET_TOKEN_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-fleet-token.json",
+                             "lock_ref": "refs/heads/locks/state/dev-fleet-token.json"}
+FLEET_TOKEN_ROOT_KEY = "kt"
+FLEET_TOKEN_ISSUER = "CLOUDFLARE_TOKEN_ISSUER"
+FLEET_TOKEN_RESOURCE = "cloudflare_api_token.fleet_apply"
+# What every run of the token's entry reads; the issuer is read only when it is placed.
+FLEET_TOKEN_INPUTS = ("VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID")
+# The declaration in words, each a permission group's name and the scope it is chosen in: the same list the token root
+# writes into its state beside the token (checks/repository.py holds the two together).
+FLEET_TOKEN_ACCOUNT = ("Cloudflare Tunnel Write", "Access: Apps and Policies Write", "Access: Service Tokens Write")
+FLEET_TOKEN_ZONE = ("DNS Write",)
+FLEET_TOKEN_DECLARED = (*(f"{name}@com.cloudflare.api.account" for name in FLEET_TOKEN_ACCOUNT),
+                        *(f"{name}@com.cloudflare.api.account.zone" for name in FLEET_TOKEN_ZONE))
+# One small GET per route the fleet root and its sweep use, after the token's own verify: a scope the token lacks is seen
+# here, before any apply.
+FLEET_TOKEN_ROUTES = (
+    ("tunnels", "/accounts/{account}/cfd_tunnel?per_page=5"),
+    ("applications", "/accounts/{account}/access/apps?per_page=5"),
+    ("service_tokens", "/accounts/{account}/access/service_tokens?per_page=5"),
+    ("dns", "/zones/{zone}/dns_records?per_page=5"),
+)
 VERSA_EMAILS = "VERSA_ACCESS_EMAILS"
 VERSA_EMAIL_SEPARATOR = re.compile(r"\r\n|[,\n]")
 VERSA_EMAIL = re.compile(r"(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
@@ -887,9 +917,10 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             ),
             "state_backend": ZONE_READ_STATE_BACKEND,
         },
-        # The fleet root reads what the versa root already declares in the same Environment — the Cloudflare token, the
-        # state passphrase, the two shared coordinates and the service token lifetime — and nothing of its own: adding a
-        # terminal places no Secret and no Variable. It has no recipient input; a seal's recipient is its row's.
+        # The fleet root reads what the versa root already declares in the same Environment — the state passphrase, the
+        # two shared coordinates and the service token lifetime — and nothing of its own: adding a terminal places no
+        # Secret and no Variable. Its Cloudflare token is not an Environment value: the token root below issues it. It
+        # has no recipient input; a seal's recipient is its row's.
         FLEET_PLANE: {
             "required_secrets": entries(*((name, "opaque", "persistent") for name in FLEET_SECRETS)),
             "required_variables": entries(
@@ -898,6 +929,20 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
                 ("VERSA_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
             ),
             "state_backend": FLEET_STATE_BACKEND,
+        },
+        # The root that issues the fleet's apply token: its own state path on the same ref and passphrase, and the same
+        # issuer the read's token root declares (transient: placed for an issuing dispatch and removed after it). Its
+        # entry reads the issuer only when it is placed (FLEET_TOKEN_INPUTS is what every run reads).
+        FLEET_TOKEN_PLANE: {
+            "required_secrets": entries(
+                (FLEET_TOKEN_ISSUER, "opaque", "transient"),
+                ("VERSA_STATE_PASSPHRASE", "opaque", "persistent"),
+            ),
+            "required_variables": entries(
+                ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
+                ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
+            ),
+            "state_backend": FLEET_TOKEN_STATE_BACKEND,
         },
         LINODE_READ_PLANE: {
             "required_secrets": entries(("LINODE_API_TOKEN", "opaque", "persistent")),
@@ -950,7 +995,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     boundary = index(root / BOUNDARY)
 
     require(set(envs) == {
-        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, CC_PI_W_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE, LINODE_READ_PLANE, INGRESS_READ_PLANE,
+        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, CC_PI_W_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE, FLEET_TOKEN_PLANE, LINODE_READ_PLANE, INGRESS_READ_PLANE,
         "stg.projection", "stg.runtime", "prd.projection", "prd.runtime",
         "voice-ui.dev", "voice-ui.stg", "voice-ui.prd",
     }, "environment set differs")
@@ -972,7 +1017,8 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
         if row["kind"] != "envs.secretPlane.v1":
             continue
         declared = inputs.get(identity, {})
-        extra = {"state_backend"} if identity in (ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE) else set()
+        extra = ({"state_backend"} if identity in (ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE,
+                                                   FLEET_TOKEN_PLANE) else set())
         require(set(row) == SECRET_PLANE_KEYS | set(declared) | extra, f"{identity} fields differ")
         require((row["github_environment"] is not None) == bool(declared), f"{identity} required inputs differ")
         for group, entries in declared.items():
@@ -1086,6 +1132,14 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
             and fleet["state_backend"] == FLEET_STATE_BACKEND
             and fleet["active_github_environment"] is None and fleet["migration_state"] == "NOT_CONFIGURED",
             f"{FLEET_PLANE} plane differs")
+    # The fleet's token root: its own state path on the same ref, a token root like the read's, and no envelope at all
+    # (what it issues stays in its state).
+    fleet_token = envs[FLEET_TOKEN_PLANE]
+    require(fleet_token["github_environment"] == "dev-projection" and fleet_token["owner"] == "envs"
+            and fleet_token["source_kind"] == "provider_issued" and fleet_token["target_kind"] == "token_root"
+            and fleet_token["state_backend"] == FLEET_TOKEN_STATE_BACKEND
+            and fleet_token["active_github_environment"] is None and fleet_token["migration_state"] == "NOT_CONFIGURED",
+            f"{FLEET_TOKEN_PLANE} plane differs")
     paths = [(row["state_backend"]["repository"], row["state_backend"]["ref"], row["state_backend"]["state_path"])
              for row in envs.values() if "state_backend" in row]
     require(len(set(paths)) == len(paths)
@@ -1370,7 +1424,7 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
         # CLOUDFLARE_ACCOUNT_ID Variable reads that one value. Its home in the tree (the closed binding, the Worker's
         # receipt and the adapter's own declaration of the target) is the value's, not one plane's privilege: a plane
         # that took the shared Variable without this refused the tree the Environment really holds, at gate.
-        if (plane in (WORKER_GO_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE)
+        if (plane in (WORKER_GO_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE, FLEET_TOKEN_PLANE)
                 and entry["name"] == "CLOUDFLARE_ACCOUNT_ID"):
             require_input(progress, plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"],
                           entry["name"], "target", "OpenCode Worker account differs")
@@ -2565,6 +2619,171 @@ def publish_fleet_seals(root: Path, tools: Mapping[str, str], runner: Runner, ho
     return {"commit": commit, "parent": tip or None}
 
 
+def fleet_token_scratch(root: Path, tools: Mapping[str, str], passphrase: str,
+                        extra: Mapping[str, str] | None = None) -> tuple[Path, Path, dict[str, str]]:
+    # The token root alone in a fresh scratch, and the environment its OpenTofu children get: the state's encryption and,
+    # only for a run that holds the issuer, what `extra` adds.
+    home, work = root_scratch("envs-fleet-token-")
+    (work / "main.tf").write_bytes((root / FLEET_TOKEN_CONFIG).read_bytes())
+    return home, work, clean_env(tools, {
+        **({} if extra is None else extra),
+        "TF_ENCRYPTION": encryption_config(FLEET_TOKEN_ROOT_KEY, passphrase),
+        "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
+    })
+
+
+def fleet_token_output(tools: Mapping[str, str], work: Path, env: Mapping[str, str],
+                       runner: Runner) -> tuple[str | None, bool]:
+    """What the token root's state says: the token's value (or None), and whether it was issued for this declaration.
+
+    Every output is read at once, so a state that holds none (the root was never applied) answers `{}` and not an error.
+    """
+    try:
+        outputs = json.loads(tofu(tools, work, env, runner, "output", "-json"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise EnvsError("OpenTofu output is not JSON") from None
+    require(isinstance(outputs, dict), "OpenTofu output differs")
+    held = outputs.get("fleet_apply")
+    value = held.get("value") if isinstance(held, dict) else None
+    if not isinstance(value, dict):
+        return None, False
+    token = value.get("token")
+    return (token if isinstance(token, str) and BEARER.fullmatch(token) is not None else None,
+            value.get("declared") == list(FLEET_TOKEN_DECLARED))
+
+
+def fleet_apply_token(root: Path, tools: Mapping[str, str], passphrase: str, principal: str, runner: Runner,
+                      spawn: Spawn, local_get: LocalGet, sleep: Callable[[float], None],
+                      progress: dict[str, str]) -> str:
+    """The fleet's apply token, for a step that holds no issuer: the state's value, by `init` and `output` alone.
+
+    The one way the apply and the sweep get the token. Nothing is planned and no provider is asked, so the issuer is not
+    needed and is not here; a state without the token, or with one issued for another declaration, stops at `token`
+    (the step before, `fleet-token`, is where it is issued and where the missing issuer is named).
+    """
+    home, work, env = fleet_token_scratch(root, tools, passphrase)
+    progress["stage"] = "token_backend"
+    process, url, _ = start_root_backend(tools, home, principal, spawn, local_get, sleep, FLEET_TOKEN_STATE_BACKEND)
+    try:
+        progress["stage"] = "token_init"
+        tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=true", *root_backend_config(url))
+        progress["stage"] = "token_output"
+        token, same = fleet_token_output(tools, work, env, runner)
+    finally:
+        stop(process)
+    progress["stage"] = "token"
+    require(token is not None and same, "the fleet's apply token is not issued for this declaration")
+    reject_live_values(root, "fleet apply token", [token])
+    return token
+
+
+def fleet_token_reach(token: str, account: str, zone: str, api: Api, progress: dict[str, str]) -> None:
+    # The token answers for itself, then each route lets it in. A refusal names its route and one closed reason as the
+    # stage (cloudflare_dns_http_auth, ...); no status, message, body or identifier leaves.
+    routes = (("verify", "/user/tokens/verify"),
+              *((label, path.format(account=account, zone=zone)) for label, path in FLEET_TOKEN_ROUTES))
+    for label, path in routes:
+        progress["stage"] = f"cloudflare_{label}_request"
+        status, reply = api("GET", path, token, None)
+        if status != 200:
+            progress["stage"] = f"cloudflare_{label}_{ROOT_CLOUDFLARE_HTTP.get(status, 'http_other')}"
+            raise EnvsError("the fleet apply token is refused at a route it must reach")
+        progress["stage"] = f"cloudflare_{label}_response"
+        require(isinstance(reply, dict) and reply.get("success") is True
+                and (label != "verify" or (isinstance(reply.get("result"), dict)
+                                           and reply["result"].get("status") == "active")),
+                "a fleet apply token read is UNKNOWN")
+
+
+def fleet_token(root: Path = ROOT, *, api: Api | None = None, runner: Runner = default_runner,
+                spawn: Spawn = default_spawn, local_get: LocalGet = default_local_get,
+                sleep: Callable[[float], None] = time.sleep,
+                progress: dict[str, str] | None = None) -> dict[str, Any]:
+    """Issues the fleet's apply token when the issuer is placed, and otherwise proves the one the state holds.
+
+    The first step of the fleet's dispatch, and the only one that may hold the issuer. With the issuer, standard OpenTofu
+    applies `providers/dev-fleet-token` on its own state path (a second run changes nothing), a value the state lost is
+    taken by replacing the token, and a refresh-only plan answers whether the token the API holds has exactly the
+    declared policies. Without it, nothing is planned (a token cannot read itself): the state's token is taken as it is,
+    and only when the state says it was issued for this tree's declaration — otherwise the issuer is the missing input,
+    by name. Either way the token then answers for itself and reaches each route the apply and the sweep use, before
+    any apply. The token never leaves this process: the result says which way it came (`ISSUED`, `REPLACED`, `STATE`).
+    """
+    progress = {} if progress is None else progress
+    progress["stage"] = "contracts"
+    contracts = validate_contracts(root)
+    progress["stage"] = "toolchain"
+    tools = toolchain(root)
+    progress["stage"] = "gate"
+    inputs = gate(root, contracts, FLEET_TOKEN_PLANE, only=FLEET_TOKEN_INPUTS, progress=progress)
+    passphrase = inputs["VERSA_STATE_PASSPHRASE"]
+    require_input(progress, ROOT_PASSPHRASE.fullmatch(passphrase) is not None, "VERSA_STATE_PASSPHRASE", "shape",
+                  f"{FLEET_TOKEN_PLANE}: VERSA_STATE_PASSPHRASE is not 64 lowercase hex")
+    reject_live_values(root, "VERSA_STATE_PASSPHRASE", [passphrase], progress=progress)
+    # The issuer is transient: placed for an issuing dispatch and removed after it. An absent one is not a refusal here.
+    issuer = os.environ.get(FLEET_TOKEN_ISSUER, "")
+    if issuer:
+        require_input(progress, BEARER.fullmatch(issuer) is not None, FLEET_TOKEN_ISSUER, "shape",
+                      f"{FLEET_TOKEN_PLANE}: {FLEET_TOKEN_ISSUER} is not a token")
+        reject_live_values(root, FLEET_TOKEN_ISSUER, [issuer], progress=progress)
+    principal = root_ref_principal(root, progress=progress)
+    account, zone = inputs["CLOUDFLARE_ACCOUNT_ID"], inputs["CLOUDFLARE_ZONE_ID"]
+    home, work, env = fleet_token_scratch(root, tools, passphrase, {
+        "CLOUDFLARE_API_TOKEN": issuer, "TF_VAR_account_id": account, "TF_VAR_zone_id": zone} if issuer else None)
+    progress["stage"] = "state_ref"
+    ensure_state_ref(root, tools, runner, home, FLEET_TOKEN_STATE_BACKEND)
+    progress["stage"] = "backend"
+    process, url, _ = start_root_backend(tools, home, principal, spawn, local_get, sleep, FLEET_TOKEN_STATE_BACKEND)
+    try:
+        progress["stage"] = "init"
+        tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=true", *root_backend_config(url))
+        if issuer:
+            progress["stage"] = "apply"
+            tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true")
+            progress["stage"] = "output"
+            token, same = fleet_token_output(tools, work, env, runner)
+            source = "ISSUED"
+            if token is None:
+                # The API shows a token's value once, when it is created: a state that keeps the token but not the value
+                # is finished by replacing it, as the read's token is.
+                progress["stage"] = "replace"
+                tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true",
+                     f"-replace={FLEET_TOKEN_RESOURCE}")
+                progress["stage"] = "output"
+                token, same = fleet_token_output(tools, work, env, runner)
+                source = "REPLACED"
+            require(token is not None and same, "the token root's output is not the declared token")
+        else:
+            progress["stage"] = "output"
+            token, same = fleet_token_output(tools, work, env, runner)
+            # No token, or one issued for another declaration than this tree's: only the issuer can make it right.
+            require_input(progress, token is not None and same, FLEET_TOKEN_ISSUER, "missing",
+                          f"{FLEET_TOKEN_PLANE}: no token is issued for this declaration and the issuer is not placed")
+            source = "STATE"
+        assert token is not None
+        reject_live_values(root, "fleet apply token", [token])
+        try:
+            fleet_token_reach(token, account, zone, default_api if api is None else api, progress)
+        except EnvsError:
+            if not issuer:
+                # A token the API no longer lets in (removed, or narrower than the routes) is made right by the issuer
+                # too: the line keeps the route and its reason as the stage, and names the input.
+                gate_fact(progress, FLEET_TOKEN_ISSUER, "missing")
+            raise
+        if issuer:
+            progress["stage"] = "issued_permissions"
+            # The issued token's permissions are the declaration: a refresh reads the token back from the API, and a
+            # plan that finds nothing to change (0) is that equality. A drift (2) or a failed read stops here.
+            tofu(tools, work, env, runner, "plan", "-input=false", "-no-color", "-lock=false", "-refresh=true",
+                 "-detailed-exitcode")
+    finally:
+        stop(process)
+    progress["stage"] = "done"
+    return {"kind": "envs.fleetTokenResult.v1", "status": "PASS", "token_source": source, "reach": "PASS",
+            "issued_permissions": "DECLARATION" if issuer else "NOT_READ",
+            "state_ref": FLEET_TOKEN_STATE_BACKEND["ref"]}
+
+
 def fleet_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
                local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
                progress: dict[str, str] | None = None) -> dict[str, Any]:
@@ -2598,11 +2817,12 @@ def fleet_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     inputs = gate(root, contracts, FLEET_PLANE, progress=progress)
     require_input(progress, ROOT_PASSPHRASE.fullmatch(inputs["VERSA_STATE_PASSPHRASE"]) is not None,
                   "VERSA_STATE_PASSPHRASE", "shape", f"{FLEET_PLANE}: VERSA_STATE_PASSPHRASE is not 64 lowercase hex")
-    require_input(progress, BEARER.fullmatch(inputs["VERSA_CLOUDFLARE_API_TOKEN"]) is not None,
-                  "VERSA_CLOUDFLARE_API_TOKEN", "shape", f"{FLEET_PLANE}: VERSA_CLOUDFLARE_API_TOKEN is not a token")
     for name in FLEET_SECRETS:
         reject_live_values(root, name, [inputs[name]], progress=progress)
     token = root_ref_principal(root, progress=progress)
+    # The apply's Cloudflare token is not an input: it is the one the token root issued, taken from that root's state.
+    apply_token = fleet_apply_token(root, tools, inputs["VERSA_STATE_PASSPHRASE"], token, runner, spawn, local_get,
+                                    sleep, progress)
     # The root reads its list and its settings from `../../contracts/`, so the scratch keeps the three files where the
     # root reads them and nothing else. The settings are the reader's own: the ones the rows were read under.
     home, scratch = root_scratch("envs-fleet-root-")
@@ -2613,7 +2833,7 @@ def fleet_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     (scratch / fleet.FLEET).write_bytes((root / fleet.FLEET).read_bytes() if (root / fleet.FLEET).is_file() else b"")
     (scratch / fleet.SETTINGS).write_bytes((fleet.HERE / fleet.SETTINGS).read_bytes())
     env = clean_env(tools, {
-        "CLOUDFLARE_API_TOKEN": inputs["VERSA_CLOUDFLARE_API_TOKEN"],
+        "CLOUDFLARE_API_TOKEN": apply_token,
         "TF_ENCRYPTION": encryption_config(FLEET_ROOT_KEY, inputs["VERSA_STATE_PASSPHRASE"]),
         "TF_VAR_account_id": inputs["CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
         "TF_VAR_zone": zone, "TF_VAR_service_token_duration": inputs["VERSA_SERVICE_TOKEN_DURATION"],
@@ -3263,13 +3483,17 @@ VERSA_INGRESS_SHAPES = {
 
 
 # The fleet's sweep: after the fleet root's apply, the zone's entrances that no root declares are removed, by the ingress
-# read's own answer and within the sweep's limit (adapters/fleet_sweep.py). It takes the apply's token and the two shared
-# coordinates, each one the fleet's plane declares: no new secret, no state, no workflow token.
-FLEET_SWEEP_TOKEN = "VERSA_CLOUDFLARE_API_TOKEN"
+# read's own answer and within the sweep's limit (adapters/fleet_sweep.py). It takes the two shared coordinates and the
+# apply's token the way the apply takes it: from the token root's state, so it reads the passphrase the fleet's plane
+# declares and the state ref's principal, and no token is an input.
+FLEET_SWEEP_PASSPHRASE = "VERSA_STATE_PASSPHRASE"
 
 
 def fleet_sweep(root: Path = ROOT, *, api: Api | None = None, limit: int | None = None,
-                environ: Mapping[str, str] | None = None, progress: dict[str, str] | None = None) -> dict[str, Any]:
+                environ: Mapping[str, str] | None = None, runner: Runner = default_runner,
+                spawn: Spawn = default_spawn, local_get: LocalGet = default_local_get,
+                sleep: Callable[[float], None] = time.sleep,
+                progress: dict[str, str] | None = None) -> dict[str, Any]:
     progress = {} if progress is None else progress
     source = os.environ if environ is None else environ
     progress["stage"] = "contracts"
@@ -3277,16 +3501,20 @@ def fleet_sweep(root: Path = ROOT, *, api: Api | None = None, limit: int | None 
     plane = contracts["environments"][FLEET_PLANE]
     declared_inputs = {item["name"] for item in plane.get("required_secrets", [])}
     declared_inputs |= {item["name"] for item in plane.get("required_variables", [])}
-    require({FLEET_SWEEP_TOKEN, *VERSA_INGRESS_COORDINATES} <= declared_inputs,
+    require({FLEET_SWEEP_PASSPHRASE, *VERSA_INGRESS_COORDINATES} <= declared_inputs,
             "the fleet sweep's plane does not declare its inputs")
     progress["stage"] = "inputs"
-    token = source.get(FLEET_SWEEP_TOKEN, "") or ""
-    require(BEARER.fullmatch(token) is not None
+    passphrase, principal = (source.get(name, "") or "" for name in (FLEET_SWEEP_PASSPHRASE, ROOT_STATE_GIT_TOKEN))
+    require(ROOT_PASSPHRASE.fullmatch(passphrase) is not None and BEARER.fullmatch(principal) is not None
             and all(VERSA_INGRESS_SHAPES[name].fullmatch(source.get(name, "") or "") is not None
                     for name in VERSA_INGRESS_COORDINATES), "the fleet sweep is missing its inputs")
     account, zone = (source[name] for name in VERSA_INGRESS_COORDINATES)
     progress["stage"] = "secret_live"
-    reject_live_values(root, FLEET_SWEEP_TOKEN, [token])
+    for name, value in ((FLEET_SWEEP_PASSPHRASE, passphrase), (ROOT_STATE_GIT_TOKEN, principal)):
+        reject_live_values(root, name, [value])
+    progress["stage"] = "toolchain"
+    tools = toolchain(root, source)
+    token = fleet_apply_token(root, tools, passphrase, principal, runner, spawn, local_get, sleep, progress)
     progress["stage"] = "read"
     module = source_module("fleet_sweep")
     try:
@@ -3452,6 +3680,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Applies the small root that issues the read's token and seals it into its own envelope (design plan §3 段 0, (0b)).
     # Run by the issuing dispatch alone, with the issuer token placed for that dispatch.
     sub.add_parser("versa-zone-read-token")
+    # Issues the fleet's apply token while the issuer is placed, and otherwise proves the one its state holds.
+    sub.add_parser("fleet-token")
     # Applies the fleet root for the rows of this revision and publishes one seal per row on the sealed ref.
     sub.add_parser("fleet-root")
     # Removes the zone's entrances no root declares, within the sweep's limit; its receipt is names only.
@@ -3567,6 +3797,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else:
                     refused = ""
                 print(f"VERSA_ZONE_READ_TOKEN=RED: {kind} at {progress.get('stage', 'gate')}{refused}", file=sys.stderr)
+                return 1
+            print(json.dumps(result, indent=2, sort_keys=True))
+        elif args.command == "fleet-token":
+            # The same closed line: a kind, a stage and, for a refused input, its declared name and one closed reason.
+            progress = {}
+            try:
+                result = fleet_token(root, progress=progress)
+            except Exception as exc:
+                kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
+                refused = f": {progress['input']} {progress['reason']}" if "input" in progress else ""
+                print(f"FLEET_TOKEN=RED: {kind} at {progress.get('stage', 'contracts')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "fleet-root":

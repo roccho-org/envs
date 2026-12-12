@@ -176,6 +176,7 @@ THIRD_PARTY_NOTICES.md
 - `adapters/fleet_state.py` — where each terminal stands, read by anyone without a credential: `row` (merged, no seal yet), `sealed` (a seal addressed to the row's recipient is published), `sealed_for_another` (the terminal will refuse it), and the seals no row asks for. Whether a terminal has joined is not read here and is reported as `not_read`.
 - `adapters/fleet_sweep.py` — this tree is the one owner of the zone's entrances: after the fleet's apply, a name that points at a tunnel or carries a self-hosted Access application and that no root and no row declares is removed, by the ingress read's own answer. An entrance made by hand or from outside this tree is therefore gone at the next fleet dispatch. Bounded by `LIMIT` (at 0 the set is only reported); records that are not entrances, and tunnels themselves, are never touched.
 - `providers/dev-fleet-cloudflare/main.tf` — what Cloudflare holds for the fleet, every resource a `for_each` over those rows; with no row it holds nothing. One dispatch of `project-dev-fleet` applies it for every row and publishes one seal per row, for that row's recipient alone, as the next commit of the fleet's sealed ref; nothing in this tree changes with an apply
+- `providers/dev-fleet-token/main.tf` — the Cloudflare token that apply uses, declared by permission-group name and scope: the Tunnels, the Access applications and policies, the Access service tokens and the zone's records, and nothing else. No Cloudflare token of the fleet is an Environment value. The dispatch's first step (`fleet-token`) issues it while `CLOUDFLARE_TOKEN_ISSUER` is placed, into this root's encrypted state and nowhere else; the apply and the sweep take it from that state and are never given the issuer. After the first dispatch the issuer is removed from the Environment: a dispatch without it plans nothing, proves the token the state holds (it answers for itself and reaches each route the apply and the sweep use) and goes on. It stops, naming the issuer, only when the state holds no token for this tree's declaration or the API no longer lets that token in — so a change of the declared permissions is a pull request and one dispatch with the issuer placed
 - `contracts/provider-consumer.jsonl` — envs/apps/ops responsibility and normal-path exclusions
 - `handoffs/dev-jev-api.json` — real projection/readback PASS after exact-SHA non-secret handoff
 
@@ -224,12 +225,13 @@ Adding a terminal:
 
 ```mermaid
 flowchart TB
-  Owner["Owner, once: two values in the apply's Environment"] --> Apply
+  Owner["Owner, once: the token issuer in the apply's Environment,<br/>removed after the first dispatch"] --> Apply
   Settings["contracts/fleet-settings.json<br/>every decided value"] --> Join
   Settings --> Apply
   Join["New terminal: join<br/>keys are born here and stay here"] -->|prints one public row| Row["contracts/fleet.jsonl<br/>one row per terminal"]
   Nix["NixOS terminal that enters: join.py<br/>the same keys, the same row"] -->|prints one public row| Row
   Row -->|reviewed PR, merged from a development terminal| Apply["Apply: project-dev-fleet"]
+  Apply --> Issued["Cloudflare, once: the apply's own token,<br/>kept in the encrypted state alone"]
   Apply --> Token["Cloudflare, per row:<br/>service token"]
   Apply --> Entrance["Cloudflare, per row that offers an entrance: a tunnel;<br/>per entrance: a name and an Access application"]
   Apply --> Seal["Seal per terminal on its own branch<br/>only that terminal opens it"]

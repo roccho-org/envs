@@ -68,6 +68,7 @@ REQUIRED_FILES = {
     "flake.lock",
     "flake.nix",
     "providers/dev-fleet-cloudflare/main.tf",
+    "providers/dev-fleet-token/main.tf",
     "providers/dev-rent-cloudflare/main.tf",
     "providers/dev-versa-cloudflare/main.tf",
 }
@@ -182,6 +183,9 @@ EFFECT_WORKFLOWS = {
 }
 RENT_CONFIG = "providers/dev-rent-cloudflare/main.tf"
 FLEET_CONFIG = "providers/dev-fleet-cloudflare/main.tf"
+FLEET_TOKEN_CONFIG = "providers/dev-fleet-token/main.tf"
+FLEET_TOKEN_STEP = """        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" fleet-token'\n"""
+FLEET_TOKEN_ISSUER = "          CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}\n"
 # The fleet root is validated where its list is: the pinned tofu, with no row and with a place and a client.
 FLEET_VALIDATE = '"$tool/python3" -I checks/test_fleet.py --tofu "$tool/tofu"'
 FLEET_WORKFLOW = "project-dev-fleet.yml"
@@ -507,7 +511,7 @@ def check_shape(root: Path) -> None:
         require(bool(ciphertexts) and set(ciphertexts) <= CIPHERTEXTS, f"unexpected ciphertexts: {ciphertexts}")
 
     providers = sorted(path.relative_to(root).as_posix() for path in (root / "providers").rglob("*") if path.is_file())
-    require(providers == [FLEET_CONFIG, RENT_CONFIG, VERSA_CONFIG, ZONE_READ_CONFIG],
+    require(providers == [FLEET_CONFIG, FLEET_TOKEN_CONFIG, RENT_CONFIG, VERSA_CONFIG, ZONE_READ_CONFIG],
             f"unexpected provider files (state or lock files are never committed): {providers}")
     for retired in RETIRED_PATHS:
         require(not (root / retired).exists(), f"retired probe/state-proof path survives: {retired}")
@@ -1056,6 +1060,9 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             # the issuing job reads the issuing root's, which is a third plane in the same workflow.
             declared |= declared_inputs(environments["dev.ingress-read"])
             declared |= declared_inputs(environments["dev.zone-read-token"])
+        if name == FLEET_WORKFLOW:
+            # The dispatch's first step is the token root's entry, whose plane is its own.
+            declared |= declared_inputs(environments["dev.fleet-token"])
         if name == "probe-dev-mail-routing.yml":
             # P v2 explicitly permits this ONE existing non-secret account
             # locator at the native vars-to-runtime boundary. It is not a
@@ -2028,9 +2035,10 @@ def check_fleet(root: Path, check: str) -> None:
     # The label is derived once in the root: every other place reads `local.labels`.
     require(code.count("replace(") == 1, "the fleet root derives its label in more than one place")
     # The entry that applies the root: one job, one dispatch by the native caller on the accepted SHA, gated before the
-    # plane's Environment; its one effect step is `fleet-root`, the only step that holds the workflow token, and it maps
-    # every input the plane declares. The entry alone writes a ref: no step runs git, pushes a branch or hands off a
-    # file, because an apply changes nothing in the tree.
+    # plane's Environment. Its effect steps are `fleet-token`, `fleet-root` and the sweep, in that order; each holds the
+    # workflow token for its loopback state child, and only the first maps the issuer, once, so the apply and the sweep
+    # never run beside a token that can make tokens. No Cloudflare token is an Environment value here. The entries alone
+    # write a ref: no step runs git, pushes a branch or hands off a file, because an apply changes nothing in the tree.
     workflow = (root / ".github/workflows" / FLEET_WORKFLOW).read_text(encoding="utf-8")
     plane = next(json.loads(line) for line in (root / "contracts/environments.jsonl").read_text(encoding="utf-8").splitlines()
                  if '"id":"dev.fleet-root"' in line)
@@ -2040,11 +2048,45 @@ def check_fleet(root: Path, check: str) -> None:
             and jobs.count(RELOCATION_GATE) == 1
             and jobs.find(RELOCATION_GATE) < jobs.find("    runs-on:") < jobs.find(f"    environment: {plane['github_environment']}\n")
             and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", workflow)) == {"expected_source_sha"}
-            and workflow.count(step) == 1 and workflow.count(EFFECT_ENTRY) == 3
-            and jobs.count("GITHUB_TOKEN") == 1 and "          GITHUB_TOKEN: ${{ github.token }}\n" in jobs
-            and jobs.find("GITHUB_TOKEN") < jobs.find(step) < jobs.find(FLEET_SWEEP_STEP)
+            and workflow.count(step) == 1 and workflow.count(EFFECT_ENTRY) == 4
+            and jobs.count("GITHUB_TOKEN") == 3 and jobs.count("          GITHUB_TOKEN: ${{ github.token }}\n") == 3
+            and workflow.count(FLEET_TOKEN_STEP) == 1 and workflow.count(FLEET_TOKEN_ISSUER) == 1
+            and workflow.count("secrets.CLOUDFLARE_TOKEN_ISSUER") == 1 and "CLOUDFLARE_API_TOKEN" not in workflow
+            and jobs.find("GITHUB_TOKEN") < jobs.find(FLEET_TOKEN_ISSUER) < jobs.find(FLEET_TOKEN_STEP)
+            < jobs.find(step) < jobs.find(FLEET_SWEEP_STEP)
             and workflow.count(FLEET_SWEEP_STEP) == 1 and workflow.endswith(FLEET_SWEEP_RECEIPT),
-            "the fleet workflow must gate the native caller before its Environment and run fleet-root, then the sweep")
+            "the fleet workflow must gate the native caller before its Environment and run fleet-token, fleet-root, "
+            "then the sweep, with the issuer in the first alone")
+    # The token root: the apply's token is a declaration in source, chosen by name and scope and never by id, and the
+    # words the entry holds are the words the root writes into its state. The fleet root declares no token.
+    token_root = (root / FLEET_TOKEN_CONFIG).read_text(encoding="utf-8")
+    entry_module = load_adapter(root)
+    names = lambda items: "[" + ", ".join(f'"{name}"' for name in items) + "]"
+    require('resource "cloudflare_api_token" "fleet_apply"' in token_root
+            and 'data "cloudflare_api_token_permission_groups_list" "all"' in token_root
+            and f"  account_names  = {names(entry_module.FLEET_TOKEN_ACCOUNT)}\n" in token_root
+            and f"  zone_names     = {names(entry_module.FLEET_TOKEN_ZONE)}\n" in token_root
+            and token_root.count("contains(group.scopes, local.") == 2 and "precondition" in token_root
+            and token_root.count('"${name}@${local.account_scope}"') == 1
+            and token_root.count('"${name}@${local.zone_scope}"') == 1
+            and re.search(r"\b[0-9a-f]{32}\b", token_root) is None
+            and 'output "fleet_apply" {\n  sensitive = true\n' in token_root
+            and "declared = local.declared" in token_root
+            and '  backend "http" {}\n' in token_root and token_root.count("output \"") == 1,
+            "the fleet's token root must declare the apply's token by the entry's own names and scopes")
+    require(set(entry_module.FLEET_TOKEN_DECLARED) == {
+        *(f"{name}@com.cloudflare.api.account" for name in entry_module.FLEET_TOKEN_ACCOUNT),
+        *(f"{name}@com.cloudflare.api.account.zone" for name in entry_module.FLEET_TOKEN_ZONE)}
+            and 'account_scope = "com.cloudflare.api.account"\n' in token_root
+            and 'zone_scope    = "com.cloudflare.api.account.zone"\n' in token_root
+            and "cloudflare_api_token" not in code,
+            "the entry's declaration differs from the token root's, or the fleet root declares a token")
+    entry_text = (root / "adapters/jev_api.py").read_text(encoding="utf-8")
+    token_body = entry_text[entry_text.index("\ndef fleet_apply_token("):entry_text.index("\ndef fleet_token_reach(")]
+    require('"plan"' not in token_body and '"apply"' not in token_body and "ISSUER" not in token_body
+            and entry_text.count("fleet_apply_token(root, tools, ") == 2
+            and entry_text.count("os.environ.get(FLEET_TOKEN_ISSUER") == 1,
+            "the apply and the sweep must take the token from the state alone, and only the token's entry reads the issuer")
     # The sweep: the one place in this tree that removes what it did not make. Its set is the ingress read's answer (no
     # second test of what an entrance is beyond the read's own two), it ships removing nothing, it is called by the
     # fleet's entry alone, and nothing else in the adapters sends a DELETE to the zone's or the account's routes.
