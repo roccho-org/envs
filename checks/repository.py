@@ -2035,6 +2035,11 @@ def check_fleet(root: Path, check: str) -> None:
                 and decided["sealed"]["suffix"] not in text and decided["zone"] not in text
                 and decided["service_token_duration"] not in text,
                 f"{where} writes a value that contracts/fleet-settings.json decides")
+    # The Windows join holds the lifetime to the reader's own shape, the same text: one that knew another shape would
+    # stop every terminal on settings the reader takes, or keep a terminal on settings the reader refuses.
+    require((root / "adapters/join.ps1").read_text(encoding="utf-8").count(
+        f"$value.service_token_duration -cnotmatch '{fleet.DURATION.pattern}'") == 1,
+        "the Windows join does not hold the service token's lifetime to the reader's shape")
     require(check.count(FLEET_VALIDATE) == 1, "check does not validate the fleet root with the pinned tofu")
     # The label is derived once in the root: every other place reads `local.labels`.
     require(code.count("replace(") == 1, "the fleet root derives its label in more than one place")

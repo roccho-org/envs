@@ -224,6 +224,8 @@ def main() -> None:
         lambda value: value.update(service_token_duration=8760),
         lambda value: value.update(service_token_duration="8760"),
         lambda value: value.update(service_token_duration="365d"),
+        lambda value: value.update(service_token_duration="525600m"),
+        lambda value: value.update(service_token_duration="8760H"),
         lambda value: value.update(service_token_duration="0h"),
         lambda value: value.update(service_token_duration="8760h "),
         lambda value: value.update(service_token_duration="1h"),
