@@ -110,6 +110,7 @@ try {
             { param($value) $value | Add-Member -NotePropertyName extra -NotePropertyValue 1 },
             { param($value) $value.origins.ssh.windows = '2222' },
             { param($value) $value.zone = 'Example.test' },
+            { param($value) $value.service_token_duration = '525600m' },
             { param($value) $value.PSObject.Properties.Remove('zone') })) {
         $bad = ConvertFrom-Json $real
         & $change $bad

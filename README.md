@@ -193,7 +193,8 @@ A Windows terminal enters with the join its directory keeps: `<that directory>\j
 It means what the NixOS `enter` means: the settings, the list and the seal are the ones the last run kept, the place's
 login and host key are its row's, the Access service token is in the child's environment alone, nothing is written
 under the user's own ssh directory, no lock is taken and no last word is left. A far command that has a word
-beginning with a hyphen is given as one quoted argument.
+beginning with a hyphen is given as one quoted argument. The far side is the terminal's own shell: give one command
+and its words (`hostname`, `echo a b`); a shell named inside the command (`cmd /c ...`) is not carried whole.
 
 A NixOS terminal that enters others: `nix run github:roccho-org/envs/proposals#join -- <id>` (`adapters/join.py`; its
 tools are this flake's lock, the shapes are the reader's own file). It makes the same three keys in
