@@ -57,6 +57,8 @@ class Zone:
 
     def __init__(self, applications: list[dict], records: list[dict], fail_at: int | None = None) -> None:
         self.applications, self.records, self.calls, self.fail_at = list(applications), list(records), [], fail_at
+        # A removal is answered "done" and "taken" in turn: both are a removal the API accepted.
+        self.accepted = 200
 
     def api(self, method: str, path: str, token: str, body) -> tuple[int, object]:
         assert token == TOKEN and body is None
@@ -65,10 +67,11 @@ class Zone:
         if method == "DELETE":
             if self.fail_at is not None and len(self.removed()) > self.fail_at:
                 return 500, None
+            self.accepted = 202 if self.accepted == 200 else 200
             identifier = path.rsplit("/", 1)[1]
             assert sum(row["id"] == identifier for row in rows) == 1, "a removal names what the route does not hold"
             rows[:] = [row for row in rows if row["id"] != identifier]
-            return 200, {"success": True, "result": {"id": identifier}}
+            return self.accepted, {"success": True, "result": {"id": identifier}}
         assert method == "GET"
         page = int(path.rsplit("page=", 1)[1])
         chunk = rows[(page - 1) * read.PAGE_SIZE:page * read.PAGE_SIZE]
@@ -105,7 +108,9 @@ def main() -> None:
         (root / relative).write_text(text, encoding="utf-8")
     try:
         hand, apex = "g6i3.roccho.com", "roccho.com"
-        stray = [app(hand)], [record(hand), record(apex)]
+        # Beside what is to go: an application on the same name that is not an entrance (not self-hosted) stays.
+        other = {**app(hand), "type": "bookmark"}
+        stray = [app(hand), other], [record(hand), record(apex)]
 
         def run(zone: Zone, limit: int) -> dict:
             return sweep.sweep(root, zone.api, COORDINATES, TOKEN, limit)
@@ -132,7 +137,7 @@ def main() -> None:
         # Within the limit: exactly the set is removed, per name its record and then its application, and the read that
         # follows is green. Everything else the zone and the account hold is as it was.
         zone = world(*stray)
-        kept = ([row["id"] for row in zone.applications if row["domain"] != hand],
+        kept = ([row["id"] for row in zone.applications if row["domain"] != hand or row["type"] != "self_hosted"],
                 [row["id"] for row in zone.records if row["name"] not in (hand, apex) or row["type"] != "CNAME"])
         by_id = {row["id"]: ("dns", row["name"]) for row in zone.records}
         by_id.update({row["id"]: ("app", row["domain"]) for row in zone.applications})
@@ -143,6 +148,7 @@ def main() -> None:
         assert all(path.startswith(f"/zones/{COORDINATES['zone']}/dns_records/")
                    or path.startswith(f"/accounts/{COORDINATES['account']}/access/apps/") for path in zone.removed())
         assert ([row["id"] for row in zone.applications], [row["id"] for row in zone.records]) == kept
+        assert other["id"] in kept[0]
         # A second run finds nothing to remove.
         assert run(zone, 2)["status"] == "CLEAN" and len(zone.removed()) == 3
         # The receipt carries names only.
@@ -153,7 +159,17 @@ def main() -> None:
         zone.fail_at = 1
         result = run(zone, 2)
         assert result["status"] == "STOPPED" and result["removed"] == [] and result["read"] == "NOT_READ"
+        assert result["partial"] == hand
         assert hand not in [row["name"] for row in zone.records] and hand in [row["domain"] for row in zone.applications]
+        # An undeclared name with an application whose record is not a tunnel's (a page, a host): taking the application
+        # away would leave the name open, so nothing at all is removed.
+        for kind, content in (("CNAME", "pages.example.net"), ("A", "an address"), ("AAAA", "an address")):
+            zone = world([app(hand), app("open.roccho.com")], [record(hand), record("open.roccho.com", kind, content)])
+            refused(lambda: run(zone, 2), "would leave its name open")
+            assert zone.removed() == []
+        # A record of another kind on such a name (a TXT) answers nowhere and does not stop it.
+        zone = world([app("open.roccho.com")], [record("open.roccho.com", "TXT", "x")])
+        assert run(zone, 2)["status"] == "SWEPT" and len(zone.removed()) == 1
         # A difference the sweep cannot clear (a declared entrance the world lacks) stops the caller after the sweep.
         zone = world(*stray)
         zone.records[:] = [row for row in zone.records if row["name"] != "a.roccho.com"]

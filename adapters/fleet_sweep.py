@@ -17,7 +17,9 @@ It is bounded. `LIMIT` is the most names one run removes:
 
 and it refuses to act on a read that refused, or on a declaration of no name at all: a read that silently returned
 nothing must not empty the zone. Per name the record goes first and the application after it, so a run that stops half
-way leaves an application without a record (closed) and never a record without an application (an open name).
+way leaves an application without a record (closed) and never a record without an application (an open name). For the
+same reason it does not start when a name it would take the application from has an address record that is not a
+tunnel's (a page, a host): removing the application alone would leave that name open, so a person declares or clears it.
 
 The receipt carries names only: no identifier, address, token or response.
 """
@@ -34,6 +36,10 @@ LIMIT = 0
 # What a run may end as. The first three are a run that did what it should; the others stop the caller.
 DONE = ("REPORTED", "CLEAN", "SWEPT")
 STOPPED = ("OVER_LIMIT", "STOPPED", "DIFFERS")
+# The record types that make a name answer somewhere.
+ADDRESS_TYPES = ("A", "AAAA", "CNAME")
+# A removal the API accepted: done, or taken to be done. Whether it is gone is what the read after it says.
+REMOVED = (200, 202)
 IDENTIFIER = re.compile(r"^[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}$")
 
 Api = Callable[[str, str, str, Any], "tuple[int, Any]"]
@@ -72,6 +78,14 @@ def targets(read: Any, names: list[str], applications: list[Any], records: list[
                 found.append((name, "access_apps", row.get("id")))
     if not all(isinstance(identifier, str) and IDENTIFIER.fullmatch(identifier) for _, _, identifier in found):
         raise SweepError("an entrance to remove has no identifier")
+    # A name whose application would go while a record that is not a tunnel's still answers for it would be left open.
+    guarded = {name for name, route, _ in found if route == "access_apps"}
+    for row in records:
+        if (isinstance(row, dict) and read.normalized(row.get("name")) in guarded
+                and isinstance(row.get("type"), str) and row["type"].upper() in ADDRESS_TYPES
+                and not (row["type"].upper() == "CNAME"
+                         and read.normalized(row.get("content")).endswith(read.TUNNEL_SUFFIX))):
+            raise SweepError("removing an application would leave its name open")
     if {name for name, _, _ in found} != set(names):
         raise SweepError("an entrance to remove is not in the inventory it was read from")
     return found
@@ -102,8 +116,9 @@ def sweep(root: Path, api: Api, coordinates: dict[str, str], token: str, limit: 
         for name in names:
             for _, route, identifier in (item for item in found if item[0] == name):
                 status, reply = api("DELETE", f"{routes[route].format(**coordinates)}/{identifier}", token, None)
-                if not (status == 200 and isinstance(reply, dict) and reply.get("success") is True):
-                    return {**value, "status": "STOPPED", "read": "NOT_READ"}
+                if not (status in REMOVED and isinstance(reply, dict) and reply.get("success") is True):
+                    # The name it stopped in is said: part of it may be gone.
+                    return {**value, "status": "STOPPED", "read": "NOT_READ", "partial": name}
             value["removed"].append(name)
         state["stage"] = "sweep_read"
         value["read"] = read.read(root, api, coordinates, token, state)["status"]
