@@ -518,6 +518,23 @@ try {
     $last = [IO.File]::ReadAllText((Join-Path $dir 'last'))
     Check ($unnamed -and $last -cmatch '^[0-9TZ:-]{20} failed IOException\n$') "the last word of an unnamed failure: $last"
     Set-Site $joinFile $joinText
+    # A kept join takes its successor before it reads the settings: settings of a shape it does not know stop this run
+    # with its last word, and the join that is kept for the next run is the one that came with them.
+    $newer = $joinText + "# one that knows more`n"
+    Set-Site $joinFile $newer
+    $more = ConvertFrom-Json $real
+    $more | Add-Member -NotePropertyName extra -NotePropertyValue 1
+    Set-Site $settingsFile (ConvertTo-Json $more -Depth 8)
+    Refused { Invoke-Join 'probe0' $false $base $root $true $true $dir } 'settings are not the shape' 'settings a kept join does not know'
+    Check ([IO.File]::ReadAllText((Join-Path $dir 'join.ps1')) -ceq $newer) 'a kept join did not take its successor before the settings'
+    Check ([IO.File]::ReadAllText((Join-Path $dir 'last')) -cmatch '^[0-9TZ:-]{20} stopped .*settings are not the shape') 'settings a kept join does not know left no last word'
+    Check (-not (Test-Path -LiteralPath (Join-Path $dir 'lock'))) 'the lock outlived a stopped run'
+    # A join run from anywhere else (the first hand's copy) takes nothing before the settings.
+    Set-Site $joinFile $joinText
+    Refused { Invoke-Join 'probe0' $false $base $root $true $true $spare } 'settings are not the shape' 'settings a join does not know'
+    Check ([IO.File]::ReadAllText((Join-Path $dir 'join.ps1')) -ceq $newer) 'a join run from elsewhere replaced the kept one before the settings'
+    Set-Site $settingsFile $real
+    $null = Save-Join $base $dir
     # The task's plan: this terminal's name, the kept join with -Run and nothing sealed, no window.
     $taskPlan = Get-TaskPlan (Read-Settings $real) $dir 'probe0'
     Check ($taskPlan.Name -ceq ($decided.join.dir + '-probe0') -and $taskPlan.Arguments.EndsWith('-File "' + (Join-Path $dir 'join.ps1') + '" probe0 -Run') -and $taskPlan.Arguments.StartsWith('--headless ') -and $taskPlan.Every -ge 1 -and $taskPlan.Every -le 15) "the task's plan: $($taskPlan.Name) $($taskPlan.Arguments)"
