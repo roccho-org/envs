@@ -369,6 +369,9 @@ try {
     Check ($serverPlan.Exe.StartsWith($dir + '\') -and $serverPlan.Environment.Count -eq 0) 'the server''s plan is not the pinned server alone'
     Check (@([regex]::Matches($text, '(?m)^ListenAddress ')).Count -eq 1 -and $text -cmatch '(?m)^ListenAddress 127\.0\.0\.1$' -and $text -cmatch ('(?m)^Port ' + $sshPort + '$') -and @([regex]::Matches($text, '(?m)^Port ')).Count -eq 1) "where the server listens: $text"
     Check ($text -cmatch '(?m)^PasswordAuthentication no$' -and $text -cmatch '(?m)^KbdInteractiveAuthentication no$' -and $text -cmatch '(?m)^PubkeyAuthentication yes$' -and $text -cnotmatch '(?m)^(Match|Include|AuthorizedKeysCommand)') 'the server takes more than keys'
+    # Refused entries do not shut the next one out: all of them come from the same loopback (seen below, where a key of
+    # the list enters after three that were refused).
+    Check ($text -cmatch '(?m)^PerSourcePenalties no$') 'the server keeps a penalty per source'
     Check ((Get-ServerPlan (Read-Settings $real) $dir @('b', 'a', 'b')).KeysText -ceq "a`nb`n" -and (Get-ServerPlan (Read-Settings $real) $dir @()).KeysText -ceq '') 'the plan''s keys are not the list''s, each once'
     foreach ($value in $values.Values) { Check (-not ($text + $serverPlan.Arguments + $serverPlan.KeysText).Contains($value)) 'the server''s plan holds a sealed value' }
     # Entering, as another terminal of the list would from this loopback: the host key is the row's, the key is the list's.

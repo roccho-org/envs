@@ -266,7 +266,10 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
     $config = @(
         ('Port ' + [string]$Settings.origins.$FleetServerWord.$FleetSystem), 'ListenAddress 127.0.0.1',
         ('HostKey "' + $at + '/host"'), ('AuthorizedKeysFile "' + $at + '/authorized_keys"'), ('PidFile "' + $at + '/server.pid"'),
-        'PubkeyAuthentication yes', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PermitEmptyPasswords no')
+        'PubkeyAuthentication yes', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PermitEmptyPasswords no',
+        # Every entry reaches this server from this terminal's own loopback, through its connector: a penalty kept per
+        # source would shut every terminal out for the failures of one. The gate against the many is the entrance's.
+        'PerSourcePenalties no')
     $listed = @($Keys | Sort-Object -Unique)
     $config_file = Join-Path $Dir 'sshd_config'
     return @{
