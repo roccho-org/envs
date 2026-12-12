@@ -306,8 +306,13 @@ def last_word(root: Path, word: str) -> None:
         pass
 
 
+def retake(identity: str, root: Path, *, get: Callable[[str], str | None] = fetch) -> None:
+    """Take the seal and the list again, and nothing else: no newer join is built on the way to an entry."""
+    join(identity, root, get=get, make=lambda link: None)
+
+
 def enter(identity: str, place: str, rest: list[str], root: Path, *, run: Callable[..., Any] = subprocess.run,
-          again: Callable[..., Any] = join) -> int:
+          again: Callable[..., Any] = retake) -> int:
     """Enter a place; what the far side's command exits with is what this exits with.
 
     ssh's own failure (255) is tried once more, and only when taking the seal and the list again changed what this
@@ -321,7 +326,13 @@ def enter(identity: str, place: str, rest: list[str], root: Path, *, run: Callab
     directory = Path(plan[plan.index("-i") + 1]).parent
     held = lambda: [(directory / name).read_bytes() for name in ("sealed", "fleet.jsonl")]  # noqa: E731
     before = held()
-    again(identity, root)
+    print("join: the entry failed; taking the seal and the list again.", file=sys.stderr)
+    try:
+        again(identity, root)
+    except JoinError as exc:
+        # ssh's failure stays the answer: 2 would read as the far side's own.
+        print("join: " + str(exc) + ".", file=sys.stderr)
+        return code
     if held() == before:
         return code
     plan, env = enter_plan(identity, place, rest, root)

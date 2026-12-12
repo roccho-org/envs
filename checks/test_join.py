@@ -187,6 +187,17 @@ def main() -> None:
         finally:
             os.environ["PATH"] = path
 
+        # A connector whose path the user's shell would split is not run.
+        spaced = work / "a b"
+        spaced.mkdir()
+        (spaced / "cloudflared").write_text("#!/bin/sh\n", encoding="utf-8")
+        (spaced / "cloudflared").chmod(0o700)
+        os.environ["PATH"] = str(spaced) + os.pathsep + path
+        try:
+            refused(lambda: join.enter_plan("probe0.user", "probe0", [], root), "no ssh or no connector of its own")
+        finally:
+            os.environ["PATH"] = path
+
         # The far side's exit is the join's exit. ssh's own failure is tried once more, and only when taking the seal
         # and the list again changed what this terminal keeps.
         class Done:
@@ -216,6 +227,24 @@ def main() -> None:
         assert entered([0], True) == (0, 1, 0) and entered([1], True) == (1, 1, 0), "an entry that ssh made was tried again"
         assert entered([255, 0], True) == (0, 2, 1) and entered([255, 255], True) == (255, 2, 1)
         assert entered([255], False) == (255, 1, 1), "the same seal and the same list were tried twice"
+        # The taking again builds no newer join, and when it stops, ssh's failure stays the answer.
+        made = len(built)
+        taken: list[str] = []
+
+        def far255(plan, env, check):
+            return Done(255)
+
+        def take(identity, where):
+            taken.append(identity)
+            join.retake(identity, where, get=get)
+
+        assert join.main(["probe0.user", "enter", "probe0"], root=root, run=far255, again=take) == 255
+        assert taken == ["probe0.user"] and len(built) == made, "the way to an entry built a newer join"
+
+        def stop(identity, where):
+            raise join.JoinError("stopped on the way")
+
+        assert join.main(["probe0.user", "enter", "probe0"], root=root, run=far255, again=stop) == 255
         assert join.main(["probe0.user", "enter", "probe9"], root=root) == 2
         assert ((directory / "last").read_bytes() if (directory / "last").exists() else None) == word, "entering wrote the word of the last join"
         print("JOIN_NIXOS_TEST=PASS")
