@@ -37,6 +37,7 @@ REQUIRED_FILES = {
     "adapters/mail_routing_read.py",
     "adapters/mail_routing_root.py",
     "adapters/join.ps1",
+    "adapters/join.py",
     "adapters/place.ps1",
     "adapters/rent-receive.sh",
     "adapters/versa_ingress_read.py",
@@ -50,6 +51,7 @@ REQUIRED_FILES = {
     "checks/test_fleet_sweep.py",
     "checks/test_fleet_state.py",
     "checks/test_join.ps1",
+    "checks/test_join.py",
     "checks/test_linode_read_probe.py",
     "checks/test_mail_routing_read.py",
     "checks/test_mail_routing_root.py",
@@ -204,6 +206,7 @@ FLEET_JOIN_JOB = (
     "      - name: Test the fleet's join under Windows PowerShell 5.1\n        shell: powershell\n"
     "        run: powershell -NoProfile -ExecutionPolicy Bypass -File checks/test_join.ps1\n"
 )
+FLEET_JOIN_NIXOS_JOB = '\n  join-nixos:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    steps:\n      - name: Checkout exact source commit\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: ${{ github.event.pull_request.head.sha || github.sha }}\n          persist-credentials: false\n\n      - name: Install pinned Nix\n        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24\n        with:\n          extra_nix_config: |\n            extra-experimental-features = nix-command flakes\n\n      - name: Test the fleet\'s NixOS join with the tools its flake output gives it\n        run: |\n          set -euo pipefail\n          nix build .#join --no-update-lock-file --print-build-logs --out-link "$RUNNER_TEMP/join"\n          nix build .#join-tools --no-update-lock-file --out-link "$RUNNER_TEMP/join-tools"\n          PATH="$RUNNER_TEMP/join-tools/bin:$PATH" "$RUNNER_TEMP/join-tools/bin/python3" -I checks/test_join.py\n          # The built entry is the join: no argument is its usage.\n          "$RUNNER_TEMP/join/bin/join" 2>&1 | grep -qxF \'usage: join <id> | join <id> enter <place> [command ...]\'\n'
 FLEET_DERIVATIONS = (
     'for line in split("\\n", file("${path.module}/../../contracts/fleet.jsonl")) : jsondecode(line)',
     'for entrance in row.entrances : entrance => "${replace(row.id, ".", "-")}-${entrance}"',
@@ -1692,7 +1695,13 @@ def check_toolchain(root: Path, adapter) -> None:
         require(flake.count(pin) == 1, f"flake must pin and build-check the upstream state backend exactly once: {pin}")
     require(flake.count("packages = with pkgs; [") == 1 and EFFECT_PACKAGES in flake,
             "effect toolchain packages differ; check-only age must stay outside them")
-    require(flake.count("pkgs.age") == 1 and "        check-age = pkgs.age;\n" in flake, "check-age must be a separate check-only output")
+    # age stays outside the effect toolchain: the check-only output, and the fleet's NixOS join, whose tools are its own.
+    require(flake.count("pkgs.age") == 2 and "        check-age = pkgs.age;\n" in flake
+            and "        paths = [ pkgs.python3 pkgs.age pkgs.sops pkgs.openssh cloudflared ];\n" in flake,
+            "check-age must be a separate check-only output")
+    require('exec ${join-tools}/bin/python3 -I ${self}/adapters/join.py "$@"' in flake
+            and "        export PATH=${join-tools}/bin:$PATH\n" in flake and "        inherit join join-tools;\n" in flake,
+            "flake must provide the fleet's NixOS join with its own tools")
     require("export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt" in flake,
             "the entry must carry its own CA bundle for provider retrieval")
     require('exec ${tools.python3} -I ${self}/adapters/jev_api.py "$@"' in flake, "flake entry must run only the adapter")
@@ -2105,6 +2114,23 @@ def check_fleet(root: Path, check: str) -> None:
     require(keys == ["id", "kind", "os", "entrances", "recipient", "ssh_key", fleet.HOST_KEY, fleet.LOGIN]
             and set(keys) == fleet.KEYS | {fleet.HOST_KEY, fleet.LOGIN} and f'"kind":"{fleet.KIND}"' in shape.group(0),
             "the join's row is not the reader's row")
+    # The NixOS join holds the same address, the reader itself, the same sealed fields and the same row as the Windows one.
+    nixos = (root / "adapters/join.py").read_text(encoding="utf-8")
+    require(nixos.count(f"BASE = {FLEET_JOIN_BASE[1:-1]!r}\n".replace("'", '"')) == 1 and nixos.count("https://") == 1
+            and nixos.count('FLAKE = "github:roccho-org/envs/proposals#join"\n') == 1,
+            "the NixOS join reads from an address other than the fleet's one")
+    require("SEAL_KEYS = (" + ", ".join(f'"{name}"' for name in entry.FLEET_KEYS) + ")\n" in nixos
+            and 'Path(__file__).with_name("fleet.py")' in nixos and "fleet.settings_of(" in nixos and "fleet.row_of(" in nixos
+            and "fleet.label(" in nixos and re.findall(r'(?m)^SYSTEM = "([a-z]+)"$', nixos) == ["nixos"]
+            and "nixos" in fleet.SYSTEMS, "the NixOS join does not hold the reader's shapes")
+    shape = re.search(r"(?ms)^def format_row\(.*?^\n", nixos)
+    require(shape is not None and re.findall(r'"([a-z_]+)":', shape.group(0)) == ["id", "kind", "os", "entrances", "recipient", "ssh_key"]
+            and f'"kind":"{fleet.KIND}"' in shape.group(0), "the NixOS join's row is not the reader's row")
+    require(not any(value in nixos for value in (decided["zone"], decided["join"]["dir"], decided["sealed"]["suffix"])),
+            "the NixOS join writes a value that contracts/fleet-settings.json decides")
+    require(check.count(FLEET_JOIN_NIXOS_JOB) == 1 and check.count("join-nixos") == 1
+            and "test_join.py" not in check.replace(FLEET_JOIN_NIXOS_JOB, ""),
+            "check does not run the NixOS join's test in a job of its own with the join's own tools")
     require(check.count(FLEET_JOIN_JOB) == 1 and check.count("join-windows") == 1
             and "test_join.ps1" not in check.replace(FLEET_JOIN_JOB, ""),
             "check does not run the join's test in a job of its own under Windows PowerShell 5.1")

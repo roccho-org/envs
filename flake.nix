@@ -101,6 +101,18 @@
         ln -s ${projection-entry}/bin/envs-contract-projection "$out/bin/envs-contract-projection"
       '';
 
+      # The fleet's join for a NixOS terminal that enters others (adapters/join.py): its tools are this lock's and no
+      # others, ahead of whatever the terminal has; `nix` itself is the terminal's own. Outside the effect toolchain.
+      join-tools = pkgs.buildEnv {
+        name = "envs-join-tools";
+        paths = [ pkgs.python3 pkgs.age pkgs.sops pkgs.openssh cloudflared ];
+      };
+      join = pkgs.writeShellScriptBin "join" ''
+        export PATH=${join-tools}/bin:$PATH
+        export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+        exec ${join-tools}/bin/python3 -I ${self}/adapters/join.py "$@"
+      '';
+
       effect-toolchain = pkgs.buildEnv {
         name = "envs-effect-toolchain";
         paths = [ entry contract-projection mail-routing-read mail-routing-root ] ++ packages;
@@ -147,6 +159,7 @@
       packages.${system} = {
         inherit effect-toolchain effect-artifact placement-artifact;
         inherit contract-projection;
+        inherit join join-tools;
         default = effect-toolchain;
         # Check-only: a throwaway identity for the real SOPS roundtrip; never in the effect toolchain or artifact.
         check-age = pkgs.age;

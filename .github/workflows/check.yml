@@ -99,6 +99,32 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File checks/test_join.ps1
 
+  # The fleet's NixOS join (a terminal that enters and offers nothing), likewise a job of its own.
+  join-nixos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install pinned Nix
+        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24
+        with:
+          extra_nix_config: |
+            extra-experimental-features = nix-command flakes
+
+      - name: Test the fleet's NixOS join with the tools its flake output gives it
+        run: |
+          set -euo pipefail
+          nix build .#join --no-update-lock-file --print-build-logs --out-link "$RUNNER_TEMP/join"
+          nix build .#join-tools --no-update-lock-file --out-link "$RUNNER_TEMP/join-tools"
+          PATH="$RUNNER_TEMP/join-tools/bin:$PATH" "$RUNNER_TEMP/join-tools/bin/python3" -I checks/test_join.py
+          # The built entry is the join: no argument is its usage.
+          "$RUNNER_TEMP/join/bin/join" 2>&1 | grep -qxF 'usage: join <id> | join <id> enter <place> [command ...]'
+
   # placement-gate (windows #14): the actual CI outputs for each platform in one run of this exact source.
   # placement-artifact builds the small Windows placement distribution; placement-author projects synthetic envelopes
   # with the provided Linux artifact; placement-windows binds the exact published windows Release and runs place.ps1

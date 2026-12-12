@@ -185,8 +185,17 @@ Every terminal joins the same way, whatever its system: its keys are born on it,
 apply gives it its entrance and its credentials. A box marked `not built` is part of the state and is not in this tree
 yet.
 
-Built: join, row, apply, seal, sweep (reporting), connector, ssh server, the task that keeps a terminal. Not built:
-the entering side, NixOS.
+Built: join, row, apply, seal, sweep (reporting), connector, ssh server, the task that keeps a terminal, the NixOS join
+of a terminal that enters. Not built: entering from a Windows terminal, a NixOS terminal that offers an entrance.
+
+A NixOS terminal that enters others: `nix run github:roccho-org/envs/proposals#join -- <id>` (`adapters/join.py`; its
+tools are this flake's lock, the shapes are the reader's own file). It makes the same three keys in
+`$XDG_STATE_HOME/<join.dir>` (or `~/.local/state/<join.dir>`), prints its row, and after the merge and the apply takes
+its seal. It keeps a link to the join it built there (`join`), so `<that directory>/join/bin/join <id> enter <place>`
+enters a place of the list with nothing asked of this address: the place's login and host key are its row's, the name
+is the reader's label in the settings' zone, the Access service token is opened from the seal into the environment of
+the one child that enters. It writes nothing under `~/.ssh`, runs nothing and keeps no task; an entry that fails is
+tried once more after the seal and the list are taken again.
 
 One hand on a new terminal, once: `join.ps1 <id> -Run` (with `-Place` for a terminal that offers the fleet's
 entrances). It prints the row and from then on keeps itself: a copy of the join in the terminal's directory and a task
@@ -212,7 +221,7 @@ flowchart TB
   Settings["contracts/fleet-settings.json<br/>every decided value"] --> Join
   Settings --> Apply
   Join["New terminal: join<br/>keys are born here and stay here"] -->|prints one public row| Row["contracts/fleet.jsonl<br/>one row per terminal"]
-  Nix["The same join for NixOS<br/>not built"] -.-> Row
+  Nix["NixOS terminal that enters: join.py<br/>the same keys, the same row"] -->|prints one public row| Row
   Row -->|reviewed PR, merged from a development terminal| Apply["Apply: project-dev-fleet"]
   Apply --> Token["Cloudflare, per row:<br/>service token"]
   Apply --> Entrance["Cloudflare, per row that offers an entrance: a tunnel;<br/>per entrance: a name and an Access application"]
@@ -237,7 +246,7 @@ flowchart TB
   Seal["Its seal"] -->|opened by this terminal alone| Run
   Run --> Connector["Pinned connector<br/>token in its environment alone"]
   Run --> Sshd["Pinned sshd on loopback<br/>keys only, the keys of the list"]
-  Other["Another terminal of the list"] --> Client["Its ssh configuration and client connector<br/>not built"]
+  Other["Another terminal of the list"] --> Client["join enter: pinned ssh and client connector<br/>NixOS built, Windows not built"]
   Client -->|service token: Access| Cloud["Cloudflare: the entrance's name"]
   Cloud -->|tunnel| Connector
   Connector -->|loopback| Sshd
