@@ -172,7 +172,7 @@ THIRD_PARTY_NOTICES.md
 - `contracts/targets.jsonl` — desired target meaning only
 - `contracts/fleet.jsonl` — the terminals that join: one row of public values each, read only through `adapters/fleet.py`; adding a terminal is adding one row
 - `contracts/fleet-settings.json` — the values the fleet has decided, each written here and nowhere else: the entrance words and operating systems with the port each entrance listens on at the terminal's loopback, the ref and suffix its seals are published under, and the pinned tools and the directory of a joining terminal; read by `adapters/fleet.py`, the fleet root and the join (a new entrance word is one line here once the reader knows the connector serves it, and only then a row)
-- `adapters/join.ps1` — the fleet's join for a Windows terminal: run on the terminal as its own user (`powershell -ExecutionPolicy Bypass -File join.ps1 <id>`), it creates the terminal's keys, prints its row, and keeps and opens its seal (what the seal holds is opened into memory and never written down); tested by `checks/test_join.ps1` in the check's `join-windows` job. With `-Run`, a terminal whose seal is its own is made what its row says: a row that offers an entrance has the pinned connector running (the Tunnel's token in its environment alone), a row that offers none has none; running it again changes nothing.
+- `adapters/join.ps1` — the fleet's join for a Windows terminal: run on the terminal as its own user (`powershell -ExecutionPolicy Bypass -File join.ps1 <id>`), it creates the terminal's keys, prints its row, and keeps and opens its seal (what the seal holds is opened into memory and never written down); tested by `checks/test_join.ps1` in the check's `join-windows` job. With `-Run`, a terminal whose seal is its own is made what its row says: a row that offers an entrance has the pinned connector running (the Tunnel's token in its environment alone), a row that offers none has none; a row that offers the ssh entrance has, before its connector, the pinned ssh server on this terminal's loopback, keys only, the keys being the list's; running it again changes nothing.
 - `adapters/fleet_state.py` — where each terminal stands, read by anyone without a credential: `row` (merged, no seal yet), `sealed` (a seal addressed to the row's recipient is published), `sealed_for_another` (the terminal will refuse it), and the seals no row asks for. Whether a terminal has joined is not read here and is reported as `not_read`.
 - `adapters/fleet_sweep.py` — this tree is the one owner of the zone's entrances: after the fleet's apply, a name that points at a tunnel or carries a self-hosted Access application and that no root and no row declares is removed, by the ingress read's own answer. An entrance made by hand or from outside this tree is therefore gone at the next fleet dispatch. Bounded by `LIMIT` (at 0 the set is only reported); records that are not entrances, and tunnels themselves, are never touched.
 - `providers/dev-fleet-cloudflare/main.tf` — what Cloudflare holds for the fleet, every resource a `for_each` over those rows; with no row it holds nothing. One dispatch of `project-dev-fleet` applies it for every row and publishes one seal per row, for that row's recipient alone, as the next commit of the fleet's sealed ref; nothing in this tree changes with an apply
@@ -185,6 +185,9 @@ Every terminal joins the same way, whatever its system: its keys are born on it,
 apply gives it its entrance and its credentials. A box marked `not built` is part of the state and is not in this tree
 yet.
 
+Built: join, row, apply, seal, sweep (reporting), connector, ssh server. Not built: logon task, the entering side,
+NixOS.
+
 Adding a terminal:
 
 ```mermaid
@@ -196,12 +199,17 @@ flowchart TB
   Nix["The same join for NixOS<br/>not built"] -.-> Row
   Row -->|reviewed PR, merged from a development terminal| Apply["Apply: project-dev-fleet"]
   Apply --> Token["Cloudflare, per row:<br/>service token"]
-  Apply --> Entrance["Cloudflare, per row that offers an entrance:<br/>tunnel, name, Access application"]
+  Apply --> Entrance["Cloudflare, per row that offers an entrance: a tunnel;<br/>per entrance: a name and an Access application"]
   Apply --> Seal["Seal per terminal on its own branch<br/>only that terminal opens it"]
   Apply --> Sweep["Sweep: an entrance no row declares is reported;<br/>removed once the limit is raised"]
 ```
 
-A terminal that runs, and the way into it: two gates, Access at the name and the list's keys at sshd.
+A row that is removed: the next apply removes what Cloudflare holds for it, and the terminal's own `join -Run` stops
+what it started.
+
+A terminal that runs, and the way into it: two gates, Access at the name and the list's keys at sshd. Access has one
+policy for the whole fleet: any terminal of the list may ask at any entrance, with its own service token; at sshd the
+list's keys decide.
 
 ```mermaid
 flowchart TB
@@ -209,7 +217,7 @@ flowchart TB
   Row["Its row"] -->|decides what runs| Run
   Seal["Its seal"] -->|opened by this terminal alone| Run
   Run --> Connector["Pinned connector<br/>token in its environment alone"]
-  Run --> Sshd["sshd on loopback, keys of the list<br/>not built"]
+  Run --> Sshd["Pinned sshd on loopback<br/>keys only, the keys of the list"]
   Other["Another terminal of the list"] --> Client["Its ssh configuration and client connector<br/>not built"]
   Client -->|service token: Access| Cloud["Cloudflare: the entrance's name"]
   Cloud -->|tunnel| Connector
@@ -218,7 +226,8 @@ flowchart TB
 
 One terminal's states. `row` and `sealed` are the words of `adapters/fleet_state.py`; the two before them and
 `Running` are known on the terminal alone. A seal addressed to another terminal is refused by the join and changes no
-state.
+state. A row that offers no entrance rests at `sealed`. A row that is removed takes its terminal back to `Printed`
+from any state.
 
 ```mermaid
 stateDiagram-v2

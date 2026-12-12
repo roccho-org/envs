@@ -330,7 +330,7 @@ try {
     # What a connector wrote before it died is held to the plan too, in the log that was kept as the old one, and a
     # value that lies across two pieces of a long file is seen.
     Set-Site ($plan.Log + '.old') (('a' * 65530) + $values.FLEET_TUNNEL_TOKEN + "`n")
-    Check (Test-Spoken $standIn) 'a value across two pieces of the old log was not seen'
+    Check ((Test-Spoken $standIn) -and (Test-Spoken $standIn 7)) 'a value across two pieces of the old log was not seen'
     Refused { Start-Connector $standIn 2000 } 'wrote down what was sealed' 'an old log that holds the token'
     Check (-not (Test-Path -LiteralPath ($plan.Log + '.old')) -and -not (Test-Path -LiteralPath $mark)) 'an old log that holds the token was kept'
     # A mark and its process: gone, another moment or another file is no connector; the same moment and no file to
@@ -352,12 +352,100 @@ try {
         foreach ($value in $values.Values) { Check (-not $content.Contains($value)) "a sealed value is written in $($file.Name) after -Run" }
     }
 
+    # The ssh server. Its plan: the pinned server in this terminal's directory, this terminal's loopback alone, the
+    # settings' port, keys and nothing else, and the list's keys, each once.
+    function Get-FreePort { $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0); $listener.Start(); $free = $listener.LocalEndpoint.Port; $listener.Stop(); return $free }
+    function Get-Live([int]$Port) { $value = ConvertFrom-Json $real; $value.origins.ssh.windows = $Port; return (ConvertTo-Json $value -Depth 8) }
+    $sshPort = Get-FreePort
+    $serverMark = Join-Path $dir 'server.mark'
+    $openssh = Get-Binary (Read-Settings $real) 'openssh' $dir
+    $ssh = Find-Tool $openssh 'ssh.exe'
+    $strangerSsh = Join-Path $work 'stranger-ssh'
+    $null = Invoke-Tool (Find-Tool $openssh 'ssh-keygen.exe') ('-q -t ed25519 -N "" -C "" -f "' + $strangerSsh + '"')
+    Protect-File $strangerSsh
+    $strangerPub = Read-PublicKey ($strangerSsh + '.pub')
+    $serverPlan = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @($shape.ssh_key)
+    $text = $serverPlan.ConfigText
+    Check ($serverPlan.Exe.StartsWith($dir + '\') -and $serverPlan.Environment.Count -eq 0) 'the server''s plan is not the pinned server alone'
+    Check (@([regex]::Matches($text, '(?m)^ListenAddress ')).Count -eq 1 -and $text -cmatch '(?m)^ListenAddress 127\.0\.0\.1$' -and $text -cmatch ('(?m)^Port ' + $sshPort + '$') -and @([regex]::Matches($text, '(?m)^Port ')).Count -eq 1) "where the server listens: $text"
+    Check ($text -cmatch '(?m)^PasswordAuthentication no$' -and $text -cmatch '(?m)^KbdInteractiveAuthentication no$' -and $text -cmatch '(?m)^PubkeyAuthentication yes$' -and $text -cnotmatch '(?m)^(Match|Include|AuthorizedKeysCommand)') 'the server takes more than keys'
+    Check ((Get-ServerPlan (Read-Settings $real) $dir @('b', 'a', 'b')).KeysText -ceq "a`nb`n" -and (Get-ServerPlan (Read-Settings $real) $dir @()).KeysText -ceq '') 'the plan''s keys are not the list''s, each once'
+    foreach ($value in $values.Values) { Check (-not ($text + $serverPlan.Arguments + $serverPlan.KeysText).Contains($value)) 'the server''s plan holds a sealed value' }
+    # Entering, as another terminal of the list would from this loopback: the host key is the row's, the key is the list's.
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $known = Join-Path $work 'known'
+    function Enter([string]$Key, [int]$Port) {
+        Set-Site $known ('[127.0.0.1]:' + $Port + ' ' + $shape.host_key + "`n")
+        return Invoke-Tool $ssh ('-F none -i "' + $Key + '" -p ' + $Port + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=20 -l "' + [Environment]::UserName + '" 127.0.0.1 whoami') @{} 60000
+    }
+    function Wait-Port([int]$Port) {
+        for ($wait = 0; $wait -lt 50; $wait++) {
+            $client = New-Object Net.Sockets.TcpClient
+            try { $client.Connect('127.0.0.1', $Port); return } catch { Start-Sleep -Milliseconds 200 } finally { $client.Dispose() }
+        }
+        throw "JOIN_TEST=FAIL: nothing listens at the server's port"
+    }
+    Check ((Start-Server $serverPlan 3000) -ceq 'started') 'the server was not started'
+    Wait-Port $sshPort
+    $serving = (Get-Marked $serverMark).Process.Id
+    Check ((Enter (Join-Path $dir 'enter') $sshPort).Trim() -ieq $me) 'a key of the list did not enter as this user'
+    Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key the list does not hold'
+    Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a running server was started again'
+    # The list grows and shrinks: the keys are replaced whole and the server is not touched.
+    $grown = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @($shape.ssh_key, $strangerPub)
+    Check ((Start-Server $grown 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'new keys restarted the server'
+    Check ((Enter $strangerSsh $sshPort).Trim() -ieq $me) 'a key added to the list did not enter'
+    Check ((Start-Server $serverPlan 3000) -ceq 'running') 'fewer keys restarted the server'
+    Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key removed from the list'
+    $none = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @()
+    Check ((Start-Server $none 3000) -ceq 'running' -and (Get-Item -LiteralPath $none.Keys).Length -eq 0) 'a list of no key kept a key'
+    Refused { Enter (Join-Path $dir 'enter') $sshPort } 'a pinned tool failed' 'a list of no key'
+    # A key file that was opened to another is made this user's alone again before the server is looked at.
+    $opened = [IO.File]::GetAccessControl($serverPlan.Keys)
+    $opened.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier('S-1-1-0')), 'Read', 'Allow')))
+    [IO.File]::SetAccessControl($serverPlan.Keys, $opened)
+    Check ((Start-Server $serverPlan 3000) -ceq 'running') 'the server was restarted for a file''s permissions'
+    $who = @([IO.File]::GetAccessControl($serverPlan.Keys).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+    Check ($who.Count -eq 1 -and $who[0] -ceq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 'the key file stayed open to another'
+    Check ((Enter (Join-Path $dir 'enter') $sshPort).Trim() -ieq $me) 'the list''s key did not enter after the file was closed again'
+    # A configuration the pinned server does not take is never put in place, and the running server is not touched.
+    $wrong = $serverPlan.Clone(); $wrong.ConfigText = $serverPlan.ConfigText + "NoSuchWordOfTheServer yes`n"
+    Refused { Start-Server $wrong 3000 } 'not one the pinned server takes' 'a configuration the server does not take'
+    Check ([IO.File]::ReadAllText($serverPlan.Config) -ceq $serverPlan.ConfigText -and -not (Test-Path -LiteralPath ($serverPlan.Config + '.next')) -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a refused configuration changed something'
+    # The settings' port changes: the server is started again, at the new one.
+    $otherPort = Get-FreePort
+    $elsewhere = Get-ServerPlan (Read-Settings (Get-Live $otherPort)) $dir @($shape.ssh_key)
+    Check ((Start-Server $elsewhere 3000) -ceq 'started' -and (Get-Marked $serverMark).Process.Id -ne $serving) 'a new configuration did not restart the server'
+    Wait-Port $otherPort
+    Check ((Enter (Join-Path $dir 'enter') $otherPort).Trim() -ieq $me) 'the list''s key did not enter at the new port'
+    # The whole of it through the join: the server first, then the connector -- which, with a token that is not one,
+    # does not stay up. The server is the one already running. A key in the list that is not a key stops the join.
+    Set-Site $settingsFile (Get-Live $otherPort)
+    Set-Site $sealFile $good
+    $serving = (Get-Marked $serverMark).Process.Id
+    Refused { Invoke-Join 'probe0' $false $base $root $true } 'the connector of this terminal did not stay up' 'the join''s run with a token that is not one'
+    Check ((Get-Marked $serverMark).Process.Id -eq $serving -and [IO.File]::ReadAllText($serverPlan.Keys) -ceq ($shape.ssh_key + "`n")) 'the join did not leave the server running with the list''s keys'
+    Set-Site $listFile ($offer.Row + "`n" + '{"id":"probe1","ssh_key":"ssh-rsa AAAA"}' + "`n")
+    Refused { Invoke-Join 'probe0' $false $base $root $true } 'list is not readable' 'a row whose key is not a key'
+    Check ((Get-Marked $serverMark).Process.Id -eq $serving) 'a list that is not readable stopped the server'
+    # Retired: the row is gone from the list, and -Run stops the server too.
+    $server = (Get-Marked $serverMark).Process
+    Set-Site $listFile ''
+    Check ((Invoke-Join 'probe0' $false $base $root $true).State -ceq 'row' -and $server.HasExited -and -not (Test-Path -LiteralPath $serverMark)) 'a retired terminal kept its server'
+    Set-Site $settingsFile $real
+    Set-Site $listFile ($offer.Row + "`n")
+    foreach ($file in @(Get-ChildItem -LiteralPath $dir -File)) {
+        $content = [IO.File]::ReadAllText($file.FullName)
+        foreach ($value in $values.Values) { Check (-not $content.Contains($value)) "a sealed value is written in $($file.Name) after the server" }
+    }
+
     # Some keys and not all: refused, never filled in.
     Remove-Item -LiteralPath (Join-Path $dir 'host')
     Refused { Invoke-Probe 'probe0' $false } 'some of its keys' 'a directory with some keys'
     'JOIN_TEST=PASS'
 } finally {
     try { $null = Stop-Connector (Join-Path (Join-Path $root $decided.join.dir) 'connector.mark') } catch { }
+    try { $null = Stop-Connector (Join-Path (Join-Path $root $decided.join.dir) 'server.mark') } catch { }
     try { $null = (New-Object Net.WebClient).DownloadData("http://127.0.0.1:$port/stop") } catch { }
     $null = Wait-Job $server -Timeout 10
     Stop-Job $server; Remove-Job $server -Force
