@@ -637,7 +637,7 @@ try {
     # the list again changed what this terminal keeps; entering leaves the last word and the lock alone.
     # Nothing of the terminal is reached on the way: no newer join is taken, no task set, nothing started or stopped.
     Set-Site $joinFile ($joinText + "# one that entering does not take`n")
-    $reach = { @([IO.File]::ReadAllText((Join-Path $dir 'join.ps1')), [IO.File]::ReadAllText((Join-Path $dir 'last')), (Test-Path -LiteralPath $connectorMark), (Test-Path -LiteralPath $serverMark), (Get-ScheduledTask -TaskName ($decided.join.dir + '-probe0')).Actions[0].Arguments, (Test-Path -LiteralPath (Join-Path $dir 'lock'))) -join "`n" }
+    $reach = { @([IO.File]::ReadAllText((Join-Path $dir 'join.ps1')), [IO.File]::ReadAllText((Join-Path $dir 'last')), (Test-Path -LiteralPath (Join-Path $dir 'connector.mark')), (Test-Path -LiteralPath (Join-Path $dir 'server.mark')), (Get-ScheduledTask -TaskName ($decided.join.dir + '-probe0')).Actions[0].Arguments, (Test-Path -LiteralPath (Join-Path $dir 'lock'))) -join "`n" }
     $reached = & $reach
     $lastNow = [IO.File]::ReadAllText((Join-Path $dir 'last'))
     function Enter-With([int[]]$Codes, [scriptblock]$Again) {
