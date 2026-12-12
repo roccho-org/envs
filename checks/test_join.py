@@ -228,6 +228,7 @@ def main() -> None:
         assert entered([255, 0], True) == (0, 2, 1) and entered([255, 255], True) == (255, 2, 1)
         assert entered([255], False) == (255, 1, 1), "the same seal and the same list were tried twice"
         # The taking again builds no newer join, and when it stops, ssh's failure stays the answer.
+        assert join.enter.__kwdefaults__["again"] is join.retake, "entering takes again with a join that builds"
         made = len(built)
         taken: list[str] = []
 

@@ -63,7 +63,8 @@ function Refused([scriptblock]$Action, [string]$Pattern, [string]$What) {
     }
     throw "JOIN_TEST=FAIL: $What was not refused"
 }
-function Tree { return @(Get-ChildItem -LiteralPath $root -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName + ' ' + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join "`n" }
+# (The list this terminal keeps for entering is a copy of the site's, and changes with it: it is not counted here.)
+function Tree { return @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Name -cne 'fleet.jsonl' } | Sort-Object FullName | ForEach-Object { $_.FullName + ' ' + (Get-FileHash -LiteralPath $_.FullName).Hash }) -join "`n" }
 
 try {
     for ($wait = 0; $wait -lt 100; $wait++) {
@@ -587,6 +588,78 @@ try {
     Remove-Item -LiteralPath (Join-Path $dir 'join.ps1')
     Set-Site $listFile ''
     Check ((Invoke-Join 'probe0' $false $base $root $true $true).State -ceq 'row' -and (Test-Path -LiteralPath (Join-Path $dir 'join.ps1')) -and $null -ne (Get-ScheduledTask -TaskName ($decided.join.dir + '-probe0') -ErrorAction SilentlyContinue)) 'the join did not keep itself and set its task'
+    Set-Site $listFile ($offer.Row + "`n")
+
+    # Entering, from what the directory holds. The place is a second row of the list that offers the entrance.
+    $there = $offer.Row.Replace('"id":"probe0"', '"id":"probe1"')
+    $both = $offer.Row + "`n" + $there + "`n"
+    Set-Site $listFile $both
+    Refused { Assert-Asked 'probe1' $true $false } '^join: usage: ' 'entering together with -Place'
+    Refused { Assert-Asked 'probe1' $false $true } '^join: usage: ' 'entering together with -Run'
+    Assert-Asked 'probe1' $false $false; Assert-Asked '' $true $true
+    Check ((Get-Label 'a.b' 'ssh') -ceq 'a-b-ssh' -and (Get-Label 'a.b.c' 'ssh') -ceq 'a-b-c-ssh') 'the label is not the reader''s'
+    Check ((Format-Argument 'whoami') -ceq 'whoami' -and (Format-Argument 'a b') -ceq '"a b"' -and (Format-Argument 'a"b\') -ceq '"a\"b\\"' -and (Format-Argument '') -ceq '""') 'a word of a far command is not written as one word'
+    Set-Site $settingsFile $real
+    Set-Site $sealFile $good
+    $state = (Invoke-Join 'probe0' $false $base $root $false $false).State
+    Check ($state -ceq 'sealed' -and [IO.File]::ReadAllText((Join-Path $dir 'settings.json')) -ceq $real -and [IO.File]::ReadAllText((Join-Path $dir 'fleet.jsonl')) -ceq $both) "the join did not keep what entering reads: $state"
+    $original = ${function:Get-FleetBytes}
+    function Get-FleetBytes([string]$Url) { throw 'JOIN_TEST=FAIL: entering asked the fleet''s address' }
+    try {
+        $enterPlan = Get-EnterPlan 'probe0' 'probe1' @('whoami', 'a b') $dir
+        $entrance = 'probe1-ssh.' + $decided.zone
+        $connector = Get-Binary (Read-Settings $real) 'cloudflared' $dir $false
+        Check ($enterPlan.Exe -ceq (Find-Tool (Get-Binary (Read-Settings $real) 'openssh' $dir $false) 'ssh.exe')) 'entering does not run the pinned ssh'
+        Check ($enterPlan.Arguments.StartsWith('-F none -i ' + (Join-Path $dir 'enter') + ' ') -and $enterPlan.Arguments.EndsWith(' -l ' + $shape.login + ' ' + $entrance + ' whoami "a b"')) "entering's arguments: $($enterPlan.Arguments)"
+        Check ($enterPlan.Arguments.Contains(' -o "ProxyCommand=' + $connector + ' access ssh --hostname ' + $entrance + '" ') -and $enterPlan.Arguments.Contains(' -o StrictHostKeyChecking=yes -o UserKnownHostsFile=' + (Join-Path $dir 'known_probe1') + ' -o HostKeyAlias=' + $entrance + ' ')) "entering's connector and host key: $($enterPlan.Arguments)"
+        Check ([IO.File]::ReadAllText((Join-Path $dir 'known_probe1')) -ceq ($entrance + ' ' + $shape.host_key + "`n")) 'the place''s host key is not its row''s'
+        foreach ($value in $values.Values) { Check (-not $enterPlan.Arguments.Contains($value)) 'entering''s arguments hold a sealed value' }
+        Check (@($enterPlan.Environment.Keys | Sort-Object) -join ' ' -ceq 'TUNNEL_SERVICE_TOKEN_ID TUNNEL_SERVICE_TOKEN_SECRET' -and $enterPlan.Environment.TUNNEL_SERVICE_TOKEN_ID -ceq $values.FLEET_ACCESS_CLIENT_ID -and $enterPlan.Environment.TUNNEL_SERVICE_TOKEN_SECRET -ceq $values.FLEET_ACCESS_CLIENT_SECRET) 'the child is not given the Access service token and that alone'
+        Refused { Get-EnterPlan 'probe0' 'probe9' @() $dir } 'not a terminal of the list that offers' 'a place that is not in the list'
+        Refused { Get-EnterPlan 'probe0' '-oProxyCommand=x' @() $dir } 'not a terminal of the list that offers' 'a place that is not an id'
+        Refused { Get-EnterPlan 'probe2' 'probe1' @() $dir } 'no seal yet' 'a terminal that is not in the list'
+        Refused { Get-EnterPlan 'probe0' 'probe0' @() $dir } 'does not enter itself' 'a terminal entering itself'
+        Refused { Get-EnterPlan 'probe0' 'probe1' @() $spare } 'has not joined' 'a directory that holds no join'
+    } finally { ${function:Get-FleetBytes} = $original }
+    # A directory whose path a shell would split is not named to the connector.
+    $spaced = Join-Path $work 'a b'
+    Copy-Item -LiteralPath $dir -Destination $spaced -Recurse
+    Refused { Get-EnterPlan 'probe0' 'probe1' @() $spaced } 'cannot name to its connector' 'a directory with a space'
+    Remove-Item -LiteralPath $spaced -Recurse -Force
+    # The child: the plan's two values, and none of the connector's or the seal tool's own from this process.
+    [Environment]::SetEnvironmentVariable('TUNNEL_TOKEN', 'x', 'Process'); [Environment]::SetEnvironmentVariable('SOPS_AGE_KEY', 'x', 'Process')
+    try {
+        $shell = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+        $seen = Start-Entry @{ Exe = $shell; Arguments = '/d /c "if defined TUNNEL_TOKEN (exit 7) else if defined SOPS_AGE_KEY (exit 8) else if "%TUNNEL_SERVICE_TOKEN_ID%"=="one" (exit 5) else (exit 6)"'; Environment = @{ TUNNEL_SERVICE_TOKEN_ID = 'one'; TUNNEL_SERVICE_TOKEN_SECRET = 'two' } }
+        Check ($seen -eq 5) "the child's environment: $seen"
+    } finally { [Environment]::SetEnvironmentVariable('TUNNEL_TOKEN', $null, 'Process'); [Environment]::SetEnvironmentVariable('SOPS_AGE_KEY', $null, 'Process') }
+    # The far side's end is the join's end. ssh's own failure is tried once more, and only when taking the seal and
+    # the list again changed what this terminal keeps; entering leaves the last word and the lock alone.
+    # Nothing of the terminal is reached on the way: no newer join is taken, no task set, nothing started or stopped.
+    Set-Site $joinFile ($joinText + "# one that entering does not take`n")
+    $reach = { @([IO.File]::ReadAllText((Join-Path $dir 'join.ps1')), [IO.File]::ReadAllText((Join-Path $dir 'last')), (Test-Path -LiteralPath (Join-Path $dir 'connector.mark')), (Test-Path -LiteralPath (Join-Path $dir 'server.mark')), (Get-ScheduledTask -TaskName ($decided.join.dir + '-probe0')).Actions[0].Arguments, (Test-Path -LiteralPath (Join-Path $dir 'lock'))) -join "`n" }
+    $reached = & $reach
+    $lastNow = [IO.File]::ReadAllText((Join-Path $dir 'last'))
+    function Enter-With([int[]]$Codes, [scriptblock]$Again) {
+        # (A closure has a script scope of its own: what it counts is counted in a table both sides hold.)
+        $count = @{ Starts = 0; Agains = 0 }
+        $start = { param($Plan) $count.Starts++; $Codes[$count.Starts - 1] }.GetNewClosure()
+        $taken = { $count.Agains++; & $Again }.GetNewClosure()
+        $code = Invoke-Enter 'probe0' 'probe1' @() $base $root $dir $start $taken
+        return ('' + $code + ' ' + $count.Starts + ' ' + $count.Agains)
+    }
+    $turn = { $now = [IO.File]::ReadAllText((Join-Path $dir 'fleet.jsonl')); if ($now.EndsWith("`n`n")) { Set-Site $listFile $both } else { Set-Site $listFile ($both + "`n") }; $null = Invoke-Join 'probe0' $false $base $root $false $false $dir }
+    $same = { $null = Invoke-Join 'probe0' $false $base $root $false $false $dir }
+    Check ((Enter-With @(0) $turn) -ceq '0 1 0' -and (Enter-With @(1) $turn) -ceq '1 1 0') 'an entry that ssh made was tried again'
+    Check ((Enter-With @(255, 0) $turn) -ceq '0 2 1' -and (Enter-With @(255, 255) $turn) -ceq '255 2 1') 'a failed entry was not tried once more after the list changed'
+    Check ((Enter-With @(255) $same) -ceq '255 1 1') 'the same seal and the same list were tried twice'
+    Check ((Enter-With @(255) { Stop-Join 'stopped on the way' }) -ceq '255 1 1') 'a taking that stopped did not leave ssh''s failure as the answer'
+    Refused { Invoke-Enter 'probe0' 'probe1' @() $base $root $spare } 'kept in this terminal''s directory' 'entering from a join that is not the kept one'
+    # With the join's own taking again (no stand-in): the same, and still nothing of the terminal is reached.
+    $script:starts = 0
+    Check ((Invoke-Enter 'probe0' 'probe1' @() $base $root $dir { param($Plan) $script:starts++; 255 }) -eq 255 -and $script:starts -eq 1) 'the join''s own taking again tried the same seal and list twice'
+    Check ([IO.File]::ReadAllText((Join-Path $dir 'last')) -ceq $lastNow -and (& $reach) -ceq $reached) 'entering reached the terminal: its kept join, its last word, its task, a mark or a lock'
+    Set-Site $joinFile $joinText
     Set-Site $listFile ($offer.Row + "`n")
 
     # Some keys and not all: refused, never filled in.

@@ -2108,6 +2108,15 @@ def check_fleet(root: Path, check: str) -> None:
             and f"$FleetTunnelKey = {entry.FLEET_TUNNEL_KEY!r}\n" in join
             and all(join.count(f"'{name}'") == 1 for name in (*entry.FLEET_KEYS, entry.FLEET_TUNNEL_KEY)),
             "the join does not hold a seal to the fields the entry seals")
+    # The entering side names a place by the reader's own label, and reads what its last run kept, not the address.
+    require("function Get-Label([string]$Identity, [string]$Entrance) { return $Identity.Replace('.', '-') + '-' + $Entrance }\n" in join
+            and fleet.label("a.b", "ssh") == "a-b-ssh" and join.count("Get-Label ") == 1
+            and join.count("(Get-Label $Place $FleetServerWord) + '.' + $settings.zone") == 1,
+            "the join does not name a place by the reader's label")
+    entering = re.search(r"(?ms)^function Get-EnterPlan\(.*?^\}$", join)
+    require(entering is not None and "Get-Fleet" not in entering.group(0)
+            and entering.group(0).count("$Dir $false") == 3 and "$Dir)" not in entering.group(0).replace("$Dir) {\n", "", 1).replace("(Join-Path $Dir", ""),
+            "entering reads the fleet's address or fetches a tool")
     shape = re.search(r"(?ms)^function Format-Row\(.*?^\}$", join)
     require(shape is not None, "the join does not print a row")
     keys = re.findall(r'"([a-z_]+)":', shape.group(0))
