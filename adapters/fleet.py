@@ -35,7 +35,7 @@ KEYS = {"id", "kind", "os", "entrances", "recipient", "ssh_key"}
 HOST_KEY = "host_key"
 # The name a row that offers an entrance is entered under, declared by exactly those rows: an account of the terminal.
 LOGIN = "login"
-LOGIN_NAME = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+LOGIN_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
 MAX_ROWS = 200
 SETTINGS = Path("contracts/fleet-settings.json")
 SETTINGS_KIND = "envs.fleetSettings.v1"

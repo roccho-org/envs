@@ -276,7 +276,7 @@ def main() -> None:
     bad(lambda value: value.pop("login"), "login is declared exactly by a row that offers an entrance")
     bad(lambda value: value.update(login="user0"), "login is declared exactly by a row that offers an entrance",
         base=row("alpha", entrances=[]))
-    for value in ("a b", "", "x" * 33, "dom\\user", "user@host", None, 7):
+    for value in ("-user", ".user", "a b", "", "x" * 33, "dom\\user", "user@host", None, 7):
         bad(lambda item, value=value: item.update(login=value), "login is not one account name")
     for value in (ssh_key() + " host", "ssh-rsa AAAA", None):
         bad(lambda item, value=value: item.update(host_key=value), "host_key is not one ed25519 public key")
