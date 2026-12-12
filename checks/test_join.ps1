@@ -111,6 +111,16 @@ try {
     }
     Refused { Invoke-Probe 'Probe0' $false } 'not a fleet id' 'an id of another shape'
 
+    # A tool that does not finish is stopped at its limit: the join says so, does not wait on it, and leaves no child.
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $stopped = $false
+    try { $null = Invoke-Tool 'powershell.exe' '-NoProfile -Command "Start-Sleep 60 # envs-join-test-sleeper"' @{} 2000 } catch [TimeoutException] {
+        $stopped = $_.Exception.Message -ceq 'join: a pinned tool did not finish; nothing changed'
+    }
+    Check ($stopped -and $watch.Elapsed.TotalSeconds -lt 30) "a tool that does not finish: stopped $stopped after $($watch.Elapsed.TotalSeconds) s"
+    Start-Sleep -Milliseconds 500
+    Check (@(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('envs-join-test-sleeper') -and $_.ProcessId -ne $PID }).Count -eq 0) 'the stopped tool is still running'
+
     # A fetched tool that is not the pinned one: deleted, nothing of it runs, nothing is left.
     $bad = ConvertFrom-Json $real
     $bad.binaries.windows.age.sha256 = '0' * 64
