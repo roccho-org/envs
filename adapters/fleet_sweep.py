@@ -18,8 +18,9 @@ It is bounded. `LIMIT` is the most names one run removes:
 and it refuses to act on a read that refused, or on a declaration of no name at all: a read that silently returned
 nothing must not empty the zone. Per name the record goes first and the application after it, so a run that stops half
 way leaves an application without a record (closed) and never a record without an application (an open name). For the
-same reason it does not start when a name it would take the application from has an address record that is not a
-tunnel's (a page, a host): removing the application alone would leave that name open, so a person declares or clears it.
+same reason it does not start when a name it would take the application from has a record that may answer somewhere
+other than a tunnel (a page, a host, a type this sweep does not know): removing the application alone could leave that
+name open, so a person declares or clears it.
 
 The receipt carries names only: no identifier, address, token or response.
 """
@@ -36,8 +37,8 @@ LIMIT = 0
 # What a run may end as. The first three are a run that did what it should; the others stop the caller.
 DONE = ("REPORTED", "CLEAN", "SWEPT")
 STOPPED = ("OVER_LIMIT", "STOPPED", "DIFFERS")
-# The record types that make a name answer somewhere.
-ADDRESS_TYPES = ("A", "AAAA", "CNAME")
+# The record types that never make a name answer a request. Every other type, known or not, is taken to.
+QUIET_TYPES = ("CAA", "MX", "NS", "SRV", "TXT")
 # A removal the API accepted: done, or taken to be done. Whether it is gone is what the read after it says.
 REMOVED = (200, 202)
 IDENTIFIER = re.compile(r"^[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}$")
@@ -82,10 +83,11 @@ def targets(read: Any, names: list[str], applications: list[Any], records: list[
     guarded = {name for name, route, _ in found if route == "access_apps"}
     for row in records:
         if (isinstance(row, dict) and read.normalized(row.get("name")) in guarded
-                and isinstance(row.get("type"), str) and row["type"].upper() in ADDRESS_TYPES
-                and not (row["type"].upper() == "CNAME"
-                         and read.normalized(row.get("content")).endswith(read.TUNNEL_SUFFIX))):
-            raise SweepError("removing an application would leave its name open")
+                and not (isinstance(row.get("type"), str) and (
+                    row["type"].upper() in QUIET_TYPES
+                    or (row["type"].upper() == "CNAME"
+                        and read.normalized(row.get("content")).endswith(read.TUNNEL_SUFFIX))))):
+            raise SweepError("removing an application could leave its name open")
     if {name for name, _, _ in found} != set(names):
         raise SweepError("an entrance to remove is not in the inventory it was read from")
     return found

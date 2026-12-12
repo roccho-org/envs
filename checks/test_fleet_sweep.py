@@ -58,7 +58,7 @@ class Zone:
     def __init__(self, applications: list[dict], records: list[dict], fail_at: int | None = None) -> None:
         self.applications, self.records, self.calls, self.fail_at = list(applications), list(records), [], fail_at
         # A removal is answered "done" and "taken" in turn: both are a removal the API accepted.
-        self.accepted = 200
+        self.accepted, self.unsuccessful = 200, False
 
     def api(self, method: str, path: str, token: str, body) -> tuple[int, object]:
         assert token == TOKEN and body is None
@@ -68,6 +68,8 @@ class Zone:
             if self.fail_at is not None and len(self.removed()) > self.fail_at:
                 return 500, None
             self.accepted = 202 if self.accepted == 200 else 200
+            if self.unsuccessful:
+                return self.accepted, {"success": False, "result": None}
             identifier = path.rsplit("/", 1)[1]
             assert sum(row["id"] == identifier for row in rows) == 1, "a removal names what the route does not hold"
             rows[:] = [row for row in rows if row["id"] != identifier]
@@ -163,13 +165,21 @@ def main() -> None:
         assert hand not in [row["name"] for row in zone.records] and hand in [row["domain"] for row in zone.applications]
         # An undeclared name with an application whose record is not a tunnel's (a page, a host): taking the application
         # away would leave the name open, so nothing at all is removed.
-        for kind, content in (("CNAME", "pages.example.net"), ("A", "an address"), ("AAAA", "an address")):
+        for kind, content in (("CNAME", "pages.example.net"), ("A", "an address"), ("AAAA", "an address"),
+                              ("HTTPS", "1 . alpn=h2"), ("NEWTYPE", "x")):
             zone = world([app(hand), app("open.roccho.com")], [record(hand), record("open.roccho.com", kind, content)])
-            refused(lambda: run(zone, 2), "would leave its name open")
+            refused(lambda: run(zone, 2), "could leave its name open")
             assert zone.removed() == []
         # A record of another kind on such a name (a TXT) answers nowhere and does not stop it.
-        zone = world([app("open.roccho.com")], [record("open.roccho.com", "TXT", "x")])
-        assert run(zone, 2)["status"] == "SWEPT" and len(zone.removed()) == 1
+        for kind in sweep.QUIET_TYPES:
+            zone = world([app("open.roccho.com")], [record("open.roccho.com", kind, "x")])
+            assert run(zone, 2)["status"] == "SWEPT" and len(zone.removed()) == 1
+        assert sweep.QUIET_TYPES == ("CAA", "MX", "NS", "SRV", "TXT")
+        # A removal answered without success stops the run, whatever its status.
+        zone = world(*stray)
+        zone.unsuccessful = True
+        result = run(zone, 2)
+        assert result["status"] == "STOPPED" and result["partial"] == hand and result["removed"] == []
         # A difference the sweep cannot clear (a declared entrance the world lacks) stops the caller after the sweep.
         zone = world(*stray)
         zone.records[:] = [row for row in zone.records if row["name"] != "a.roccho.com"]
