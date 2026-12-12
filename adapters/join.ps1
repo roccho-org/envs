@@ -110,7 +110,8 @@ function Read-Settings([string]$Text) {
 }
 
 # A child with no shell and no window. Its standard output is returned; its standard error is drained and dropped. Both
-# are read while it runs, so one that never finishes is stopped at its limit and not waited on.
+# are read while it runs, so one that never finishes is stopped at its limit and not waited on. It is for a tool that
+# ends: what the join leaves running (a connector, a server) is never started through it, for its streams never close.
 function Invoke-Tool([string]$Exe, [string]$Arguments, [hashtable]$Environment = @{}, [int]$Limit = 120000) {
     $info = New-Object Diagnostics.ProcessStartInfo($Exe, $Arguments)
     $info.UseShellExecute = $false
