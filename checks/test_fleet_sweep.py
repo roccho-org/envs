@@ -118,7 +118,7 @@ def main() -> None:
         def run(zone: Zone, limit: int) -> dict:
             return sweep.sweep(root, zone.api, COORDINATES, TOKEN, limit)
 
-        # The limit this tree ships with removes nothing: the first real run reports.
+        # The limit this tree ships with: the first real run reported two names, and a larger set stops the run.
         assert sweep.LIMIT == 2
         # Nothing undeclared: nothing is removed at any limit, and the zone is the tree's.
         for limit, status in ((0, "REPORTED"), (2, "CLEAN")):

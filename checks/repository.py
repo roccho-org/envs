@@ -2098,14 +2098,14 @@ def check_fleet(root: Path, check: str) -> None:
             and entry_text.count("os.environ.get(FLEET_TOKEN_ISSUER") == 1,
             "the apply and the sweep must take the token from the state alone, and only the token's entry reads the issuer")
     # The sweep: the one place in this tree that removes what it did not make. Its set is the ingress read's answer (no
-    # second test of what an entrance is beyond the read's own two), it ships removing nothing, it is called by the
+    # second test of what an entrance is beyond the read's own two), its limit is the small number this tree decided, it is called by the
     # fleet's entry alone, and nothing else in the adapters sends a DELETE to the zone's or the account's routes.
     sweep = (root / "adapters/fleet_sweep.py").read_text(encoding="utf-8")
     entry = (root / "adapters/jev_api.py").read_text(encoding="utf-8")
     require("\nLIMIT = 2\n" in sweep and sweep.count('api("DELETE"') == 1 and sweep.count('"published_not_declared"') == 1
             and sweep.count("read.read(") == 2 and "urllib" not in sweep and "environ" not in sweep
             and "run: python3 checks/test_fleet_sweep.py\n" in check,
-            "the fleet's sweep must take its set from the ingress read, ship removing nothing and be tested")
+            "the fleet's sweep must take its set from the ingress read, keep its small limit and be tested")
     require(entry.count('source_module("fleet_sweep")') == 2 and entry.count("module.sweep(") == 1
             and all("fleet-sweep" not in path.read_text(encoding="utf-8")
                     for path in sorted((root / ".github/workflows").iterdir())
