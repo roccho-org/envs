@@ -327,6 +327,19 @@ try {
     }
     Check ($caught -eq 1 -and -not (Test-Path -LiteralPath $mark) -and -not (Test-Path -LiteralPath $plan.Out) -and -not (Test-Path -LiteralPath $plan.Log)) 'a connector that wrote down its token was kept'
     Check (@(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('Out.WriteLine($env:TUNNEL_TOKEN)') }).Count -eq 0) 'the loud connector is still running'
+    # What a connector wrote before it died is held to the plan too, in the log that was kept as the old one, and a
+    # value that lies across two pieces of a long file is seen.
+    Set-Site ($plan.Log + '.old') (('a' * 65530) + $values.FLEET_TUNNEL_TOKEN + "`n")
+    Check (Test-Spoken $standIn) 'a value across two pieces of the old log was not seen'
+    Refused { Start-Connector $standIn 2000 } 'wrote down what was sealed' 'an old log that holds the token'
+    Check (-not (Test-Path -LiteralPath ($plan.Log + '.old')) -and -not (Test-Path -LiteralPath $mark)) 'an old log that holds the token was kept'
+    # A mark and its process: gone, another moment or another file is no connector; the same moment and no file to
+    # ask for yet is one that cannot be seen, never one to start beside.
+    $here = (Get-Command ping.exe).Source
+    foreach ($case in @(@('5', $here, '5', $here, $false, 'same'), @('5', $here, '5', $here, $true, 'none'), @('5', $here, '6', $here, $false, 'none'),
+            @('5', $here, '', '', $false, 'none'), @('5', $here, '5', $shell, $false, 'none'), @('5', $here, '5', '', $false, 'unseen'))) {
+        Check ((Get-MarkVerdict $case[0] $case[1] $case[2] $case[3] $case[4]) -ceq $case[5]) "a mark's verdict: $($case[2..5] -join ' ')"
+    }
     Check ((Start-Connector $moved 2000) -ceq 'started') 'the connector was not started after the loud one'
     $three = Get-Marked $mark
     # The row stops offering an entrance: -Run stops this join's connector and nothing else.

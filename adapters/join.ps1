@@ -256,9 +256,24 @@ function Get-Marked([string]$Mark) {
     if ($parts.Count -ne 3 -or $parts[0] -cnotmatch '^[0-9]{1,9}$' -or $parts[1] -cnotmatch '^[0-9]{1,20}$') { return $null }
     $process = Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
     if ($null -eq $process) { return $null }
-    try { $same = $process.StartTime.ToFileTimeUtc().ToString() -ceq $parts[1] -and (Test-SameFile $process.Path $parts[2]) } catch { $same = $false }
-    if (-not $same) { return $null }
+    $began, $file, $gone = '', '', $false
+    try { $began = $process.StartTime.ToFileTimeUtc().ToString() } catch { }
+    try { $file = [string]$process.Path } catch { }
+    try { $gone = $process.HasExited } catch { }
+    $verdict = Get-MarkVerdict $parts[1] $parts[2] $began $file $gone
+    if ($verdict -ceq 'unseen') { Stop-Join 'the connector of this terminal cannot be seen yet; nothing changed, run this again' }
+    if ($verdict -cne 'same') { return $null }
     return @{ Process = $process; Path = $parts[2] }
+}
+
+# What a mark and the process with its id say together. 'none': that process is gone, or began at another moment, or
+# is another file. 'unseen': it began at the mark's moment and cannot be asked for its file yet (a process that has
+# just started): the mark is kept and nothing is started beside it. 'same': it is the marked connector.
+function Get-MarkVerdict([string]$MarkBegan, [string]$MarkFile, [string]$Began, [string]$File, [bool]$Gone) {
+    if ($Gone -or $Began -eq '' -or $Began -cne $MarkBegan) { return 'none' }
+    if ($File -eq '') { return 'unseen' }
+    if (Test-SameFile $File $MarkFile) { return 'same' }
+    return 'none'
 }
 
 # Stops the connector this join started, and nothing else: only the process its mark still names. The mark goes only
@@ -278,20 +293,35 @@ function Stop-Connector([string]$Mark, [int]$Limit = 10000) {
 # Whether what the connector said holds a value the plan gave it in its environment. Read in memory; only yes or no
 # leaves here.
 function Test-Spoken($Plan) {
-    foreach ($file in @($Plan.Log, $Plan.Out)) {
+    $values = @(@($Plan.Environment.Values) | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+    if ($values.Count -eq 0) { return $false }
+    $longest = (@($values | ForEach-Object { $_.Length }) | Measure-Object -Maximum).Maximum
+    foreach ($file in (Get-Spoken $Plan)) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
         $stream = New-Object IO.FileStream($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
-        try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
-        foreach ($value in @($Plan.Environment.Values)) { if ([string]$value -ne '' -and $text.Contains([string]$value)) { return $true } }
+        try {
+            # A piece at a time, each read with the end of the one before it, so a value across two pieces is seen.
+            $reader = New-Object IO.StreamReader($stream)
+            $buffer = New-Object char[] 65536
+            $kept = ''
+            while (($count = $reader.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $text = $kept + (New-Object string($buffer, 0, $count))
+                foreach ($value in $values) { if ($text.Contains($value)) { return $true } }
+                $kept = $text.Substring([Math]::Max(0, $text.Length - $longest))
+            }
+        } finally { $stream.Dispose() }
     }
     return $false
 }
+
+# Every file a connector's words are kept in: the last start's, and the one before it.
+function Get-Spoken($Plan) { return @($Plan.Log, ($Plan.Log + '.old'), $Plan.Out) }
 
 # A connector that wrote down what it was given in its environment is stopped, and what it wrote is deleted.
 function Assert-Unspoken($Plan) {
     if (-not (Test-Spoken $Plan)) { return }
     $null = Stop-Connector $Plan.Mark
-    foreach ($file in @($Plan.Log, $Plan.Out)) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force } }
+    foreach ($file in (Get-Spoken $Plan)) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force } }
     Stop-Join 'the connector of this terminal wrote down what was sealed; it is stopped and what it wrote is deleted'
 }
 
@@ -299,8 +329,10 @@ function Assert-Unspoken($Plan) {
 # Invoke-Tool: its output goes to this terminal's directory (the last start's, and the one before it), and what the
 # plan adds to its environment is in this process's environment only for the moment of the start.
 function Start-Connector($Plan, [int]$Settle = 5000) {
+    # Whatever is running or was: what it wrote is held to the plan first, before any of it is kept as the old log.
+    Assert-Unspoken $Plan
     $marked = Get-Marked $Plan.Mark
-    if ($null -ne $marked -and (Test-SameFile $marked.Path $Plan.Exe)) { Assert-Unspoken $Plan; return 'running' }
+    if ($null -ne $marked -and (Test-SameFile $marked.Path $Plan.Exe)) { return 'running' }
     $null = Stop-Connector $Plan.Mark
     if (Test-Path -LiteralPath $Plan.Log -PathType Leaf) { Move-Item -LiteralPath $Plan.Log -Destination ($Plan.Log + '.old') -Force }
     $saved = @{}
