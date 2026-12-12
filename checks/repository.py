@@ -46,6 +46,8 @@ REQUIRED_FILES = {
     "checks/test_fleet.py",
     "checks/test_fleet_root.py",
     "adapters/fleet_state.py",
+    "adapters/fleet_sweep.py",
+    "checks/test_fleet_sweep.py",
     "checks/test_fleet_state.py",
     "checks/test_join.ps1",
     "checks/test_linode_read_probe.py",
@@ -181,6 +183,12 @@ FLEET_CONFIG = "providers/dev-fleet-cloudflare/main.tf"
 # The fleet root is validated where its list is: the pinned tofu, with no row and with a place and a client.
 FLEET_VALIDATE = '"$tool/python3" -I checks/test_fleet.py --tofu "$tool/tofu"'
 FLEET_WORKFLOW = "project-dev-fleet.yml"
+FLEET_SWEEP_STEP = ("""        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" fleet-sweep """
+                    """--output "$RUNNER_TEMP/fleet-sweep.json"'\n""")
+FLEET_SWEEP_RECEIPT = ("      - name: Keep the sweep's receipt\n        if: always()\n"
+                       "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a\n        with:\n"
+                       "          name: envs-fleet-sweep-${{ github.sha }}\n"
+                       "          path: ${{ runner.temp }}/fleet-sweep.json\n")
 FLEET_ROUNDTRIP = ('"$tool/python3" -I checks/test_fleet_root.py --tools "$tool"'
                    ' --age-keygen "$RUNNER_TEMP/check-age/bin/age-keygen"')
 # What the fleet root may be made of. Each resource is derived from the rows; none is written per terminal.
@@ -1052,7 +1060,8 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             require(declared <= declared_inputs(row), "Mail must reuse the existing dev-projection slots")
         keys = set(EFFECT_ENV.findall(rest))
         allowed = EFFECT_STEP_KEYS | {input_name for _, input_name in declared}
-        if name == "project-dev-versa-tunnel.yml":
+        if name in {"project-dev-versa-tunnel.yml", FLEET_WORKFLOW}:
+            # Each keeps one receipt of public names as an artifact: the upload's two inputs.
             allowed |= INGRESS_UPLOAD_KEYS
         require(keys <= allowed, f"{name}: step env or input not allowed: {sorted(keys - allowed)}")
         require("GITHUB_ENV" not in rest and "GITHUB_PATH" not in rest, f"{name}: only the consumer may set step environment")
@@ -1061,7 +1070,7 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
         require(-1 < consume < identity < text.find("${{ secrets."),
                 f"{name}: artifact must be obtained and its identity recorded before secrets")
         require("shell:" not in text, f"{name}: custom step shell is forbidden")
-        require({action for action, _ in ACTION_USE.findall(text)} == (INGRESS_ACTIONS if name == "project-dev-versa-tunnel.yml" else EFFECT_ACTIONS),
+        require({action for action, _ in ACTION_USE.findall(text)} == (INGRESS_ACTIONS if name in {"project-dev-versa-tunnel.yml", FLEET_WORKFLOW} else EFFECT_ACTIONS),
                 f"{name}: effect Action set differs")
         for command in run_commands(rest):
             require(COMMAND_CONTROL.search(command) is None, f"{name}: command chaining or substitution: {command}")
@@ -2018,10 +2027,25 @@ def check_fleet(root: Path, check: str) -> None:
             and jobs.count(RELOCATION_GATE) == 1
             and jobs.find(RELOCATION_GATE) < jobs.find("    runs-on:") < jobs.find(f"    environment: {plane['github_environment']}\n")
             and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", workflow)) == {"expected_source_sha"}
-            and workflow.count(step) == 1 and workflow.count(EFFECT_ENTRY) == 2
+            and workflow.count(step) == 1 and workflow.count(EFFECT_ENTRY) == 3
             and jobs.count("GITHUB_TOKEN") == 1 and "          GITHUB_TOKEN: ${{ github.token }}\n" in jobs
-            and jobs.find("GITHUB_TOKEN") < jobs.find(step) and workflow.endswith(step),
-            "the fleet workflow must gate the native caller before its Environment and run only fleet-root")
+            and jobs.find("GITHUB_TOKEN") < jobs.find(step) < jobs.find(FLEET_SWEEP_STEP)
+            and workflow.count(FLEET_SWEEP_STEP) == 1 and workflow.endswith(FLEET_SWEEP_RECEIPT),
+            "the fleet workflow must gate the native caller before its Environment and run fleet-root, then the sweep")
+    # The sweep: the one place in this tree that removes what it did not make. Its set is the ingress read's answer (no
+    # second test of what an entrance is beyond the read's own two), it ships removing nothing, it is called by the
+    # fleet's entry alone, and nothing else in the adapters sends a DELETE to the zone's or the account's routes.
+    sweep = (root / "adapters/fleet_sweep.py").read_text(encoding="utf-8")
+    entry = (root / "adapters/jev_api.py").read_text(encoding="utf-8")
+    require("\nLIMIT = 0\n" in sweep and sweep.count('api("DELETE"') == 1 and sweep.count('"published_not_declared"') == 1
+            and sweep.count("read.read(") == 2 and "urllib" not in sweep and "environ" not in sweep
+            and "run: python3 checks/test_fleet_sweep.py\n" in check,
+            "the fleet's sweep must take its set from the ingress read, ship removing nothing and be tested")
+    require(entry.count('source_module("fleet_sweep")') == 2 and entry.count("module.sweep(") == 1
+            and all("fleet-sweep" not in path.read_text(encoding="utf-8")
+                    for path in sorted((root / ".github/workflows").iterdir())
+                    if path.name not in {FLEET_WORKFLOW, "check.yml"}),
+            "the fleet's sweep must be called by the fleet's entry alone")
     require({name for _, name in declared_inputs(plane)} <= set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", jobs)),
             "the fleet apply must map every input its plane declares")
     require("schedule:" not in workflow and "tool/git" not in workflow and "git push" not in workflow

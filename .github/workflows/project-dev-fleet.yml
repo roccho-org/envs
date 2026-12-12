@@ -86,3 +86,20 @@ jobs:
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
           VERSA_SERVICE_TOKEN_DURATION: ${{ vars.VERSA_SERVICE_TOKEN_DURATION }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" fleet-root'
+
+      # The zone's entrances are the ones this revision declares: what no root and no row declares is removed here, by
+      # the ingress read's own answer and within the sweep's limit (at the limit 0 the set is reported and nothing is
+      # removed). It holds the apply's token and the two coordinates, and not the workflow token: it writes no ref.
+      - name: Sweep the entrances no root declares
+        env:
+          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" fleet-sweep --output "$RUNNER_TEMP/fleet-sweep.json"'
+
+      - name: Keep the sweep's receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: envs-fleet-sweep-${{ github.sha }}
+          path: ${{ runner.temp }}/fleet-sweep.json
