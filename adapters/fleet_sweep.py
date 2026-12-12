@@ -32,8 +32,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 KIND = "envs.fleetSweep.v1"
-# The most names one run removes. Raised by a pull request, after a run at 0 has reported the set on the real path.
-LIMIT = 0
+# The most names one run removes. Raised by a pull request, after a run at 0 has reported the set on the real path: it
+# reported two. It stays at this small number: an entrance made by hand is gone at the next apply without a word, and a
+# set larger than this stops the run before anything is removed.
+LIMIT = 2
 # What a run may end as. The first three are a run that did what it should; the others stop the caller.
 DONE = ("REPORTED", "CLEAN", "SWEPT")
 STOPPED = ("OVER_LIMIT", "STOPPED", "DIFFERS")

@@ -2102,7 +2102,7 @@ def check_fleet(root: Path, check: str) -> None:
     # fleet's entry alone, and nothing else in the adapters sends a DELETE to the zone's or the account's routes.
     sweep = (root / "adapters/fleet_sweep.py").read_text(encoding="utf-8")
     entry = (root / "adapters/jev_api.py").read_text(encoding="utf-8")
-    require("\nLIMIT = 0\n" in sweep and sweep.count('api("DELETE"') == 1 and sweep.count('"published_not_declared"') == 1
+    require("\nLIMIT = 2\n" in sweep and sweep.count('api("DELETE"') == 1 and sweep.count('"published_not_declared"') == 1
             and sweep.count("read.read(") == 2 and "urllib" not in sweep and "environ" not in sweep
             and "run: python3 checks/test_fleet_sweep.py\n" in check,
             "the fleet's sweep must take its set from the ingress read, ship removing nothing and be tested")

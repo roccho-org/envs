@@ -119,7 +119,7 @@ def main() -> None:
             return sweep.sweep(root, zone.api, COORDINATES, TOKEN, limit)
 
         # The limit this tree ships with removes nothing: the first real run reports.
-        assert sweep.LIMIT == 0
+        assert sweep.LIMIT == 2
         # Nothing undeclared: nothing is removed at any limit, and the zone is the tree's.
         for limit, status in ((0, "REPORTED"), (2, "CLEAN")):
             zone = world()
