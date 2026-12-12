@@ -242,6 +242,12 @@ function Get-RunPlan($Settings, [string]$Dir, $Held) {
     }
 }
 
+# Two spellings of one file are one file: every comparison of a process's file goes through here.
+function Test-SameFile([string]$One, [string]$Other) {
+    if ($One -eq '' -or $Other -eq '') { return $false }
+    return [IO.Path]::GetFullPath($One).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Other).TrimEnd('\')
+}
+
 # The connector this join started, if it is still the one running: the mark names a process, the moment it started and
 # its file, and all three must be that process's. A process id that was given to something else is never believed.
 function Get-Marked([string]$Mark) {
@@ -250,20 +256,43 @@ function Get-Marked([string]$Mark) {
     if ($parts.Count -ne 3 -or $parts[0] -cnotmatch '^[0-9]{1,9}$' -or $parts[1] -cnotmatch '^[0-9]{1,20}$') { return $null }
     $process = Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
     if ($null -eq $process) { return $null }
-    try { $same = $process.StartTime.ToFileTimeUtc().ToString() -ceq $parts[1] -and $process.Path -ieq $parts[2] } catch { $same = $false }
+    try { $same = $process.StartTime.ToFileTimeUtc().ToString() -ceq $parts[1] -and (Test-SameFile $process.Path $parts[2]) } catch { $same = $false }
     if (-not $same) { return $null }
     return @{ Process = $process; Path = $parts[2] }
 }
 
-# Stops the connector this join started, and nothing else: only the process its mark still names.
-function Stop-Connector([string]$Mark) {
+# Stops the connector this join started, and nothing else: only the process its mark still names. The mark goes only
+# once that process is seen to have ended: a connector that does not end stays marked, and the join stops.
+function Stop-Connector([string]$Mark, [int]$Limit = 10000) {
     $marked = Get-Marked $Mark
     if ($null -ne $marked) {
         try { $marked.Process.Kill() } catch { }
-        try { $null = $marked.Process.WaitForExit(10000) } catch { }
+        $ended = $false
+        try { $ended = $marked.Process.WaitForExit($Limit) } catch { }
+        if (-not $ended -and $null -ne (Get-Marked $Mark)) { Stop-Join 'the connector of this terminal did not stop; it is still marked as running' }
     }
     if (Test-Path -LiteralPath $Mark) { Remove-Item -LiteralPath $Mark -Force }
     return ($null -ne $marked)
+}
+
+# Whether what the connector said holds a value the plan gave it in its environment. Read in memory; only yes or no
+# leaves here.
+function Test-Spoken($Plan) {
+    foreach ($file in @($Plan.Log, $Plan.Out)) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        $stream = New-Object IO.FileStream($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try { $text = (New-Object IO.StreamReader($stream)).ReadToEnd() } finally { $stream.Dispose() }
+        foreach ($value in @($Plan.Environment.Values)) { if ([string]$value -ne '' -and $text.Contains([string]$value)) { return $true } }
+    }
+    return $false
+}
+
+# A connector that wrote down what it was given in its environment is stopped, and what it wrote is deleted.
+function Assert-Unspoken($Plan) {
+    if (-not (Test-Spoken $Plan)) { return }
+    $null = Stop-Connector $Plan.Mark
+    foreach ($file in @($Plan.Log, $Plan.Out)) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force } }
+    Stop-Join 'the connector of this terminal wrote down what was sealed; it is stopped and what it wrote is deleted'
 }
 
 # Makes the plan's connector the one running. It is left running when the join ends, so it is not started through
@@ -271,7 +300,7 @@ function Stop-Connector([string]$Mark) {
 # plan adds to its environment is in this process's environment only for the moment of the start.
 function Start-Connector($Plan, [int]$Settle = 5000) {
     $marked = Get-Marked $Plan.Mark
-    if ($null -ne $marked -and $marked.Path -ieq $Plan.Exe) { return 'running' }
+    if ($null -ne $marked -and (Test-SameFile $marked.Path $Plan.Exe)) { Assert-Unspoken $Plan; return 'running' }
     $null = Stop-Connector $Plan.Mark
     if (Test-Path -LiteralPath $Plan.Log -PathType Leaf) { Move-Item -LiteralPath $Plan.Log -Destination ($Plan.Log + '.old') -Force }
     $saved = @{}
@@ -284,12 +313,22 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
     } finally {
         foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
+    # It is marked the moment it exists, so a join that is cut short here leaves no connector the next run cannot see.
     $began = $null
-    try { $began = $child.StartTime.ToFileTimeUtc().ToString() } catch { }
-    if ($null -eq $began -or $child.WaitForExit($Settle)) {
+    try {
+        $began = $child.StartTime.ToFileTimeUtc().ToString()
+        [IO.File]::WriteAllText($Plan.Mark, ($child.Id.ToString() + "`n" + $began + "`n" + $child.Path), (New-Object Text.UTF8Encoding($false)))
+    } catch { $began = $null }
+    if ($null -eq $began) {
+        try { $child.Kill(); $null = $child.WaitForExit(10000) } catch { }
+        if (Test-Path -LiteralPath $Plan.Mark) { Remove-Item -LiteralPath $Plan.Mark -Force }
+        Stop-Join 'the connector of this terminal could not be marked; it is stopped'
+    }
+    if ($child.WaitForExit($Settle)) {
+        Remove-Item -LiteralPath $Plan.Mark -Force
         Stop-Join 'the connector of this terminal did not stay up; what it said is in this terminal''s directory'
     }
-    [IO.File]::WriteAllText($Plan.Mark, ($child.Id.ToString() + "`n" + $began + "`n" + $child.Path), (New-Object Text.UTF8Encoding($false)))
+    Assert-Unspoken $Plan
     return 'started'
 }
 
@@ -340,6 +379,8 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
         if ($row.id -ceq $Identity) { $mine = $row }
     }
     if ($null -eq $mine) {
+        # -Run on a terminal whose row is gone from a list that was read: it is retired, and its connector stops.
+        if ($AndRun) { $null = Stop-Connector (Join-Path $dir 'connector.mark') }
         $offered = @()
         if ($AsPlace) { $offered = $words }
         return @{ State = 'row'; Row = (Format-Row $Identity $offered $recipient $enterKey $knownAs)
