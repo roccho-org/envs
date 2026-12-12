@@ -2076,7 +2076,7 @@ def check_fleet(root: Path, check: str) -> None:
     require(all(join.count(f"'{item}'") == 1 for item in (
         "contracts/fleet-settings.json", "contracts/fleet.jsonl", fleet.SETTINGS_KIND, fleet.ID.pattern,
         fleet.RECIPIENT.pattern, fleet.WORD.pattern, fleet.BRANCH.pattern, fleet.SUFFIX.pattern, fleet.DIGEST.pattern,
-        fleet.DIRECTORY.pattern, fleet.DOMAIN.pattern))
+        fleet.DIRECTORY.pattern, fleet.DOMAIN.pattern, fleet.LOGIN_NAME.pattern))
             and (fleet.SETTINGS.as_posix(), fleet.FLEET.as_posix()) == ("contracts/fleet-settings.json", "contracts/fleet.jsonl")
             and join.count(fleet.SSH_KEY.pattern) == 1
             and f"$FleetTools = @({', '.join(repr(name) for name in fleet.TOOLS)})\n" in join,
@@ -2102,8 +2102,8 @@ def check_fleet(root: Path, check: str) -> None:
     shape = re.search(r"(?ms)^function Format-Row\(.*?^\}$", join)
     require(shape is not None, "the join does not print a row")
     keys = re.findall(r'"([a-z_]+)":', shape.group(0))
-    require(keys == ["id", "kind", "os", "entrances", "recipient", "ssh_key", fleet.HOST_KEY]
-            and set(keys) == fleet.KEYS | {fleet.HOST_KEY} and f'"kind":"{fleet.KIND}"' in shape.group(0),
+    require(keys == ["id", "kind", "os", "entrances", "recipient", "ssh_key", fleet.HOST_KEY, fleet.LOGIN]
+            and set(keys) == fleet.KEYS | {fleet.HOST_KEY, fleet.LOGIN} and f'"kind":"{fleet.KIND}"' in shape.group(0),
             "the join's row is not the reader's row")
     require(check.count(FLEET_JOIN_JOB) == 1 and check.count("join-windows") == 1
             and "test_join.ps1" not in check.replace(FLEET_JOIN_JOB, ""),

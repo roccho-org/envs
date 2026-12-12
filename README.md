@@ -197,8 +197,11 @@ logged on. The ssh entrance is a shell: no file subsystem is configured. One run
 at a time, and its last word (the moment, the state, the note; nothing sealed) is the file `last` there. A newer join
 is taken only if it is plain text that parses, reads the fleet at the same address and can keep itself; one that is
 refused does not stop a terminal that has a join. A kept join takes its successor before it reads the settings, so a
-key added to the settings is merged in the same commit as the join that knows it, and every terminal follows within
-two runs. So what reaches this branch reaches every terminal: the branch is to
+key added to the settings or to a row is merged in the same commit as the join that knows it, and every terminal
+follows within a few runs. A row that offers an entrance names the account it is entered under (`login`: the account
+the join ran as, public like the rest of the row; a key of the list under any other name is refused), and each run
+tries that entrance itself, from its own loopback with its own key, and says `entered` or `not entered` in its last
+word. A join kept in a directory the settings no longer name stops and changes nothing. So what reaches this branch reaches every terminal: the branch is to
 be protected (pull request, green `check`, no force push).
 
 Adding a terminal:

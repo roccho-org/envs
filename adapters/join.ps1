@@ -49,6 +49,8 @@ $FleetTools = @('age', 'cloudflared', 'openssh', 'sops')
 $FleetSealKeys = @('FLEET_ACCESS_CLIENT_ID', 'FLEET_ACCESS_CLIENT_SECRET')
 $FleetTunnelKey = 'FLEET_TUNNEL_TOKEN'
 $FleetServerWord = 'ssh'
+# The name a row that offers an entrance is entered under: the account this join runs as, when it can be written so.
+$FleetLogin = '^[A-Za-z0-9._-]{1,32}$'
 
 function Stop-Join([string]$Reason) {
     throw [InvalidOperationException]::new("join: $Reason")
@@ -210,10 +212,10 @@ function Read-PublicKey([string]$Path) {
 }
 
 # The row is a pure function of the id, the role and the three public values: the same keys print the same bytes.
-function Format-Row([string]$Identity, [string[]]$Entrances, [string]$Recipient, [string]$Enter, [string]$HostKey) {
+function Format-Row([string]$Identity, [string[]]$Entrances, [string]$Recipient, [string]$Enter, [string]$HostKey, [string]$Login) {
     $offered = @($Entrances | ForEach-Object { '"' + $_ + '"' }) -join ','
     $row = '{"id":"' + $Identity + '","kind":"envs.fleet.v1","os":"' + $FleetSystem + '","entrances":[' + $offered + '],"recipient":"' + $Recipient + '","ssh_key":"' + $Enter + '"'
-    if ($Entrances.Count -gt 0) { $row += ',"host_key":"' + $HostKey + '"' }
+    if ($Entrances.Count -gt 0) { $row += ',"host_key":"' + $HostKey + '","login":"' + $Login + '"' }
     return $row + '}'
 }
 
@@ -284,6 +286,8 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
     $config_file = Join-Path $Dir 'sshd_config'
     return @{
         What        = 'ssh server'
+        Port        = [int]$Settings.origins.$FleetServerWord.$FleetSystem
+        Client      = (Find-Tool (Get-Binary $Settings 'openssh' $Dir) 'ssh.exe')
         Exe         = (Find-Tool (Get-Binary $Settings 'openssh' $Dir) 'sshd.exe')
         Arguments   = ('-D -e -f "' + $config_file + '"')
         Environment = @{}
@@ -296,6 +300,19 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
         KeysText    = $(if ($listed.Count -eq 0) { '' } else { ($listed -join "`n") + "`n" })
         HostKey     = (Join-Path $Dir 'host')
     }
+}
+
+# The second gate, tried by the terminal itself: its own key, under the login its row names, enters its own server from
+# its own loopback as this user. It tells whether another terminal of the list could; it changes nothing.
+function Test-Entry($Plan, [string]$Dir, [string]$Login) {
+    if ($Login -cnotmatch $FleetLogin) { return $false }
+    $known = Join-Path $Dir 'known_self'
+    $null = Set-Kept $known ('[127.0.0.1]:' + $Plan.Port + ' ' + (Read-PublicKey ($Plan.HostKey + '.pub')) + "`n")
+    $answer = ''
+    try {
+        $answer = Invoke-Tool $Plan.Client ('-F none -i "' + (Join-Path $Dir 'enter') + '" -p ' + $Plan.Port + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=10 -l "' + $Login + '" 127.0.0.1 whoami') @{} 20000
+    } catch [InvalidOperationException], [TimeoutException] { return $false }
+    return $answer.Trim() -ieq [Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
 
 # What -Run starts for a row that offers an entrance: the pinned connector, arguments that hold nothing sealed, and the
@@ -559,7 +576,8 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
     # 0. A kept join -- one run from beside this terminal's keys -- takes its successor before it reads anything it
     # could fail to know. Settings of a shape this join does not know stop this run; the next is the join that does.
     $ahead = $false
-    if ($AndTask -and $From -ne '' -and @(@('identity.age', 'enter', 'host') | Where-Object { Test-Path -LiteralPath (Join-Path $From $_) -PathType Leaf }).Count -eq 3) {
+    $kept = $From -ne '' -and @(@('identity.age', 'enter', 'host') | Where-Object { Test-Path -LiteralPath (Join-Path $From $_) -PathType Leaf }).Count -eq 3
+    if ($AndTask -and $kept) {
         if (-not (Enter-Run $From)) { return $busy }
         Update-Join $Base $From
         $ahead = $true
@@ -573,6 +591,12 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
 
     # 2. This terminal's keys: all three or none. A directory that holds some of them is not filled in.
     $dir = Join-Path $Root $settings.join.dir
+    # A join kept beside a terminal's keys is that terminal's: settings that name another directory would make a
+    # second terminal of it here, so it stops (what it runs stays running) until a hand decides.
+    if ($kept -and [IO.Path]::GetFullPath($From).TrimEnd('\') -ine [IO.Path]::GetFullPath($dir).TrimEnd('\')) {
+        Stop-Join 'this join is kept in a directory the settings no longer name; nothing changed'
+    }
+    $login = [Environment]::UserName
     $age, $enter, $hostKey = (Join-Path $dir 'identity.age'), (Join-Path $dir 'enter'), (Join-Path $dir 'host')
     $have = @(@($age, $enter, $hostKey) | Where-Object { Test-Path -LiteralPath $_ })
     if ($have.Count -ne 0 -and $have.Count -ne 3) {
@@ -633,13 +657,16 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
         if ($AndRun) { $null = Stop-Connector $connectorMark; $null = Stop-Connector $serverMark }
         $offered = @()
         if ($AsPlace) { $offered = $words }
-        return @{ State = 'row'; Row = (Format-Row $Identity $offered $recipient $enterKey $knownAs)
+        if ($offered.Count -gt 0 -and $login -cnotmatch $FleetLogin) { Stop-Join 'the name of this account cannot be written in a row; join as an account whose name is letters, digits, dot, hyphen or underscore' }
+        return @{ State = 'row'; Row = (Format-Row $Identity $offered $recipient $enterKey $knownAs $login)
                   Note = 'this is the row of this terminal: add it to the fleet''s list. Run this join again after the row is merged and applied (the list is read through a cache: allow a few minutes)' }
     }
     $names = @($mine.PSObject.Properties | ForEach-Object { $_.Name })
     $entered = @($mine.entrances).Count -gt 0
     $same = $mine.os -ceq $FleetSystem -and $mine.recipient -ceq $recipient -and $mine.ssh_key -ceq $enterKey
     if ($same -and $entered) { $same = ($names -ccontains 'host_key') -and $mine.host_key -ceq $knownAs }
+    # The login is this account's, whatever case the row writes it in: the row's own text is what others enter under.
+    if ($same -and $entered) { $same = ($names -ccontains 'login') -and $mine.login -is [string] -and $mine.login -ieq $login }
     if (-not $same) {
         Stop-Join 'the row of this id holds public values that are not this terminal''s; retire it (remove the row, apply, remove this directory) and join again'
     }
@@ -694,7 +721,11 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
     } else { $null = Stop-Connector $serverMark }
     $state = Start-Connector (Get-RunPlan $settings $dir $held)
     $said = 'the connector of this terminal is ' + $state.Replace('started', 'started and running')
-    if ($null -ne $server) { $said += '; its ssh server is ' + $server.Replace('started', 'started and running') }
+    if ($null -ne $server) {
+        $said += '; its ssh server is ' + $server.Replace('started', 'started and running')
+        # Told, never acted on: an entrance is not closed for one failed try.
+        if (Test-Entry $serverPlan $dir $mine.login) { $said += '; entered' } else { $said += '; not entered (its own key under its row''s login does not enter here)' }
+    }
     if ($server -ceq 'started') { $state = 'started' }
     return @{ State = $state; Row = $null; Note = $said }
 }
