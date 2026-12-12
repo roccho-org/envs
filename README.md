@@ -185,8 +185,15 @@ Every terminal joins the same way, whatever its system: its keys are born on it,
 apply gives it its entrance and its credentials. A box marked `not built` is part of the state and is not in this tree
 yet.
 
-Built: join, row, apply, seal, sweep (reporting), connector, ssh server. Not built: logon task, the entering side,
-NixOS.
+Built: join, row, apply, seal, sweep (reporting), connector, ssh server, the task that keeps a terminal. Not built:
+the entering side, NixOS.
+
+One hand on a new terminal, once: `join.ps1 <id> -Run` (with `-Place` for a terminal that offers the fleet's
+entrances). It prints the row and from then on keeps itself: a copy of the join in the terminal's directory and a task
+of that user's run it at every logon and every five minutes, so the merged row, the published seal, a changed list, a
+changed pin and a newer join reach the terminal without a hand. The tip of this branch is every terminal's join within
+about ten minutes. The task is unelevated and holds no password, so a terminal's entrance exists while its user is
+logged on. The ssh entrance is a shell: no file subsystem is configured.
 
 Adding a terminal:
 
@@ -204,8 +211,11 @@ flowchart TB
   Apply --> Sweep["Sweep: an entrance no row declares is reported;<br/>removed once the limit is raised"]
 ```
 
-A row that is removed: the next apply removes what Cloudflare holds for it, and the terminal's own `join -Run` stops
-what it started.
+A row that is removed: the next apply removes what Cloudflare holds for it and publishes the sealed branch without its
+seal (the old seal stays in that branch's history, and what it held is no longer valid); the terminal's own
+`join -Run` stops what it started, and a key that left the list cuts whoever entered with it. The task and the
+directory stay until a hand on the terminal removes them: with no row they run nothing, and a row that returns is
+taken up again.
 
 A terminal that runs, and the way into it: two gates, Access at the name and the list's keys at sshd. Access has one
 policy for the whole fleet: any terminal of the list may ask at any entrance, with its own service token; at sshd the
@@ -213,7 +223,7 @@ list's keys decide.
 
 ```mermaid
 flowchart TB
-  Task["Logon task that repeats join -Run<br/>not built"] --> Run["join -Run<br/>makes the terminal what its row says"]
+  Task["This user's task: at logon and every five minutes<br/>runs the kept join -Run"] --> Run["join -Run<br/>makes the terminal what its row says"]
   Row["Its row"] -->|decides what runs| Run
   Seal["Its seal"] -->|opened by this terminal alone| Run
   Run --> Connector["Pinned connector<br/>token in its environment alone"]
