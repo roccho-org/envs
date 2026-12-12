@@ -137,9 +137,10 @@ def open_seal(directory: Path, sealed: Path) -> dict[str, str]:
 
 
 def join(identity: str, root: Path, *, get: Callable[[str], str | None] = fetch,
-         make: Callable[[Path], None] = build, base: str = BASE) -> dict[str, Any]:
+         make: Callable[[Path], None] | None = None, base: str = BASE) -> dict[str, Any]:
     """One run. Returns its state, the row when one is printed, and a note that holds nothing sealed."""
     fleet = reader()
+    make = make or build
     if not (isinstance(identity, str) and fleet.ID.fullmatch(identity) is not None):
         raise JoinError("the id is not a fleet id; nothing changed")
     # A kept join -- this terminal already has its keys where this join's own settings say -- takes its successor

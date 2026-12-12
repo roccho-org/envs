@@ -238,7 +238,11 @@ def main() -> None:
             taken.append(identity)
             join.retake(identity, where, get=get)
 
-        assert join.main(["probe0.user", "enter", "probe0"], root=root, run=far255, again=take) == 255
+        real, join.build = join.build, make
+        try:
+            assert join.main(["probe0.user", "enter", "probe0"], root=root, run=far255, again=take) == 255
+        finally:
+            join.build = real
         assert taken == ["probe0.user"] and len(built) == made, "the way to an entry built a newer join"
 
         def stop(identity, where):
