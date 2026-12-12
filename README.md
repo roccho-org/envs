@@ -185,36 +185,51 @@ Every terminal joins the same way, whatever its system: its keys are born on it,
 apply gives it its entrance and its credentials. A box marked `not built` is part of the state and is not in this tree
 yet.
 
+Adding a terminal:
+
 ```mermaid
 flowchart TB
+  Owner["Owner, once: two values in the apply's Environment"] --> Apply
+  Settings["contracts/fleet-settings.json<br/>every decided value"] --> Join
+  Settings --> Apply
   Join["New terminal: join<br/>keys are born here and stay here"] -->|prints one public row| Row["contracts/fleet.jsonl<br/>one row per terminal"]
-  Row -->|reviewed PR, merged from a development terminal| Apply["Apply: project-dev-fleet"]
-  Settings["contracts/fleet-settings.json<br/>every decided value"] --> Apply
-  Settings --> Join
-  Apply --> Cloud["Cloudflare, per row that offers an entrance:<br/>tunnel, name, Access application, service token"]
-  Apply --> Seal["Seal per terminal on its own branch<br/>only that terminal opens it"]
-  Apply --> Sweep["Sweep: an entrance no row declares is removed"]
-  Seal --> Run["join -Run on the terminal:<br/>makes it what its row says"]
-  Run --> Connector["Pinned connector running<br/>token in its environment alone"]
-  Run --> Sshd["sshd on loopback, keys of the list<br/>not built"]
-  Task["Logon task that repeats join -Run<br/>not built"] --> Run
-  Connector --> Cloud
-  Other["Another terminal of the list"] -->|its service token and its key| Cloud
   Nix["The same join for NixOS<br/>not built"] -.-> Row
+  Row -->|reviewed PR, merged from a development terminal| Apply["Apply: project-dev-fleet"]
+  Apply --> Token["Cloudflare, per row:<br/>service token"]
+  Apply --> Entrance["Cloudflare, per row that offers an entrance:<br/>tunnel, name, Access application"]
+  Apply --> Seal["Seal per terminal on its own branch<br/>only that terminal opens it"]
+  Apply --> Sweep["Sweep: an entrance no row declares is reported;<br/>removed once the limit is raised"]
 ```
 
-One terminal, as `adapters/fleet_state.py` and the join read it:
+A terminal that runs, and the way into it: two gates, Access at the name and the list's keys at sshd.
+
+```mermaid
+flowchart TB
+  Task["Logon task that repeats join -Run<br/>not built"] --> Run["join -Run<br/>makes the terminal what its row says"]
+  Row["Its row"] -->|decides what runs| Run
+  Seal["Its seal"] -->|opened by this terminal alone| Run
+  Run --> Connector["Pinned connector<br/>token in its environment alone"]
+  Run --> Sshd["sshd on loopback, keys of the list<br/>not built"]
+  Other["Another terminal of the list"] --> Client["Its ssh configuration and client connector<br/>not built"]
+  Client -->|service token: Access| Cloud["Cloudflare: the entrance's name"]
+  Cloud -->|tunnel| Connector
+  Connector -->|loopback| Sshd
+```
+
+One terminal's states. `row` and `sealed` are the words of `adapters/fleet_state.py`; the two before them and
+`Running` are known on the terminal alone. A seal addressed to another terminal is refused by the join and changes no
+state.
 
 ```mermaid
 stateDiagram-v2
   [*] --> NoKeys
-  NoKeys --> Row: join makes the keys and prints the row
-  Row --> Awaited: the row is merged
-  Awaited --> Sealed: the apply publishes the seal
-  Sealed --> Running: join -Run starts what the row offers
+  NoKeys --> Printed: join makes the keys and prints the row
+  Printed --> row: the row is merged
+  row --> sealed: the apply publishes the seal
+  sealed --> Running: join -Run starts what the row offers
   Running --> Running: join -Run again changes nothing
-  Running --> Row: the row is removed and join -Run stops the connector
-  Sealed --> Sealed: a row that offers no entrance runs nothing
+  Running --> sealed: the row stops offering an entrance
+  Running --> Printed: the row is removed and join -Run stops the connector
 ```
 
 ## Environment inputs
