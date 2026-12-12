@@ -11,8 +11,12 @@
 #   a row whose public values are not this terminal's      refuse
 #   a row, and no seal             say the seal is awaited and stop
 #   a seal addressed to another    refuse
-#   a seal addressed to this terminal   keep its bytes, open it and hold what it holds to the row (starting what it
-#                                       is for is the next part of this join)
+#   a seal addressed to this terminal   keep its bytes, open it and hold what it holds to the row
+#
+# With -Run it then makes this terminal what its row says, and only in that last state: a row that offers an entrance
+# has this terminal's connector running (started if it is not, left alone if it is, started again if the pinned tool
+# changed); a row that offers none has no connector of this join's running. The Tunnel's token reaches the connector in
+# its environment alone: never as an argument, never in a file. Running it again changes nothing.
 #
 # The row is one line on standard output and nothing else is written there; every other word goes to standard error.
 # The row holds public values only. A private key is created here and stays here: it is never printed, passed as an
@@ -25,7 +29,8 @@
 # the row of a terminal that offers the fleet's entrances. Once a row exists, the row decides.
 param(
     [string]$Id,
-    [switch]$Place
+    [switch]$Place,
+    [switch]$Run
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -224,7 +229,71 @@ function Open-Seal($Settings, [string]$Dir, [string]$File, [bool]$Entered) {
     return $held
 }
 
-function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root) {
+# What -Run starts for a row that offers an entrance: the pinned connector, arguments that hold nothing sealed, and the
+# Tunnel's token in the child's environment alone. A pure function of the settings, the directory and the seal.
+function Get-RunPlan($Settings, [string]$Dir, $Held) {
+    return @{
+        Exe         = (Get-Binary $Settings 'cloudflared' $Dir)
+        Arguments   = 'tunnel --no-autoupdate run'
+        Environment = @{ TUNNEL_TOKEN = $Held.$FleetTunnelKey }
+        Log         = (Join-Path $Dir 'connector.log')
+        Out         = (Join-Path $Dir 'connector.out')
+        Mark        = (Join-Path $Dir 'connector.mark')
+    }
+}
+
+# The connector this join started, if it is still the one running: the mark names a process, the moment it started and
+# its file, and all three must be that process's. A process id that was given to something else is never believed.
+function Get-Marked([string]$Mark) {
+    if (-not (Test-Path -LiteralPath $Mark -PathType Leaf)) { return $null }
+    $parts = @([IO.File]::ReadAllText($Mark) -split "`n")
+    if ($parts.Count -ne 3 -or $parts[0] -cnotmatch '^[0-9]{1,9}$' -or $parts[1] -cnotmatch '^[0-9]{1,20}$') { return $null }
+    $process = Get-Process -Id ([int]$parts[0]) -ErrorAction SilentlyContinue
+    if ($null -eq $process) { return $null }
+    try { $same = $process.StartTime.ToFileTimeUtc().ToString() -ceq $parts[1] -and $process.Path -ieq $parts[2] } catch { $same = $false }
+    if (-not $same) { return $null }
+    return @{ Process = $process; Path = $parts[2] }
+}
+
+# Stops the connector this join started, and nothing else: only the process its mark still names.
+function Stop-Connector([string]$Mark) {
+    $marked = Get-Marked $Mark
+    if ($null -ne $marked) {
+        try { $marked.Process.Kill() } catch { }
+        try { $null = $marked.Process.WaitForExit(10000) } catch { }
+    }
+    if (Test-Path -LiteralPath $Mark) { Remove-Item -LiteralPath $Mark -Force }
+    return ($null -ne $marked)
+}
+
+# Makes the plan's connector the one running. It is left running when the join ends, so it is not started through
+# Invoke-Tool: its output goes to this terminal's directory (the last start's, and the one before it), and what the
+# plan adds to its environment is in this process's environment only for the moment of the start.
+function Start-Connector($Plan, [int]$Settle = 5000) {
+    $marked = Get-Marked $Plan.Mark
+    if ($null -ne $marked -and $marked.Path -ieq $Plan.Exe) { return 'running' }
+    $null = Stop-Connector $Plan.Mark
+    if (Test-Path -LiteralPath $Plan.Log -PathType Leaf) { Move-Item -LiteralPath $Plan.Log -Destination ($Plan.Log + '.old') -Force }
+    $saved = @{}
+    try {
+        foreach ($name in @($Plan.Environment.Keys)) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $Plan.Environment[$name], 'Process')
+        }
+        $child = Start-Process -FilePath $Plan.Exe -ArgumentList $Plan.Arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $Plan.Out -RedirectStandardError $Plan.Log
+    } finally {
+        foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
+    $began = $null
+    try { $began = $child.StartTime.ToFileTimeUtc().ToString() } catch { }
+    if ($null -eq $began -or $child.WaitForExit($Settle)) {
+        Stop-Join 'the connector of this terminal did not stay up; what it said is in this terminal''s directory'
+    }
+    [IO.File]::WriteAllText($Plan.Mark, ($child.Id.ToString() + "`n" + $began + "`n" + $child.Path), (New-Object Text.UTF8Encoding($false)))
+    return 'started'
+}
+
+function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun = $false) {
     if ($Identity -cnotmatch '^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$') { Stop-Join 'the id is not a fleet id; nothing changed' }
     if ($Base -cnotmatch '/[a-z]+/$' -or -not (Test-Path -LiteralPath $Root -PathType Container)) { Stop-Join 'nothing changed' }
 
@@ -302,7 +371,7 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     $next = $copy + '.next'
     [IO.File]::WriteAllText($next, $sealed, (New-Object Text.UTF8Encoding($false)))
     try {
-        $null = Open-Seal $settings $dir $next $entered
+        $held = Open-Seal $settings $dir $next $entered
         if ((Test-Path -LiteralPath $copy -PathType Leaf) -and [IO.File]::ReadAllText($copy) -ceq $sealed) {
             Remove-Item -LiteralPath $next -Force
         } elseif (Test-Path -LiteralPath $copy -PathType Leaf) {
@@ -314,12 +383,21 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
         if (Test-Path -LiteralPath $next) { Remove-Item -LiteralPath $next -Force }
         throw
     }
-    return @{ State = 'sealed'; Row = $null; Note = 'the seal of this id is this terminal''s and holds what its row asks for' }
+    $note = 'the seal of this id is this terminal''s and holds what its row asks for'
+    if (-not $AndRun) { return @{ State = 'sealed'; Row = $null; Note = $note } }
+
+    # 5. -Run: this terminal is made what its row says. A row that offers nothing runs no connector of this join's.
+    if (-not $entered) {
+        $null = Stop-Connector (Join-Path $dir 'connector.mark')
+        return @{ State = 'sealed'; Row = $null; Note = ($note + '; its row offers no entrance, so this join runs no connector here') }
+    }
+    $state = Start-Connector (Get-RunPlan $settings $dir $held)
+    return @{ State = $state; Row = $null; Note = ('the connector of this terminal is ' + $state.Replace('started', 'started and running')) }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $env:LOCALAPPDATA
+        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $env:LOCALAPPDATA $Run.IsPresent
         if ($null -ne $result.Row) { [Console]::Out.Write($result.Row + "`n") }
         [Console]::Error.WriteLine('join: ' + $result.Note + '.')
         exit 0
