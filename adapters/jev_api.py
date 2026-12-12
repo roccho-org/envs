@@ -3258,6 +3258,46 @@ VERSA_INGRESS_SHAPES = {
 }
 
 
+# The fleet's sweep: after the fleet root's apply, the zone's entrances that no root declares are removed, by the ingress
+# read's own answer and within the sweep's limit (adapters/fleet_sweep.py). It takes the apply's token and the two shared
+# coordinates, each one the fleet's plane declares: no new secret, no state, no workflow token.
+FLEET_SWEEP_TOKEN = "VERSA_CLOUDFLARE_API_TOKEN"
+
+
+def fleet_sweep(root: Path = ROOT, *, api: Api | None = None, limit: int | None = None,
+                environ: Mapping[str, str] | None = None, progress: dict[str, str] | None = None) -> dict[str, Any]:
+    progress = {} if progress is None else progress
+    source = os.environ if environ is None else environ
+    progress["stage"] = "contracts"
+    contracts = validate_contracts(root)
+    plane = contracts["environments"][FLEET_PLANE]
+    declared_inputs = {item["name"] for item in plane.get("required_secrets", [])}
+    declared_inputs |= {item["name"] for item in plane.get("required_variables", [])}
+    require({FLEET_SWEEP_TOKEN, *VERSA_INGRESS_COORDINATES} <= declared_inputs,
+            "the fleet sweep's plane does not declare its inputs")
+    progress["stage"] = "inputs"
+    token = source.get(FLEET_SWEEP_TOKEN, "") or ""
+    require(BEARER.fullmatch(token) is not None
+            and all(VERSA_INGRESS_SHAPES[name].fullmatch(source.get(name, "") or "") is not None
+                    for name in VERSA_INGRESS_COORDINATES), "the fleet sweep is missing its inputs")
+    account, zone = (source[name] for name in VERSA_INGRESS_COORDINATES)
+    progress["stage"] = "secret_live"
+    reject_live_values(root, FLEET_SWEEP_TOKEN, [token])
+    progress["stage"] = "read"
+    module = source_module("fleet_sweep")
+    try:
+        return module.sweep(root, default_api if api is None else api, {"account": account, "zone": zone}, token,
+                            module.LIMIT if limit is None else limit, progress)
+    except ValueError as exc:
+        # A refusal of the read or of the sweep names a route and a closed reason, never a value.
+        raise EnvsError(str(exc)) from None
+
+
+def sweep_code(result: Mapping[str, Any]) -> int:
+    """The entry's exit: a sweep that reported, found nothing or swept goes on; every other end stops the caller."""
+    return 0 if result.get("status") in source_module("fleet_sweep").DONE else 1
+
+
 def versa_ingress_missing(root: Path = ROOT, environ: Mapping[str, str] | None = None) -> list[str]:
     """What the read lacks, by name: a coordinate, its token's envelope, or the key that opens it. Never a value."""
     source = os.environ if environ is None else environ
@@ -3410,6 +3450,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("versa-zone-read-token")
     # Applies the fleet root for the rows of this revision and publishes one seal per row on the sealed ref.
     sub.add_parser("fleet-root")
+    # Removes the zone's entrances no root declares, within the sweep's limit; its receipt is names only.
+    sweep_parser = sub.add_parser("fleet-sweep")
+    sweep_parser.add_argument("--output", type=Path)
     # The versa root's ingress read (R1), read-only: the zone's entrances against the root's own declaration.
     ingress_parser = sub.add_parser("versa-ingress-drift")
     ingress_parser.add_argument("--output", type=Path)
@@ -3533,6 +3576,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"FLEET_ROOT=RED: {kind} at {progress.get('stage', 'contracts')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
+        elif args.command == "fleet-sweep":
+            # One closed line on a refusal; otherwise the receipt, written and printed, and its status as the exit.
+            progress = {}
+            try:
+                result = fleet_sweep(root, progress=progress)
+            except Exception as exc:
+                kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
+                print(f"FLEET_SWEEP=RED: {kind} at {progress.get('stage', 'contracts')}", file=sys.stderr)
+                return 1
+            if args.output is not None:
+                args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            print(json.dumps(result, indent=2, sort_keys=True))
+            if sweep_code(result):
+                print(f"FLEET_SWEEP={result['status']}", file=sys.stderr)
+                return 1
         elif args.command == "versa-ingress-drift":
             # The receipt is written and printed in every case (the design's stage 0): GREEN, RED with the difference's
             # lines, or REFUSED with the names of the inputs the read lacks. A refusal is never a difference: the run is

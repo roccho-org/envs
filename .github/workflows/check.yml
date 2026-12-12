@@ -60,6 +60,9 @@ jobs:
       - name: Test the fleet state read
         run: python3 checks/test_fleet_state.py
 
+      - name: Test the fleet sweep
+        run: python3 checks/test_fleet_sweep.py
+
       # TEMPORARY: the one-time rent Secret relocation entry's guards, inputs and receipt (retired with it).
       - name: Test rent Secret relocation guards
         run: python3 checks/test_relocate_rent_secrets.py
