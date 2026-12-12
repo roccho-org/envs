@@ -496,7 +496,9 @@ try {
         # Without -Run too: a terminal that has its keys is worked on by one run at a time.
         Check ((Invoke-Join 'probe0' $false $base $root $false $false).State -ceq 'busy') 'a run without -Run did not stay out'
     } finally { $lock.Dispose() }
-    Check (-not (Test-Path -LiteralPath (Join-Path $dir 'lock'))) 'the lock outlived its run'
+    # The join's own lock exists only while its run holds it (the one held above was this test's, and is removed).
+    Remove-Item -LiteralPath (Join-Path $dir 'lock')
+    Check ((Invoke-Join 'probe0' $false $base $root $false $false).State -ceq 'row' -and -not (Test-Path -LiteralPath (Join-Path $dir 'lock'))) 'the lock outlived its run'
     # A failure the join has no word for leaves its kind as the last word, and never its message.
     $original = ${function:Get-FleetText}
     $script:asked = 0
