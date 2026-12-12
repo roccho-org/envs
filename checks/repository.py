@@ -2031,7 +2031,8 @@ def check_fleet(root: Path, check: str) -> None:
     state = (root / "adapters/fleet_state.py").read_text(encoding="utf-8")
     require("run: python3 checks/test_fleet_state.py\n" in check and "fleet_state" not in workflow
             and not re.search(r"environ\[|getenv|TOKEN|\"push\"|\"commit\"|urllib|write_", state)
-            and state.count('"not_read"') == 1,
+            and state.count('"not_read"') == 1 and state.count("os.environ") == 1
+            and state.count("os.devnull") == 1 and state.count('"credential.helper="') == 1,
             "the fleet's state read must be tested, credential-free, read-only and outside the apply")
     require("run: python3 checks/test_fleet_root.py\n" in check and check.count(FLEET_ROUNDTRIP) == 1,
             "check does not test the fleet root's entry and its real seals")

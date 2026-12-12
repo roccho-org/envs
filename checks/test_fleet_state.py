@@ -66,7 +66,7 @@ def main() -> None:
         fleet.sealed_path("beta.one"): seal(stranger),
         fleet.sealed_path("delta"): seal(stranger),
     }
-    expected = {"kind": state.KIND, "joined": "not_read", "seals_without_row": [fleet.sealed_path("delta")],
+    expected = {"kind": state.KIND, "joined": "not_read", "sealed_tip": None, "seals_without_row": [fleet.sealed_path("delta")],
                 "terminals": {"alpha": "sealed", "beta.one": "sealed_for_another", "gamma": "row"}}
     # The states, from rows and files alone.
     assert state.state(fleet, rows, files) == expected
@@ -88,7 +88,8 @@ def main() -> None:
         git("init", "-q", "--bare", str(bare))
         remote = bare.as_uri()
         # No sealed ref yet: every row is a row.
-        assert state.read(root, remote)["terminals"] == {"alpha": "row", "beta.one": "row", "gamma": "row"}
+        first = state.read(root, remote)
+        assert first["terminals"] == {"alpha": "row", "beta.one": "row", "gamma": "row"} and first["sealed_tip"] is None
         source = work / "source"
         source.mkdir()
         git("init", "-q", cwd=source)
@@ -97,15 +98,19 @@ def main() -> None:
         git("add", "-A", cwd=source)
         git("commit", "-q", "-m", "seals", cwd=source)
         git("push", "-q", str(bare), f"HEAD:{fleet.SEALED_REF}", cwd=source)
-        assert state.read(root, remote) == expected
+        second = state.read(root, remote)
+        tip = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source, capture_output=True, text=True).stdout.strip()
+        assert len(tip) == 40 and second == {**expected, "sealed_tip": tip}
         # The read is of the ref's tip: a seal the next apply drops is no longer reported.
         (source / fleet.sealed_path("delta")).unlink()
         (source / fleet.sealed_path("beta.one")).write_bytes(seal(b["recipient"]))
         git("add", "-A", cwd=source)
         git("commit", "-q", "-m", "seals", cwd=source)
         git("push", "-q", str(bare), f"HEAD:{fleet.SEALED_REF}", cwd=source)
-        assert state.read(root, remote) == {**expected, "seals_without_row": [],
-                                            "terminals": {"alpha": "sealed", "beta.one": "sealed", "gamma": "row"}}
+        third = state.read(root, remote)
+        assert third["sealed_tip"] not in (None, tip)
+        assert third == {**expected, "seals_without_row": [], "sealed_tip": third["sealed_tip"],
+                         "terminals": {"alpha": "sealed", "beta.one": "sealed", "gamma": "row"}}
         # The entrance prints the same, and a remote that is not there is "not read", never an empty fleet.
         result = subprocess.run([sys.executable, str(ROOT / "adapters/fleet_state.py"), "--root", str(root),
                                  "--remote", remote], capture_output=True, text=True, timeout=300)
