@@ -193,7 +193,11 @@ entrances). It prints the row and from then on keeps itself: a copy of the join 
 of that user's run it at every logon and every five minutes, so the merged row, the published seal, a changed list, a
 changed pin and a newer join reach the terminal without a hand. The tip of this branch is every terminal's join within
 about ten minutes. The task is unelevated and holds no password, so a terminal's entrance exists while its user is
-logged on. The ssh entrance is a shell: no file subsystem is configured.
+logged on. The ssh entrance is a shell: no file subsystem is configured. One run is at work in a terminal's directory
+at a time, and its last word (the moment, the state, the note; nothing sealed) is the file `last` there. A newer join
+is taken only if it is plain text that parses, reads the fleet at the same address and can keep itself; one that is
+refused does not stop a terminal that has a join. So what reaches this branch reaches every terminal: the branch is to
+be protected (pull request, green `check`, no force push).
 
 Adding a terminal:
 

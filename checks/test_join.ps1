@@ -473,8 +473,27 @@ try {
         Refused { Save-Join $base $dir } 'not one this terminal takes' 'a join that is not plain text that parses'
         Check ([IO.File]::ReadAllText((Join-Path $dir 'join.ps1')) -ceq $joinText.Replace("`r`n", "`n")) 'a refused join replaced the kept one'
     }
+    # A join that could not keep itself is not taken: one that reads the fleet elsewhere, one without this function.
+    foreach ($broken in @($joinText.Replace("'" + $FleetBase + "'", "'https://example.invalid/'"), ($joinText -creplace '(?m)^function Save-Join\(', 'function Save-Other('))) {
+        Set-Site $joinFile $broken
+        Refused { Save-Join $base $dir } 'not one this terminal takes' 'a join that could not keep itself'
+    }
     Remove-Item -LiteralPath $joinFile
     Refused { Save-Join $base $dir } 'not at its address' 'a join that is not there'
+    # A terminal that has a join goes on with it when a newer one is refused or not there, and says so; one that is
+    # at work in this directory keeps a second run out, and the run's last word is kept.
+    $taskNames += ($decided.join.dir + '-probe0')
+    Set-Site $listFile ''
+    $held = Invoke-Join 'probe0' $false $base $root $true $true
+    Check ($held.Note -cmatch 'a newer join was not taken$' -and [IO.File]::ReadAllText((Join-Path $dir 'join.ps1')) -ceq $joinText) "a missing newer join stopped the run: $($held.Note)"
+    $last = [IO.File]::ReadAllText((Join-Path $dir 'last'))
+    Check ($last -cmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z \S+ .*a newer join was not taken\n$') "the run's last word: $last"
+    foreach ($value in $values.Values) { Check (-not $last.Contains($value)) 'the last word holds a sealed value' }
+    $lock = [IO.File]::Open((Join-Path $dir 'lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $second = Invoke-Join 'probe0' $false $base $root $true $true
+        Check ($second.State -ceq 'busy' -and [IO.File]::ReadAllText((Join-Path $dir 'last')) -ceq $last) 'a second run did not stay out'
+    } finally { $lock.Dispose() }
     Set-Site $joinFile $joinText
     # The task's plan: this terminal's name, the kept join with -Run and nothing sealed, no window.
     $taskPlan = Get-TaskPlan (Read-Settings $real) $dir 'probe0'
@@ -487,6 +506,10 @@ try {
     Check ((Set-Task $taskPlan) -ceq 'set' -and (Set-Task $taskPlan) -ceq 'kept') 'the task was not set once and kept'
     $set = Get-ScheduledTask -TaskName $taskPlan.Name
     Check (@($set.Triggers).Count -eq 2 -and [string]$set.Settings.MultipleInstances -ceq 'IgnoreNew' -and @($set.Actions).Count -eq 1 -and [string]$set.Principal.RunLevel -ceq 'Limited') 'the task is not the plan''s'
+    Check ((Test-Task $set $taskPlan) -and $set.Triggers[0].CimClass.CimClassName -ceq 'MSFT_TaskLogonTrigger' -and [string]$set.Triggers[1].Repetition.Interval -ceq 'PT5M') 'the task''s triggers are not the plan''s'
+    # A task whose repetition was changed by hand is not the plan's, and is set again.
+    $slow = $taskPlan.Clone(); $slow.Every = 7
+    Check (-not (Test-Task $set $slow) -and (Set-Task $slow) -ceq 'set' -and (Set-Task $taskPlan) -ceq 'set' -and (Set-Task $taskPlan) -ceq 'kept') 'a task of another repetition was kept'
     $taskPlan.Arguments = $taskPlan.Arguments -creplace 'probe0 -Run$', 'probe1 -Run'
     Check ((Set-Task $taskPlan) -ceq 'set' -and (Get-ScheduledTask -TaskName $taskPlan.Name).Actions[0].Arguments.EndsWith('probe1 -Run')) 'a changed plan did not set the task again'
     # Through the join, in the state before a row: the kept join and the task are there, and the row is printed as ever.
