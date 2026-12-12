@@ -466,7 +466,9 @@ function Save-Join([string]$Base, [string]$Dir) {
     if ($null -eq $text) { Stop-Join 'the join is not at its address; the one this terminal has stays' }
     $errors = $null
     $null = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
-    if ($text -cmatch '[^\x0A\x20-\x7E]' -or @($errors).Count -ne 0) { Stop-Join 'the join at its address is not one this terminal takes; the one it has stays' }
+    # Nor is one that could not keep itself: it reads the fleet where this one does, and it holds this function.
+    $keeps = $text.Contains("'" + $FleetBase + "'") -and $text -cmatch '(?m)^function Save-Join\('
+    if ($text -cmatch '[^\x0A\x20-\x7E]' -or @($errors).Count -ne 0 -or -not $keeps) { Stop-Join 'the join at its address is not one this terminal takes; the one it has stays' }
     return Set-Kept (Join-Path $Dir 'join.ps1') $text
 }
 
@@ -483,10 +485,27 @@ function Get-TaskPlan($Settings, [string]$Dir, [string]$Identity) {
     }
 }
 
+# The kept join is the newest one this terminal takes. One that is not there or is refused does not stop a terminal
+# that already has one: the run goes on with the join it is, and says so. Only a terminal with none stops.
+function Update-Join([string]$Base, [string]$Dir) {
+    try { $null = Save-Join $Base $Dir } catch [InvalidOperationException] {
+        if (-not (Test-Path -LiteralPath (Join-Path $Dir 'join.ps1') -PathType Leaf)) { throw }
+        $script:JoinWarn = 'a newer join was not taken'
+    }
+}
+
+function Test-Task($Have, $Plan) {
+    if ($null -eq $Have -or @($Have.Actions).Count -ne 1 -or @($Have.Triggers).Count -ne 2) { return $false }
+    $logon, $timed = $Have.Triggers[0], $Have.Triggers[1]
+    return ($Have.Actions[0].Execute -ceq $Plan.Execute -and $Have.Actions[0].Arguments -ceq $Plan.Arguments -and [string]$Have.State -cne 'Disabled' -and
+        $logon.CimClass.CimClassName -ceq 'MSFT_TaskLogonTrigger' -and $timed.CimClass.CimClassName -ceq 'MSFT_TaskTimeTrigger' -and
+        [string]$timed.Repetition.Interval -ceq ('PT' + $Plan.Every + 'M') -and [string]$timed.Repetition.Duration -eq '' -and
+        [string]$Have.Settings.MultipleInstances -ceq 'IgnoreNew' -and [string]$Have.Principal.RunLevel -ceq 'Limited')
+}
+
 function Set-Task($Plan) {
     $have = Get-ScheduledTask -TaskName $Plan.Name -ErrorAction SilentlyContinue
-    if ($null -ne $have -and @($have.Actions).Count -eq 1 -and $have.Actions[0].Execute -ceq $Plan.Execute -and $have.Actions[0].Arguments -ceq $Plan.Arguments -and
-        @($have.Triggers).Count -eq 2 -and [string]$have.State -cne 'Disabled') { return 'kept' }
+    if (Test-Task $have $Plan) { return 'kept' }
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-ScheduledTaskAction -Execute $Plan.Execute -Argument $Plan.Arguments
     $triggers = @((New-ScheduledTaskTrigger -AtLogOn -User $me),
@@ -496,7 +515,35 @@ function Set-Task($Plan) {
     return 'set'
 }
 
+# One run of the join. With -Run it is the only one at work in this terminal's directory -- a second finds the first
+# at work and changes nothing -- and it leaves its last word there, for a run nobody watched: the moment, the state and
+# the note, nothing sealed.
 function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun = $false, [bool]$AndTask = $false) {
+    $script:JoinLock, $script:JoinDir, $script:JoinWarn = $null, $null, $null
+    $word = $null
+    try {
+        $result = Invoke-JoinSteps $Identity $AsPlace $Base $Root $AndRun $AndTask
+        if ($null -ne $script:JoinWarn) { $result.Note = $result.Note + '; ' + $script:JoinWarn }
+        $word = [string]$result.State + ' ' + [string]$result.Note
+        return $result
+    } catch [InvalidOperationException], [TimeoutException] {
+        $word = 'stopped ' + $_.Exception.Message
+        throw
+    } finally {
+        if ($AndRun -and $null -ne $script:JoinLock -and $null -ne $word) {
+            try { [IO.File]::WriteAllText((Join-Path $script:JoinDir 'last'), ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + $word + "`n"), (New-Object Text.UTF8Encoding($false))) } catch { }
+        }
+        if ($null -ne $script:JoinLock) { $script:JoinLock.Dispose(); $script:JoinLock = $null }
+    }
+}
+
+function Enter-Run([string]$Dir) {
+    try { $script:JoinLock = [IO.File]::Open((Join-Path $Dir 'lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch [IO.IOException] { return $false }
+    $script:JoinDir = $Dir
+    return $true
+}
+
+function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun, [bool]$AndTask) {
     if ($Identity -cnotmatch '^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$') { Stop-Join 'the id is not a fleet id; nothing changed' }
     if ($Base -cnotmatch '/[a-z]+/$' -or -not (Test-Path -LiteralPath $Root -PathType Container)) { Stop-Join 'nothing changed' }
 
@@ -514,6 +561,13 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
         Stop-Join 'this terminal holds some of its keys and not all; retire it (remove its row and its directory) and join again'
     }
     $fresh = -not (Test-Path -LiteralPath $dir)
+    $busy = @{ State = 'busy'; Row = $null; Note = 'another run of this join is at work here; nothing changed' }
+    if ($AndRun -and $have.Count -eq 3) {
+        if (-not (Enter-Run $dir)) { return $busy }
+        # The newest join first, before anything else of this run can fail: a join that is broken further on still
+        # takes its successor.
+        if ($AndTask) { Update-Join $Base $dir }
+    }
     try {
         if ($fresh) { $null = New-Item -ItemType Directory -Path $dir }
         # Before a key exists the directory is made this user's alone, whoever made it and whatever it inherited.
@@ -531,10 +585,12 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     }
     $recipient = (Invoke-Tool $keygen ('-y "' + $age + '"')).Trim()
     if ($recipient -cnotmatch '^age1[02-9ac-hj-np-z]{58}$') { Stop-Join 'a key of this terminal is not readable' }
+    # The run that made the keys is the one at work from here on: its task may start before it ends.
+    if ($AndRun -and $null -eq $script:JoinLock -and -not (Enter-Run $dir)) { return $busy }
     $enterKey, $knownAs = (Read-PublicKey ($enter + '.pub')), (Read-PublicKey ($hostKey + '.pub'))
     # From here this terminal keeps itself: the kept join and its task, whatever state the rest of this run finds.
     if ($AndTask) {
-        $null = Save-Join $Base $dir
+        if ($have.Count -eq 0) { Update-Join $Base $dir }
         $null = Set-Task (Get-TaskPlan $settings $dir $Identity)
     }
 
@@ -614,7 +670,8 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     if (@($mine.entrances) -ccontains $FleetServerWord) {
         $serverPlan = Get-ServerPlan $settings $dir $keys
         $server = Start-Server $serverPlan
-        # A key left the list: the connector is started again, so whoever entered with it is no longer in.
+        # A key left the list: the connector is started again, so whoever entered with it is no longer in. (A run
+        # that is cut between the keys and this does not cut them: the next run sees no key leave.)
         if ($serverPlan.Shrunk) { $null = Stop-Connector $connectorMark }
     } else { $null = Stop-Connector $serverMark }
     $state = Start-Connector (Get-RunPlan $settings $dir $held)
