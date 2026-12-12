@@ -66,7 +66,7 @@ try {
     }
 
     # Loading the join runs nothing and writes nothing.
-    # (The join's own parameters are variables of this scope once it is loaded: $Id and $Place are not used here.)
+    # (The join's own parameters are variables of this scope once it is loaded: $Id, $Place and $Run are not used here.)
     . (Join-Path $source 'adapters\join.ps1')
     Check (@(Get-ChildItem -LiteralPath $root).Count -eq 0) 'loading the join wrote something'
     $dir = Join-Path $root $decided.join.dir
@@ -251,11 +251,70 @@ try {
         }
     }
 
+    # -Run where there is nothing to run: a row that offers no entrance. Nothing is started and nothing is marked.
+    $mark = Join-Path $dir 'connector.mark'
+    Set-Site $listFile ($first.Row + "`n")
+    $quiet = Invoke-Join 'probe0' $false $base $root $true
+    Check ($quiet.State -ceq 'sealed' -and $quiet.Note -cmatch 'runs no connector' -and -not (Test-Path -LiteralPath $mark)) 'a row that offers nothing ran something'
+    # -Run where the seal is not there yet: awaited, as without it.
+    Remove-Item -LiteralPath $sealFile
+    Check ((Invoke-Join 'probe0' $false $base $root $true).State -ceq 'awaited' -and -not (Test-Path -LiteralPath $mark)) '-Run without a seal is not awaited'
+    Set-Site $listFile ($offer.Row + "`n")
+    Set-Site $sealFile $good
+    # The plan: the pinned connector in this terminal's directory, arguments that hold nothing sealed, and the
+    # Tunnel's token added to the child's environment and nowhere else.
+    $plan = Get-RunPlan (Read-Settings $real) $dir $opened
+    Check ($plan.Exe -ceq (Get-Binary (Read-Settings $real) 'cloudflared' $dir) -and $plan.Exe.StartsWith($dir + '\')) 'the plan''s connector is not the pinned one in this directory'
+    Check ((@($plan.Environment.Keys) -join ' ') -ceq 'TUNNEL_TOKEN' -and $plan.Environment.TUNNEL_TOKEN -ceq $values.FLEET_TUNNEL_TOKEN) 'the plan does not give the token in the environment alone'
+    foreach ($value in $values.Values) { Check (-not ($plan.Arguments + $plan.Exe + $plan.Log + $plan.Out + $plan.Mark).Contains($value)) 'the plan holds a sealed value outside the environment' }
+    Check ($plan.Arguments -ceq 'tunnel --no-autoupdate run' -and $plan.Mark -ceq $mark) "the plan's arguments: $($plan.Arguments)"
+    # The real pinned connector, given a token that is not one, does not stay up: the join says so and marks nothing.
+    # (A connector that reaches its Tunnel is first seen on a real terminal: that takes a real token.)
+    Refused { Invoke-Join 'probe0' $false $base $root $true } 'did not stay up' 'a connector that does not stay up'
+    Check (-not (Test-Path -LiteralPath $mark) -and -not (Test-Path Env:TUNNEL_TOKEN)) 'a connector that did not stay up left a mark or its token in this process'
+    # The same start with a stand-in that stays up and says how long its token is: started, marked, and given the
+    # token. Again: it is the one running, and nothing is started.
+    $shell = (Get-Command powershell.exe).Source
+    $witness = Join-Path $work 'witness'
+    $standIn = @{ Exe = $shell; Environment = $plan.Environment; Log = $plan.Log; Out = $plan.Out; Mark = $plan.Mark
+                  Arguments = '-NoProfile -Command "[IO.File]::WriteAllText(''' + $witness + ''', [string]$env:TUNNEL_TOKEN.Length); Start-Sleep 300"' }
+    Check ((Start-Connector $standIn 2000) -ceq 'started') 'the stand-in connector was not started'
+    $one = Get-Marked $mark
+    for ($wait = 0; $wait -lt 100 -and -not (Test-Path -LiteralPath $witness); $wait++) { Start-Sleep -Milliseconds 200 }
+    Check ($null -ne $one -and [IO.File]::ReadAllText($witness) -ceq [string]$values.FLEET_TUNNEL_TOKEN.Length) 'the started connector was not given its token'
+    Check (-not (Test-Path Env:TUNNEL_TOKEN)) 'the token stayed in this process''s environment'
+    Check ((Start-Connector $standIn 2000) -ceq 'running' -and (Get-Marked $mark).Process.Id -eq $one.Process.Id) 'a running connector was started again'
+    # A mark whose process id is another process's is not believed.
+    $marked = [IO.File]::ReadAllText($mark)
+    Set-Site $mark ($marked -creplace '^[0-9]+', [string]$PID)
+    Check ($null -eq (Get-Marked $mark)) 'a mark that names another process was believed'
+    Set-Site $mark $marked
+    # It died: the next run starts it again.
+    $one.Process.Kill(); $null = $one.Process.WaitForExit(10000)
+    Check ($null -eq (Get-Marked $mark)) 'a dead connector is still marked as running'
+    Check ((Start-Connector $standIn 2000) -ceq 'started' -and (Test-Path -LiteralPath ($plan.Log + '.old'))) 'a dead connector was not started again'
+    $two = Get-Marked $mark
+    # The pinned tool changed: the one running is stopped and the new one started.
+    $moved = @{ Exe = (Get-Command ping.exe).Source; Arguments = '-n 300 localhost'; Environment = @{}; Log = $plan.Log; Out = $plan.Out; Mark = $plan.Mark }
+    Check ((Start-Connector $moved 2000) -ceq 'started' -and $two.Process.HasExited) 'a connector of another tool was left running'
+    $three = Get-Marked $mark
+    Check ($null -ne $three -and $three.Path -ieq $moved.Exe) 'the new connector is not the one marked'
+    # The row stops offering an entrance: -Run stops this join's connector and nothing else.
+    Set-Site $listFile ($first.Row + "`n")
+    Set-Site $sealFile (New-Seal $all[0..1] $shape.recipient)
+    Check ((Invoke-Join 'probe0' $false $base $root $true).State -ceq 'sealed' -and -not (Test-Path -LiteralPath $mark) -and $three.Process.HasExited) 'a row that stopped offering left its connector running'
+    Set-Site $listFile ($offer.Row + "`n")
+    foreach ($file in @(Get-ChildItem -LiteralPath $dir -File)) {
+        $content = [IO.File]::ReadAllText($file.FullName)
+        foreach ($value in $values.Values) { Check (-not $content.Contains($value)) "a sealed value is written in $($file.Name) after -Run" }
+    }
+
     # Some keys and not all: refused, never filled in.
     Remove-Item -LiteralPath (Join-Path $dir 'host')
     Refused { Invoke-Probe 'probe0' $false } 'some of its keys' 'a directory with some keys'
     'JOIN_TEST=PASS'
 } finally {
+    try { $null = Stop-Connector (Join-Path (Join-Path $root $decided.join.dir) 'connector.mark') } catch { }
     try { $null = (New-Object Net.WebClient).DownloadData("http://127.0.0.1:$port/stop") } catch { }
     $null = Wait-Job $server -Timeout 10
     Stop-Job $server; Remove-Job $server -Force
