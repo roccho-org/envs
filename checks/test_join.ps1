@@ -641,11 +641,12 @@ try {
     $reached = & $reach
     $lastNow = [IO.File]::ReadAllText((Join-Path $dir 'last'))
     function Enter-With([int[]]$Codes, [scriptblock]$Again) {
-        $script:starts = 0; $script:agains = 0
-        $start = { param($Plan) $script:starts++; $Codes[$script:starts - 1] }.GetNewClosure()
-        $taken = { $script:agains++; & $Again }.GetNewClosure()
+        # (A closure has a script scope of its own: what it counts is counted in a table both sides hold.)
+        $count = @{ Starts = 0; Agains = 0 }
+        $start = { param($Plan) $count.Starts++; $Codes[$count.Starts - 1] }.GetNewClosure()
+        $taken = { $count.Agains++; & $Again }.GetNewClosure()
         $code = Invoke-Enter 'probe0' 'probe1' @() $base $root $dir $start $taken
-        return ('' + $code + ' ' + $script:starts + ' ' + $script:agains)
+        return ('' + $code + ' ' + $count.Starts + ' ' + $count.Agains)
     }
     $turn = { $now = [IO.File]::ReadAllText((Join-Path $dir 'fleet.jsonl')); if ($now.EndsWith("`n`n")) { Set-Site $listFile $both } else { Set-Site $listFile ($both + "`n") }; $null = Invoke-Join 'probe0' $false $base $root $false $false $dir }
     $same = { $null = Invoke-Join 'probe0' $false $base $root $false $false $dir }
