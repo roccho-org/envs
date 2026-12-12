@@ -207,6 +207,7 @@ FLEET_JOIN_JOB = (
     "        run: powershell -NoProfile -ExecutionPolicy Bypass -File checks/test_join.ps1\n"
 )
 FLEET_JOIN_NIXOS_JOB = '\n  join-nixos:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    steps:\n      - name: Checkout exact source commit\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: ${{ github.event.pull_request.head.sha || github.sha }}\n          persist-credentials: false\n\n      - name: Install pinned Nix\n        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24\n        with:\n          extra_nix_config: |\n            extra-experimental-features = nix-command flakes\n\n      - name: Test the fleet\'s NixOS join with the tools its flake output gives it\n        run: |\n          set -euo pipefail\n          nix build .#join --no-update-lock-file --print-build-logs --out-link "$RUNNER_TEMP/join"\n          nix build .#join-tools --no-update-lock-file --out-link "$RUNNER_TEMP/join-tools"\n          PATH="$RUNNER_TEMP/join-tools/bin:$PATH" "$RUNNER_TEMP/join-tools/bin/python3" -I checks/test_join.py\n          # The built entry is the join: no argument is its usage.\n          ("$RUNNER_TEMP/join/bin/join" 2>&1 || true) | grep -qxF \'usage: join <id> | join <id> enter <place> [command ...]\'\n'
+CHECK_GATE = '\n  # The one name a branch rule asks for: every other job of this workflow ended, and none failed or was cancelled. A\n  # job this event does not run is skipped, and passes here.\n  gate:\n    needs: [repository, join-windows, join-nixos, placement-artifact, placement-author, placement-windows, placement-rent, placement-publish, toolchain, effect-shape, clean-start]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - name: No job failed or was cancelled\n        env:\n          RESULTS: ${{ join(needs.*.result, \' \') }}\n        run: |\n          set -euo pipefail\n          echo "results: $RESULTS"\n          test -n "$RESULTS"\n          for result in $RESULTS; do\n            case "$result" in\n              success|skipped) ;;\n              *) exit 1 ;;\n            esac\n          done\n'
 FLEET_DERIVATIONS = (
     'for line in split("\\n", file("${path.module}/../../contracts/fleet.jsonl")) : jsondecode(line)',
     'for entrance in row.entrances : entrance => "${replace(row.id, ".", "-")}-${entrance}"',
@@ -2137,10 +2138,17 @@ def check_fleet(root: Path, check: str) -> None:
             and f'"kind":"{fleet.KIND}"' in shape.group(0), "the NixOS join's row is not the reader's row")
     require(not any(value in nixos for value in (decided["zone"], decided["join"]["dir"], decided["sealed"]["suffix"])),
             "the NixOS join writes a value that contracts/fleet-settings.json decides")
-    require(check.count(FLEET_JOIN_NIXOS_JOB) == 1 and check.count("join-nixos") == 1
+    # One name stands for the whole workflow: the last job needs every other job, whatever is added later, and is
+    # the only one that runs whatever the others ended with.
+    jobs = re.findall(r"(?m)^  ([a-z][a-z0-9-]*):$", check.split("\njobs:\n", 1)[1])
+    needed = re.findall(r"(?m)^  gate:\n    needs: \[([a-z0-9, -]+)\]$", check)
+    require(check.endswith(CHECK_GATE) and jobs[-1] == "gate" and len(jobs) == len(set(jobs))
+            and len(needed) == 1 and needed[0].split(", ") == jobs[:-1] and check.count("always()") == 1,
+            "check does not end in one gate that needs every other job")
+    require(check.count(FLEET_JOIN_NIXOS_JOB) == 1 and check.count("\n  join-nixos:\n") == 1
             and "test_join.py" not in check.replace(FLEET_JOIN_NIXOS_JOB, ""),
             "check does not run the NixOS join's test in a job of its own with the join's own tools")
-    require(check.count(FLEET_JOIN_JOB) == 1 and check.count("join-windows") == 1
+    require(check.count(FLEET_JOIN_JOB) == 1 and check.count("\n  join-windows:\n") == 1
             and "test_join.ps1" not in check.replace(FLEET_JOIN_JOB, ""),
             "check does not run the join's test in a job of its own under Windows PowerShell 5.1")
     # The sealed ref's name is the settings': the entry and a joining terminal take it from there, so it is written once.
