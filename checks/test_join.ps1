@@ -299,6 +299,36 @@ try {
     Check ((Start-Connector $moved 2000) -ceq 'started' -and $two.Process.HasExited) 'a connector of another tool was left running'
     $three = Get-Marked $mark
     Check ($null -ne $three -and $three.Path -ieq $moved.Exe) 'the new connector is not the one marked'
+    # Another spelling of the same file is the same connector: it is not started again.
+    $spelled = $moved.Clone(); $spelled.Exe = (Split-Path -Parent $moved.Exe) + '\.\' + (Split-Path -Leaf $moved.Exe).ToUpperInvariant()
+    Check ((Start-Connector $spelled 2000) -ceq 'running' -and (Get-Marked $mark).Process.Id -eq $three.Process.Id) 'another spelling of the same tool was started again'
+    # The list is not there: nothing is stopped. The row is gone from a list that is there: the terminal is retired
+    # and -Run stops its connector.
+    Remove-Item -LiteralPath $listFile
+    Refused { Invoke-Join 'probe0' $false $base $root $true } 'list is not there' 'a list that is not there'
+    Check (-not $three.Process.HasExited -and $null -ne (Get-Marked $mark)) 'a list that is not there stopped the connector'
+    Set-Site $listFile ''
+    Check ((Invoke-Join 'probe0' $false $base $root $false).State -ceq 'row' -and -not $three.Process.HasExited) 'a join without -Run stopped the connector'
+    Check ((Invoke-Join 'probe0' $false $base $root $true).State -ceq 'row' -and $three.Process.HasExited -and -not (Test-Path -LiteralPath $mark)) 'a retired terminal kept its connector'
+    Check ((Start-Connector $moved 2000) -ceq 'started') 'the connector was not started after the retirement'
+    $three = Get-Marked $mark
+    # A connector that writes down what it was given: stopped, and what it wrote is deleted. It is seen at the start
+    # or, when it writes later, at the next run.
+    $null = Stop-Connector $mark
+    $loud = @{ Exe = $shell; Environment = $plan.Environment; Log = $plan.Log; Out = $plan.Out; Mark = $plan.Mark
+               Arguments = '-NoProfile -Command "[Console]::Out.WriteLine($env:TUNNEL_TOKEN); [Console]::Out.Flush(); Start-Sleep 300"' }
+    $caught = 0
+    for ($turn = 0; $turn -lt 2 -and $caught -eq 0; $turn++) {
+        try { $null = Start-Connector $loud 2000 } catch [InvalidOperationException] {
+            Check ($_.Exception.Message -cmatch 'wrote down what was sealed') "a loud connector was refused with: $($_.Exception.Message)"
+            $caught = 1
+        }
+        for ($wait = 0; $caught -eq 0 -and $wait -lt 100 -and -not (Test-Spoken $loud); $wait++) { Start-Sleep -Milliseconds 200 }
+    }
+    Check ($caught -eq 1 -and -not (Test-Path -LiteralPath $mark) -and -not (Test-Path -LiteralPath $plan.Out) -and -not (Test-Path -LiteralPath $plan.Log)) 'a connector that wrote down its token was kept'
+    Check (@(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('Out.WriteLine($env:TUNNEL_TOKEN)') }).Count -eq 0) 'the loud connector is still running'
+    Check ((Start-Connector $moved 2000) -ceq 'started') 'the connector was not started after the loud one'
+    $three = Get-Marked $mark
     # The row stops offering an entrance: -Run stops this join's connector and nothing else.
     Set-Site $listFile ($first.Row + "`n")
     Set-Site $sealFile (New-Seal $all[0..1] $shape.recipient)

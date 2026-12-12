@@ -172,12 +172,50 @@ THIRD_PARTY_NOTICES.md
 - `contracts/targets.jsonl` — desired target meaning only
 - `contracts/fleet.jsonl` — the terminals that join: one row of public values each, read only through `adapters/fleet.py`; adding a terminal is adding one row
 - `contracts/fleet-settings.json` — the values the fleet has decided, each written here and nowhere else: the entrance words and operating systems with the port each entrance listens on at the terminal's loopback, the ref and suffix its seals are published under, and the pinned tools and the directory of a joining terminal; read by `adapters/fleet.py`, the fleet root and the join (a new entrance word is one line here once the reader knows the connector serves it, and only then a row)
-- `adapters/join.ps1` — the fleet's join for a Windows terminal: run on the terminal as its own user (`powershell -ExecutionPolicy Bypass -File join.ps1 <id>`), it creates the terminal's keys, prints its row, and keeps and opens its seal (what the seal holds is opened into memory and never written down); tested by `checks/test_join.ps1` in the check's `join-windows` job With `-Run`, a terminal whose seal is its own is made what its row says: a row that offers an entrance has the pinned connector running (the Tunnel's token in its environment alone), a row that offers none has none; running it again changes nothing.
+- `adapters/join.ps1` — the fleet's join for a Windows terminal: run on the terminal as its own user (`powershell -ExecutionPolicy Bypass -File join.ps1 <id>`), it creates the terminal's keys, prints its row, and keeps and opens its seal (what the seal holds is opened into memory and never written down); tested by `checks/test_join.ps1` in the check's `join-windows` job. With `-Run`, a terminal whose seal is its own is made what its row says: a row that offers an entrance has the pinned connector running (the Tunnel's token in its environment alone), a row that offers none has none; running it again changes nothing.
 - `adapters/fleet_state.py` — where each terminal stands, read by anyone without a credential: `row` (merged, no seal yet), `sealed` (a seal addressed to the row's recipient is published), `sealed_for_another` (the terminal will refuse it), and the seals no row asks for. Whether a terminal has joined is not read here and is reported as `not_read`.
 - `adapters/fleet_sweep.py` — this tree is the one owner of the zone's entrances: after the fleet's apply, a name that points at a tunnel or carries a self-hosted Access application and that no root and no row declares is removed, by the ingress read's own answer. An entrance made by hand or from outside this tree is therefore gone at the next fleet dispatch. Bounded by `LIMIT` (at 0 the set is only reported); records that are not entrances, and tunnels themselves, are never touched.
 - `providers/dev-fleet-cloudflare/main.tf` — what Cloudflare holds for the fleet, every resource a `for_each` over those rows; with no row it holds nothing. One dispatch of `project-dev-fleet` applies it for every row and publishes one seal per row, for that row's recipient alone, as the next commit of the fleet's sealed ref; nothing in this tree changes with an apply
 - `contracts/provider-consumer.jsonl` — envs/apps/ops responsibility and normal-path exclusions
 - `handoffs/dev-jev-api.json` — real projection/readback PASS after exact-SHA non-secret handoff
+
+### The fleet: the state it is built toward
+
+Every terminal joins the same way, whatever its system: its keys are born on it, one public row is reviewed, and the
+apply gives it its entrance and its credentials. A box marked `not built` is part of the state and is not in this tree
+yet.
+
+```mermaid
+flowchart TB
+  Join["New terminal: join<br/>keys are born here and stay here"] -->|prints one public row| Row["contracts/fleet.jsonl<br/>one row per terminal"]
+  Row -->|reviewed PR, merged from a development terminal| Apply["Apply: project-dev-fleet"]
+  Settings["contracts/fleet-settings.json<br/>every decided value"] --> Apply
+  Settings --> Join
+  Apply --> Cloud["Cloudflare, per row that offers an entrance:<br/>tunnel, name, Access application, service token"]
+  Apply --> Seal["Seal per terminal on its own branch<br/>only that terminal opens it"]
+  Apply --> Sweep["Sweep: an entrance no row declares is removed"]
+  Seal --> Run["join -Run on the terminal:<br/>makes it what its row says"]
+  Run --> Connector["Pinned connector running<br/>token in its environment alone"]
+  Run --> Sshd["sshd on loopback, keys of the list<br/>not built"]
+  Task["Logon task that repeats join -Run<br/>not built"] --> Run
+  Connector --> Cloud
+  Other["Another terminal of the list"] -->|its service token and its key| Cloud
+  Nix["The same join for NixOS<br/>not built"] -.-> Row
+```
+
+One terminal, as `adapters/fleet_state.py` and the join read it:
+
+```mermaid
+stateDiagram-v2
+  [*] --> NoKeys
+  NoKeys --> Row: join makes the keys and prints the row
+  Row --> Awaited: the row is merged
+  Awaited --> Sealed: the apply publishes the seal
+  Sealed --> Running: join -Run starts what the row offers
+  Running --> Running: join -Run again changes nothing
+  Running --> Row: the row is removed and join -Run stops the connector
+  Sealed --> Sealed: a row that offers no entrance runs nothing
+```
 
 ## Environment inputs
 
