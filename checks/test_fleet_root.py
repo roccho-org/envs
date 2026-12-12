@@ -331,6 +331,14 @@ def test_red() -> None:
         handle.write(json.dumps({**row("probe2"), "note": "x"}) + "\n")
     result, progress = operate(root, children, backend, VALUES)
     assert result is None and progress == {"stage": "rows"} and not children.calls and not backend.spawned, progress
+    # The zone is written once: a tree whose settings name another zone than its declared names share is refused by
+    # the entry before any input is read.
+    root, children, backend = fresh_root(ROWS), Children(), Backend()
+    decided = (root / fleet.SETTINGS).read_text(encoding="utf-8")
+    assert decided.count(f'"{fleet.ZONE}"') == 1
+    (root / fleet.SETTINGS).write_text(decided.replace(f'"{fleet.ZONE}"', '"other.example"'), encoding="utf-8")
+    result, progress = operate(root, children, backend, VALUES)
+    assert result is None and progress == {"stage": "rows"} and not children.calls and not backend.spawned, progress
     # A Secret's value in a tracked file is refused at gate.
     root, children, backend = fresh_root(ROWS), Children(), Backend()
     (root / "contracts/note.txt").write_text(VALUES["VERSA_CLOUDFLARE_API_TOKEN"])

@@ -521,11 +521,11 @@ function Set-Task($Plan) {
 # One run of the join. With -Run it is the only one at work in this terminal's directory -- a second finds the first
 # at work and changes nothing -- and it leaves its last word there, for a run nobody watched: the moment, the state and
 # the note, nothing sealed.
-function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun = $false, [bool]$AndTask = $false) {
+function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun = $false, [bool]$AndTask = $false, [string]$From = '') {
     $script:JoinLock, $script:JoinDir, $script:JoinWarn = $null, $null, $null
     $word = $null
     try {
-        $result = Invoke-JoinSteps $Identity $AsPlace $Base $Root $AndRun $AndTask
+        $result = Invoke-JoinSteps $Identity $AsPlace $Base $Root $AndRun $AndTask $From
         if ($null -ne $script:JoinWarn) { $result.Note = $result.Note + '; ' + $script:JoinWarn }
         $word = [string]$result.State + ' ' + [string]$result.Note
         return $result
@@ -551,9 +551,19 @@ function Enter-Run([string]$Dir) {
     return $true
 }
 
-function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun, [bool]$AndTask) {
+function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$Root, [bool]$AndRun, [bool]$AndTask, [string]$From) {
     if ($Identity -cnotmatch '^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$') { Stop-Join 'the id is not a fleet id; nothing changed' }
     if ($Base -cnotmatch '/[a-z]+/$' -or -not (Test-Path -LiteralPath $Root -PathType Container)) { Stop-Join 'nothing changed' }
+    $busy = @{ State = 'busy'; Row = $null; Note = 'another run of this join is at work here; nothing changed' }
+
+    # 0. A kept join -- one run from beside this terminal's keys -- takes its successor before it reads anything it
+    # could fail to know. Settings of a shape this join does not know stop this run; the next is the join that does.
+    $ahead = $false
+    if ($AndTask -and $From -ne '' -and @(@('identity.age', 'enter', 'host') | Where-Object { Test-Path -LiteralPath (Join-Path $From $_) -PathType Leaf }).Count -eq 3) {
+        if (-not (Enter-Run $From)) { return $busy }
+        Update-Join $Base $From
+        $ahead = $true
+    }
 
     # 1. The settings, before anything is created.
     $text = Get-FleetText ($Base + 'contracts/fleet-settings.json')
@@ -569,13 +579,12 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
         Stop-Join 'this terminal holds some of its keys and not all; retire it (remove its row and its directory) and join again'
     }
     $fresh = -not (Test-Path -LiteralPath $dir)
-    $busy = @{ State = 'busy'; Row = $null; Note = 'another run of this join is at work here; nothing changed' }
     # A terminal that has its keys is worked on by one run at a time, with -Run or without.
     if ($have.Count -eq 3) {
-        if (-not (Enter-Run $dir)) { return $busy }
+        if ($null -eq $script:JoinLock -and -not (Enter-Run $dir)) { return $busy }
         # The newest join first, before anything else of this run can fail: a join that is broken further on still
         # takes its successor.
-        if ($AndTask) { Update-Join $Base $dir }
+        if ($AndTask -and -not $ahead) { Update-Join $Base $dir }
     }
     try {
         if ($fresh) { $null = New-Item -ItemType Directory -Path $dir }
@@ -692,7 +701,7 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
 
 if ($MyInvocation.InvocationName -ne '.') {
     try {
-        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $env:LOCALAPPDATA $Run.IsPresent $Run.IsPresent
+        $result = Invoke-Join $Id $Place.IsPresent $FleetBase $env:LOCALAPPDATA $Run.IsPresent $Run.IsPresent $PSScriptRoot
         if ($null -ne $result.Row) { [Console]::Out.Write($result.Row + "`n") }
         [Console]::Error.WriteLine('join: ' + $result.Note + '.')
         exit 0

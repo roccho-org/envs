@@ -2591,7 +2591,7 @@ def fleet_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     except ValueError:
         raise EnvsError("the fleet's rows are not a declaration") from None
     # The zone is written once, in the fleet's settings; the suffix the declared names share is held to it.
-    if zone != fleet.ZONE:
+    if zone != fleet.settings(root)["zone"] or zone != fleet.ZONE:
         raise EnvsError("the declared names are not in the zone the fleet's settings decide")
     progress["stage"] = "gate"
     inputs = gate(root, contracts, FLEET_PLANE, progress=progress)
