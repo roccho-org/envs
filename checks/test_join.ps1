@@ -376,7 +376,23 @@ try {
     $known = Join-Path $work 'known'
     function Enter([string]$Key, [int]$Port) {
         Set-Site $known ('[127.0.0.1]:' + $Port + ' ' + $shape.host_key + "`n")
-        return Invoke-Tool $ssh ('-F none -i "' + $Key + '" -p ' + $Port + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=20 -l "' + [Environment]::UserName + '" 127.0.0.1 whoami') @{} 60000
+        $info = New-Object Diagnostics.ProcessStartInfo($ssh, ('-F none -i "' + $Key + '" -p ' + $Port + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=20 -l "' + [Environment]::UserName + '" 127.0.0.1 whoami'))
+        $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+        $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+        $entering = [Diagnostics.Process]::Start($info)
+        $entering.StandardInput.Close()
+        $why = $entering.StandardError.ReadToEndAsync()
+        $answer = $entering.StandardOutput.ReadToEndAsync()
+        if (-not $entering.WaitForExit(60000)) { $entering.Kill(); throw 'JOIN_TEST=FAIL: entering did not finish' }
+        $entering.WaitForExit()
+        $script:whyNot = ($why.Result -replace '\s+', ' ').Trim()
+        if ($entering.ExitCode -ne 0) { Stop-Join 'a pinned tool failed' }
+        return $answer.Result
+    }
+    # An entry that is expected: when it fails, the client's own words say why.
+    function Entered([string]$Key, [int]$Port, [string]$What) {
+        try { $answer = Enter $Key $Port } catch [InvalidOperationException] { throw "JOIN_TEST=FAIL: $What ($script:whyNot)" }
+        Check ($answer.Trim() -ieq $me) "$What (entered as another)"
     }
     function Wait-Port([int]$Port) {
         for ($wait = 0; $wait -lt 50; $wait++) {
@@ -388,13 +404,13 @@ try {
     Check ((Start-Server $serverPlan 3000) -ceq 'started') 'the server was not started'
     Wait-Port $sshPort
     $serving = (Get-Marked $serverMark).Process.Id
-    Check ((Enter (Join-Path $dir 'enter') $sshPort).Trim() -ieq $me) 'a key of the list did not enter as this user'
+    Entered (Join-Path $dir 'enter') $sshPort 'a key of the list did not enter as this user'
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key the list does not hold'
     Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a running server was started again'
     # The list grows and shrinks: the keys are replaced whole and the server is not touched.
     $grown = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @($shape.ssh_key, $strangerPub)
     Check ((Start-Server $grown 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'new keys restarted the server'
-    Check ((Enter $strangerSsh $sshPort).Trim() -ieq $me) 'a key added to the list did not enter'
+    Entered $strangerSsh $sshPort 'a key added to the list did not enter'
     Check ((Start-Server $serverPlan 3000) -ceq 'running') 'fewer keys restarted the server'
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key removed from the list'
     $none = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @()
@@ -407,7 +423,7 @@ try {
     Check ((Start-Server $serverPlan 3000) -ceq 'running') 'the server was restarted for a file''s permissions'
     $who = @([IO.File]::GetAccessControl($serverPlan.Keys).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
     Check ($who.Count -eq 1 -and $who[0] -ceq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) 'the key file stayed open to another'
-    Check ((Enter (Join-Path $dir 'enter') $sshPort).Trim() -ieq $me) 'the list''s key did not enter after the file was closed again'
+    Entered (Join-Path $dir 'enter') $sshPort 'the list''s key did not enter after the file was closed again'
     # A configuration the pinned server does not take is never put in place, and the running server is not touched.
     $wrong = $serverPlan.Clone(); $wrong.ConfigText = $serverPlan.ConfigText + "NoSuchWordOfTheServer yes`n"
     Refused { Start-Server $wrong 3000 } 'not one the pinned server takes' 'a configuration the server does not take'
@@ -417,7 +433,7 @@ try {
     $elsewhere = Get-ServerPlan (Read-Settings (Get-Live $otherPort)) $dir @($shape.ssh_key)
     Check ((Start-Server $elsewhere 3000) -ceq 'started' -and (Get-Marked $serverMark).Process.Id -ne $serving) 'a new configuration did not restart the server'
     Wait-Port $otherPort
-    Check ((Enter (Join-Path $dir 'enter') $otherPort).Trim() -ieq $me) 'the list''s key did not enter at the new port'
+    Entered (Join-Path $dir 'enter') $otherPort 'the list''s key did not enter at the new port'
     # The whole of it through the join: the server first, then the connector -- which, with a token that is not one,
     # does not stay up. The server is the one already running. A key in the list that is not a key stops the join.
     Set-Site $settingsFile (Get-Live $otherPort)
