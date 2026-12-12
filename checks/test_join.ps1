@@ -313,11 +313,6 @@ try {
     Refused { Invoke-Join 'probe0' $false $base $root $true } 'list is not there' 'a list that is not there'
     Check (-not $three.Process.HasExited -and $null -ne (Get-Marked $mark)) 'a list that is not there stopped the connector'
     Set-Site $listFile ''
-$null = New-Item -ItemType Directory -Path (Join-Path $site 'proposals\adapters')
-$joinFile = Join-Path $site 'proposals\adapters\join.ps1'
-$joinText = [IO.File]::ReadAllText((Join-Path $source 'adapters\join.ps1')).Replace("`r`n", "`n")
-Set-Site $joinFile $joinText
-$taskNames = @()
     Check ((Invoke-Join 'probe0' $false $base $root $false).State -ceq 'row' -and -not $three.Process.HasExited) 'a join without -Run stopped the connector'
     Check ((Invoke-Join 'probe0' $false $base $root $true).State -ceq 'row' -and $three.Process.HasExited -and -not (Test-Path -LiteralPath $mark)) 'a retired terminal kept its connector'
     Check ((Start-Connector $moved 2000) -ceq 'started') 'the connector was not started after the retirement'
@@ -463,11 +458,6 @@ $taskNames = @()
     # Retired: the row is gone from the list, and -Run stops the server too.
     $serverProcess = (Get-Marked $serverMark).Process
     Set-Site $listFile ''
-$null = New-Item -ItemType Directory -Path (Join-Path $site 'proposals\adapters')
-$joinFile = Join-Path $site 'proposals\adapters\join.ps1'
-$joinText = [IO.File]::ReadAllText((Join-Path $source 'adapters\join.ps1')).Replace("`r`n", "`n")
-Set-Site $joinFile $joinText
-$taskNames = @()
     Check ((Invoke-Join 'probe0' $false $base $root $true).State -ceq 'row' -and $serverProcess.HasExited -and -not (Test-Path -LiteralPath $serverMark)) 'a retired terminal kept its server'
     Set-Site $settingsFile $real
     Set-Site $listFile ($offer.Row + "`n")
