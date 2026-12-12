@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """The fleet root's entry: one apply for every row, one seal per row for that row's recipient, one commit on the sealed ref.
 
+And the entry before it, which issues the apply's token while the issuer is placed and otherwise proves the one the
+token root's state holds: the apply takes its token from that state and from nowhere else.
+
 The children (git, OpenTofu, sops) are fakes that record what they were given; `--tools` runs the sealing and the
 publishing again with the closure's own git and sops against a local repository and throwaway age identities.
 """
@@ -59,9 +62,18 @@ def row(identity: str, entrances: tuple[str, ...] = fleet.ENTRANCES, system: str
 
 # Two places and one terminal that offers no entrance, in an order that is not the sealed tree's.
 ROWS = [row("probe0"), row("probe1", system="nixos"), row("probe0.user", entrances=())]
+# The apply's token as the token root's state holds it, and the issuer that only the token's entry may read.
+APPLY_TOKEN = "cf-" + secrets.token_urlsafe(24)
+ISSUER = "cf-" + secrets.token_urlsafe(24)
+
+
+def held(token: str | None = APPLY_TOKEN, declared: list[str] | None = None) -> dict:
+    words = list(jev.FLEET_TOKEN_DECLARED) if declared is None else declared
+    return {"fleet_apply": {"sensitive": True, "type": "object", "value": {"token": token, "declared": words}}}
+
+
 VALUES = {
     "ENVS_EFFECT_TOOLCHAIN": fixtures.MANIFEST,
-    "VERSA_CLOUDFLARE_API_TOKEN": "cf-" + secrets.token_urlsafe(24),
     "VERSA_STATE_PASSPHRASE": secrets.token_hex(32),
     "CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
     "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
@@ -76,7 +88,7 @@ def issued(rows: list[dict]) -> dict[str, dict]:
 
 
 ISSUED = issued(ROWS)
-PRIVATE = [*(VALUES[name] for name in jev.FLEET_SECRETS), REF_TOKEN,
+PRIVATE = [*(VALUES[name] for name in jev.FLEET_SECRETS), REF_TOKEN, APPLY_TOKEN, ISSUER,
            *(value for entry in ISSUED.values() for value in entry.values() if value is not None)]
 
 
@@ -102,11 +114,14 @@ def snapshot(root: Path) -> dict[str, bytes]:
 
 class Children:
     # Fake git, OpenTofu and sops. state_ref and sealed_ref are each ref's ls-remote exit; fail names one step that
-    # returns non-zero; to is a recipient the fake sops seals for instead of the one it was given.
+    # returns non-zero (fail_at: only its n-th call); to is a recipient the fake sops seals for instead of the one it
+    # was given; token is what the token root's state answers, one value or one per `output` in turn.
     def __init__(self, credentials: dict | None = None, state_ref: int = 0, sealed_ref: int = 2,
-                 fail: str | None = None, to: str | None = None) -> None:
+                 fail: str | None = None, to: str | None = None, token: dict | list | None = None,
+                 fail_at: int | None = None) -> None:
         self.credentials = ISSUED if credentials is None else credentials
         self.state_ref, self.sealed_ref, self.fail, self.to = state_ref, sealed_ref, fail, to
+        self.token, self.fail_at, self.failing = held() if token is None else token, fail_at, 0
         self.calls: list[tuple[list[str], bytes | None, dict[str, str]]] = []
 
     @staticmethod
@@ -119,7 +134,10 @@ class Children:
         assert not any(value in item for value in PRIVATE for item in argv), "a value reached an argument"
         assert jev.ROOT_STATE_GIT_TOKEN not in env, "the ref principal reached a non-backend child"
         step = self.step(argv)
-        code = 1 if step == self.fail else 0
+        code = 0
+        if step == self.fail:
+            self.failing += 1
+            code = 1 if self.fail_at in (None, self.failing) else 0
         if step == "ls-remote":
             code = self.state_ref if argv[-1] == jev.FLEET_STATE_BACKEND["ref"] else self.sealed_ref
         body = b""
@@ -131,8 +149,12 @@ class Children:
             body = hashlib.sha1(input_data or b"").hexdigest().encode() + b"\n"
         elif step == "mktree":
             body = TREE.encode() + b"\n"
-        elif step == "output":
+        elif step == "output" and argv[-1] == "credentials":
             body = json.dumps(self.credentials).encode() + b"\n"
+        elif step == "output":
+            # The token root's `output -json`: every output of its state at once.
+            assert argv[3:] == ["-json"], argv
+            body = json.dumps(self.token.pop(0) if isinstance(self.token, list) else self.token).encode() + b"\n"
         elif step == "sops":
             body = envelope(self.to or env.get("SOPS_AGE_RECIPIENTS", ""), tuple(json.loads(input_data)))
         return subprocess.CompletedProcess(argv, code, stdout=body if code == 0 else b"", stderr=b"synthetic")
@@ -205,19 +227,36 @@ def test_apply() -> None:
             # Nothing in the tree is written: no envelope, no plane change, so no handoff follows an apply.
             assert snapshot(root) == before, "the entry wrote in the tree"
             assert children.steps() == [
+                "init", "output",
                 "ls-remote", *(["commit-tree", "push"] if state_ref == 2 else []), "init", "apply", "output",
                 *["sops"] * len(rows), "ls-remote", *(["fetch", "rev-parse"] if sealed_ref == 0 else []),
                 *["hash-object"] * len(rows), "mktree", "commit-tree", "push"], children.steps()
             for _, _, env in children.of("git"):
                 assert set(env) - AMBIENT == {"PATH", "HOME", *jev.STATE_REF_AUTHOR}, sorted(env)
-            # Only the backend child holds the ref principal, and it serves the fleet's own state path.
-            (argv, env), = backend.spawned
-            assert env[jev.ROOT_STATE_GIT_TOKEN] == REF_TOKEN
-            assert set(env) - AMBIENT == {"PATH", "HOME", "GIT_USERNAME", jev.ROOT_STATE_GIT_TOKEN}
-            assert backend.gets[0].endswith("&ref=tofu-state&state=state%2Fdev-fleet-cloudflare.json"), backend.gets[0]
+            # Only the backend children hold the ref principal: one serves the token root's state path, for the read of
+            # the apply's token, and then one serves the fleet's own.
+            assert len(backend.spawned) == 2
+            for argv, env in backend.spawned:
+                assert env[jev.ROOT_STATE_GIT_TOKEN] == REF_TOKEN
+                assert set(env) - AMBIENT == {"PATH", "HOME", "GIT_USERNAME", jev.ROOT_STATE_GIT_TOKEN}
+            assert backend.gets[0].endswith("&ref=tofu-state&state=state%2Fdev-fleet-token.json"), backend.gets[0]
+            assert backend.gets[1].endswith("&ref=tofu-state&state=state%2Fdev-fleet-cloudflare.json"), backend.gets[1]
+            # The apply's token is read from the token root's state by `init` and `output` alone, in a scratch that
+            # holds that root and no more, with the state's encryption and no Cloudflare token at all: nothing is
+            # planned and no provider is asked.
+            reading, tofu = children.of("tofu")[:2], children.of("tofu")[2:]
+            token_work = Path(reading[0][0][1].removeprefix("-chdir="))
+            assert [path.name for path in token_work.iterdir() if path.is_file()] == ["main.tf"]
+            assert (token_work / "main.tf").read_bytes() == (root / jev.FLEET_TOKEN_CONFIG).read_bytes()
+            assert reading[0][0][2:] == ["init", "-input=false", "-no-color", "-lock=true",
+                                         *jev.root_backend_config(backend.gets[0])]
+            assert reading[1][0][2:] == ["output", "-json"]
+            for _, stdin, env in reading:
+                assert stdin is None and set(env) - AMBIENT == {
+                    "PATH", "HOME", "TF_ENCRYPTION", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
+                assert env["TF_ENCRYPTION"] == jev.encryption_config("kt", VALUES["VERSA_STATE_PASSPHRASE"])
             # OpenTofu runs in a scratch that holds the root, the list and the settings, each where the root reads it,
             # and no more.
-            tofu = children.of("tofu")
             work = Path(tofu[0][0][1].removeprefix("-chdir="))
             scratch = work.parents[1]
             assert work == scratch / jev.FLEET_CONFIG.parent
@@ -226,7 +265,7 @@ def test_apply() -> None:
             assert (scratch / fleet.SETTINGS).read_bytes() == (ROOT / fleet.SETTINGS).read_bytes()
             assert (work / "main.tf").read_bytes() == (root / jev.FLEET_CONFIG).read_bytes()
             assert (scratch / fleet.FLEET).read_bytes() == (root / fleet.FLEET).read_bytes()
-            assert tofu[0][0][3:] == ["-input=false", "-no-color", "-lock=true", *jev.root_backend_config(backend.gets[0])]
+            assert tofu[0][0][3:] == ["-input=false", "-no-color", "-lock=true", *jev.root_backend_config(backend.gets[1])]
             assert tofu[1][0][3:] == ["-input=false", "-auto-approve", "-no-color", "-lock=true"]
             assert tofu[2][0][3:] == ["-json", "credentials"]
             zone = ingress.zone_of(ingress.declared(root)[1])
@@ -236,7 +275,7 @@ def test_apply() -> None:
                     "TF_VAR_zone", "TF_VAR_service_token_duration", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
                 # Its own key name on the shared passphrase; the zone is the one the declared names share.
                 assert env["TF_ENCRYPTION"] == jev.encryption_config("kf", VALUES["VERSA_STATE_PASSPHRASE"])
-                assert env["CLOUDFLARE_API_TOKEN"] == VALUES["VERSA_CLOUDFLARE_API_TOKEN"]
+                assert env["CLOUDFLARE_API_TOKEN"] == APPLY_TOKEN
                 assert (env["TF_VAR_account_id"], env["TF_VAR_zone_id"], env["TF_VAR_zone"],
                         env["TF_VAR_service_token_duration"]) == (
                     VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"], zone,
@@ -273,20 +312,30 @@ def test_apply() -> None:
 
 def test_red() -> None:
     # Every refusal names its stage, stops the backend it started, publishes nothing and changes nothing in the tree.
-    head = ["ls-remote", "init", "apply", "output"]
+    took = ["init", "output"]
+    head = [*took, "ls-remote", "init", "apply", "output"]
     swapped = {**ISSUED, "probe0.user": {**ISSUED["probe0.user"], "tunnel_token": ISSUED["probe0"]["tunnel_token"]}}
     absent = {**ISSUED, "probe1": {**ISSUED["probe1"], "tunnel_token": None}}
     cases = (
         ({"VERSA_STATE_PASSPHRASE": "z" * 64}, Children(), Backend(), "gate", []),
-        ({"VERSA_CLOUDFLARE_API_TOKEN": "two words"}, Children(), Backend(), "gate", []),
+        # The apply's token is the token root's state's: a state that holds none, one without its value, one that is
+        # not a token or one issued for another declaration stops before the fleet root's own state is touched.
+        ({}, Children(token={}), Backend(), "token", took),
+        ({}, Children(token=held(None)), Backend(), "token", took),
+        ({}, Children(token=held("two words")), Backend(), "token", took),
+        ({}, Children(token=held(declared=list(jev.FLEET_TOKEN_DECLARED)[:-1])), Backend(), "token", took),
+        ({}, Children(token=held(declared=[*jev.FLEET_TOKEN_DECLARED, "Zone Write@com.cloudflare.api.account.zone"])),
+         Backend(), "token", took),
+        ({}, Children(fail="output", fail_at=1), Backend(), "token_output", took),
         ({"CLOUDFLARE_ZONE_ID": "not-a-zone"}, Children(), Backend(), "gate", []),
         ({jev.ROOT_STATE_GIT_TOKEN: ""}, Children(), Backend(), "gate", []),
-        ({}, Children(state_ref=128), Backend(), "state_ref", ["ls-remote"]),
-        ({}, Children(state_ref=2, fail="push"), Backend(), "state_ref", ["ls-remote", "commit-tree", "push"]),
-        ({}, Children(), Backend((500, b"")), "backend", ["ls-remote"]),
-        ({}, Children(fail="init"), Backend(), "init", head[:2]),
+        ({}, Children(state_ref=128), Backend(), "state_ref", [*took, "ls-remote"]),
+        ({}, Children(state_ref=2, fail="push"), Backend(), "state_ref", [*took, "ls-remote", "commit-tree", "push"]),
+        ({}, Children(), Backend((500, b"")), "token_backend", []),
+        ({}, Children(fail="init"), Backend(), "token_init", took[:1]),
+        ({}, Children(fail="init", fail_at=2), Backend(), "init", head[:4]),
         # A held lock (or any apply failure) refuses; nothing is unlocked or retried.
-        ({}, Children(fail="apply"), Backend(), "apply", head[:3]),
+        ({}, Children(fail="apply"), Backend(), "apply", head[:5]),
         # The output is one entry per row: an id without a row, or a row without an entry, is refused before any seal.
         ({}, Children({**ISSUED, "probe9": ISSUED["probe0"]}), Backend(), "output", head),
         ({}, Children({key: value for key, value in ISSUED.items() if key != "probe1"}), Backend(), "output", head),
@@ -314,7 +363,7 @@ def test_red() -> None:
         pushes = [argv for argv, _, _ in children.of("git", "push") if argv[-1].endswith(fleet.SEALED_REF)]
         assert stage == "publish" and steps[-1] == "push" or not pushes, f"a refusal at {stage} published"
     # A missing input is named with its closed reason, before any child.
-    for name in ("VERSA_CLOUDFLARE_API_TOKEN", "VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID",
+    for name in ("VERSA_STATE_PASSPHRASE", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_ZONE_ID",
                  "VERSA_SERVICE_TOKEN_DURATION"):
         root, children, backend = fresh_root(ROWS), Children(), Backend()
         values = {key: value for key, value in VALUES.items() if key != name}
@@ -342,9 +391,165 @@ def test_red() -> None:
     assert result is None and progress == {"stage": "rows"} and not children.calls and not backend.spawned, progress
     # A Secret's value in a tracked file is refused at gate.
     root, children, backend = fresh_root(ROWS), Children(), Backend()
-    (root / "contracts/note.txt").write_text(VALUES["VERSA_CLOUDFLARE_API_TOKEN"])
+    (root / "contracts/note.txt").write_text(VALUES["VERSA_STATE_PASSPHRASE"])
     result, progress = operate(root, children, backend, VALUES)
     assert result is None and progress["stage"] == "gate" and not children.calls and not backend.spawned, progress
+    # The apply's token in a tracked file is refused where it is taken, before the fleet root's state is touched.
+    root, children, backend = fresh_root(ROWS), Children(), Backend()
+    (root / "contracts/note.txt").write_text(APPLY_TOKEN)
+    result, progress = operate(root, children, backend, VALUES)
+    assert result is None and progress["stage"] == "token" and children.steps() == took, progress
+    # The issuer is not the apply's: a run that is given one does not pass it to any child.
+    root, children, backend = fresh_root(ROWS), Children(), Backend()
+    result, progress = operate(root, children, backend, {**VALUES, jev.FLEET_TOKEN_ISSUER: ISSUER})
+    assert result is not None and result["status"] == "PASS"
+    assert not any(ISSUER in value for _, _, env in children.calls for value in env.values())
+    assert not any(ISSUER in value for _, env in backend.spawned for value in env.values())
+
+
+class Reach:
+    # The token's own verify and the four routes, each answered 200; `refuse` names one route that answers 403.
+    def __init__(self, refuse: str | None = None, status: str = "active") -> None:
+        self.refuse, self.status, self.paths = refuse, status, []
+
+    def __call__(self, method: str, path: str, token: str, body: object) -> tuple[int, object]:
+        assert method == "GET" and body is None and token == APPLY_TOKEN, (method, path)
+        self.paths.append(path)
+        if self.refuse is not None and self.refuse in path:
+            return 403, {"success": False, "errors": [{"code": 9109}]}
+        if path == "/user/tokens/verify":
+            return 200, {"success": True, "result": {"status": self.status}}
+        return 200, {"success": True, "result": []}
+
+
+def operate_token(root: Path, children: Children, backend: Backend, values: dict[str, str],
+                  api: Reach) -> tuple[dict | None, dict[str, str]]:
+    progress: dict[str, str] = {}
+    result = None
+    with fixtures.environment(values):
+        try:
+            result = jev.fleet_token(root, api=api, runner=children, spawn=backend.spawn, local_get=backend.get,
+                                     sleep=lambda _: None, progress=progress)
+        except jev.EnvsError as exc:
+            assert not any(value in str(exc) for value in PRIVATE), "a refusal carries a value"
+    assert not {"import", "destroy", "force-unlock"} & set(children.steps()), children.steps()
+    assert not backend.spawned or backend.stopped, "the loopback backend outlived its operation"
+    if result is not None:
+        assert not any(value in json.dumps(result) for value in PRIVATE)
+    return result, progress
+
+
+def test_token() -> None:
+    # The token's entry, with the issuer placed and without it. Nothing in the tree is written either way.
+    account, zone = VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"]
+    routes = ["/user/tokens/verify", f"/accounts/{account}/cfd_tunnel?per_page=5",
+              f"/accounts/{account}/access/apps?per_page=5", f"/accounts/{account}/access/service_tokens?per_page=5",
+              f"/zones/{zone}/dns_records?per_page=5"]
+    placed, absent = {**VALUES, jev.FLEET_TOKEN_ISSUER: ISSUER}, {**VALUES, jev.FLEET_TOKEN_ISSUER: ""}
+    passed = {"kind": "envs.fleetTokenResult.v1", "status": "PASS", "reach": "PASS", "state_ref": "refs/heads/tofu-state"}
+    # With the issuer: the root is applied on its own state path (created when the ref is missing), the token is read
+    # back, it reaches its routes, and a refresh-only plan answers that the API holds the declared policies.
+    for state_ref in (0, 2):
+        root, children, backend, api = fresh_root(ROWS), Children(state_ref=state_ref), Backend(), Reach()
+        before = snapshot(root)
+        result, progress = operate_token(root, children, backend, placed, api)
+        assert result == {**passed, "token_source": "ISSUED", "issued_permissions": "DECLARATION"}, result
+        assert progress == {"stage": "done"} and snapshot(root) == before, progress
+        assert children.steps() == ["ls-remote", *(["commit-tree", "push"] if state_ref == 2 else []), "init", "apply",
+                                    "output", "plan"], children.steps()
+        assert api.paths == routes, api.paths
+        (argv, env), = backend.spawned
+        assert env[jev.ROOT_STATE_GIT_TOKEN] == REF_TOKEN
+        assert backend.gets[0].endswith("&ref=tofu-state&state=state%2Fdev-fleet-token.json"), backend.gets[0]
+        tofu = children.of("tofu")
+        work = Path(tofu[0][0][1].removeprefix("-chdir="))
+        assert (work / "main.tf").read_bytes() == (root / jev.FLEET_TOKEN_CONFIG).read_bytes()
+        assert tofu[1][0][2:] == ["apply", "-input=false", "-auto-approve", "-no-color", "-lock=true"]
+        assert tofu[2][0][2:] == ["output", "-json"]
+        assert tofu[3][0][2:] == ["plan", "-input=false", "-no-color", "-lock=false", "-refresh=true",
+                                  "-detailed-exitcode"]
+        for _, stdin, env in tofu:
+            # The issuer reaches the OpenTofu children under the provider's name; the state has its own key name.
+            assert stdin is None and set(env) - AMBIENT == {
+                "PATH", "HOME", "CLOUDFLARE_API_TOKEN", "TF_ENCRYPTION", "TF_VAR_account_id", "TF_VAR_zone_id",
+                "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
+            assert env["CLOUDFLARE_API_TOKEN"] == ISSUER and env["TF_VAR_account_id"] == account
+            assert env["TF_VAR_zone_id"] == zone
+            assert env["TF_ENCRYPTION"] == jev.encryption_config("kt", VALUES["VERSA_STATE_PASSPHRASE"])
+        assert all("CLOUDFLARE_API_TOKEN" not in env for _, _, env in children.of("git"))
+    # A state that keeps the token but lost its value is finished by replacing the token, once.
+    root, backend, api = fresh_root(ROWS), Backend(), Reach()
+    children = Children(token=[held(None), held()])
+    result, progress = operate_token(root, children, backend, placed, api)
+    assert result == {**passed, "token_source": "REPLACED", "issued_permissions": "DECLARATION"}, result
+    applies = [argv[2:] for argv, _, _ in children.of("tofu", "apply")]
+    assert applies == [["apply", "-input=false", "-auto-approve", "-no-color", "-lock=true"],
+                       ["apply", "-input=false", "-auto-approve", "-no-color", "-lock=true",
+                        f"-replace={jev.FLEET_TOKEN_RESOURCE}"]], applies
+    # Without the issuer: nothing is applied and nothing is planned. The state's token is taken as it is, and proved.
+    root, children, backend, api = fresh_root(ROWS), Children(), Backend(), Reach()
+    before = snapshot(root)
+    result, progress = operate_token(root, children, backend, absent, api)
+    assert result == {**passed, "token_source": "STATE", "issued_permissions": "NOT_READ"}, result
+    assert children.steps() == ["ls-remote", "init", "output"] and api.paths == routes and snapshot(root) == before
+    for _, stdin, env in children.of("tofu"):
+        assert set(env) - AMBIENT == {"PATH", "HOME", "TF_ENCRYPTION", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
+    # The refusals: each names its stage and, where only the issuer can make it right, the issuer as the missing input.
+    missing = {"input": jev.FLEET_TOKEN_ISSUER, "reason": "missing"}
+    short = held(declared=list(jev.FLEET_TOKEN_DECLARED)[1:])
+    cases = (
+        # No token in the state, one without its value, or one issued for another declaration, and no issuer.
+        (absent, Children(token={}), Reach(), {"stage": "output", **missing}, ["ls-remote", "init", "output"], 0),
+        (absent, Children(token=held(None)), Reach(), {"stage": "output", **missing}, ["ls-remote", "init", "output"], 0),
+        (absent, Children(token=short), Reach(), {"stage": "output", **missing}, ["ls-remote", "init", "output"], 0),
+        # A token the API no longer lets in, or lets in at fewer routes than the apply uses.
+        (absent, Children(), Reach("verify"), {"stage": "cloudflare_verify_http_auth", **missing},
+         ["ls-remote", "init", "output"], 1),
+        (absent, Children(), Reach("dns_records"), {"stage": "cloudflare_dns_http_auth", **missing},
+         ["ls-remote", "init", "output"], 5),
+        (absent, Children(), Reach(status="disabled"), {"stage": "cloudflare_verify_response", **missing},
+         ["ls-remote", "init", "output"], 1),
+        # With the issuer placed, a route that refuses is the declaration's (or the issuer's owner's): no input is named.
+        (placed, Children(), Reach("service_tokens"), {"stage": "cloudflare_service_tokens_http_auth"},
+         ["ls-remote", "init", "apply", "output"], 4),
+        # A token that still has no value after the replace, or a state whose words differ after an apply.
+        (placed, Children(token=[held(None), held(None)]), Reach(), {"stage": "output"},
+         ["ls-remote", "init", "apply", "output", "apply", "output"], 0),
+        (placed, Children(token=short), Reach(), {"stage": "output"}, ["ls-remote", "init", "apply", "output"], 0),
+        # A token whose policies the API no longer matches: the refresh-only plan would change something.
+        (placed, Children(fail="plan"), Reach(), {"stage": "issued_permissions"},
+         ["ls-remote", "init", "apply", "output", "plan"], 5),
+        (placed, Children(fail="apply"), Reach(), {"stage": "apply"}, ["ls-remote", "init", "apply"], 0),
+        ({**VALUES, jev.FLEET_TOKEN_ISSUER: "two words"}, Children(), Reach(),
+         {"stage": "gate", "input": jev.FLEET_TOKEN_ISSUER, "reason": "shape"}, [], 0),
+        ({**absent, "VERSA_STATE_PASSPHRASE": "z" * 64}, Children(), Reach(),
+         {"stage": "gate", "input": "VERSA_STATE_PASSPHRASE", "reason": "shape"}, [], 0),
+    )
+    for values, children, api, expected, steps, asked in cases:
+        root, backend = fresh_root(ROWS), Backend()
+        before = snapshot(root)
+        result, progress = operate_token(root, children, backend, values, api)
+        assert result is None and progress == expected and children.steps() == steps, (expected, progress, children.steps())
+        assert len(api.paths) == asked and snapshot(root) == before, (expected, api.paths)
+    # The issuer or the issued token in a tracked file is refused.
+    for text, values, stage in ((ISSUER, placed, "gate"), (APPLY_TOKEN, absent, "output")):
+        root, children, backend, api = fresh_root(ROWS), Children(), Backend(), Reach()
+        (root / "contracts/note.txt").write_text(text)
+        result, progress = operate_token(root, children, backend, values, api)
+        assert result is None and progress["stage"] == stage and not api.paths, progress
+    # The entry's failure is one closed line.
+    root = fresh_root(ROWS)
+    out, err = io.StringIO(), io.StringIO()
+    saved = os.environ.pop("VERSA_STATE_PASSPHRASE", None)
+    try:
+        with fixtures.environment({key: value for key, value in absent.items() if key != "VERSA_STATE_PASSPHRASE"}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = jev.main(["--root", str(root), "fleet-token"])
+    finally:
+        if saved is not None:
+            os.environ["VERSA_STATE_PASSPHRASE"] = saved
+    assert code == 1 and out.getvalue() == "" \
+        and err.getvalue() == "FLEET_TOKEN=RED: envs at gate: VERSA_STATE_PASSPHRASE missing\n", err.getvalue()
 
 
 def test_contract() -> None:
@@ -358,7 +563,19 @@ def test_contract() -> None:
         "the fleet root asks the Environment for a value the versa root does not already declare"
     assert not any("RECIPIENT" in name for name in names), "the fleet root takes a recipient from the Environment"
     assert plane["state_backend"] == jev.FLEET_STATE_BACKEND and jev.FLEET_STATE_BACKEND["ref"] == versa["state_backend"]["ref"]
-    assert jev.FLEET_ROOT_KEY not in (jev.ROOT_KEY_NAME, jev.ZONE_READ_ROOT_KEY), "two roots share one key name"
+    assert len({jev.FLEET_ROOT_KEY, jev.FLEET_TOKEN_ROOT_KEY, jev.ROOT_KEY_NAME, jev.ZONE_READ_ROOT_KEY}) == 4, \
+        "two roots share one key name"
+    # No Cloudflare token is an Environment value of the fleet: the apply's is issued by the token root, whose plane
+    # declares the issuer (transient) and the same passphrase, on a state path of its own.
+    token_plane = rows[jev.FLEET_TOKEN_PLANE]
+    assert not any("API_TOKEN" in name or "ISSUER" in name for name in names), names
+    assert [(entry["name"], entry["lifecycle"]) for entry in token_plane["required_secrets"]] == [
+        (jev.FLEET_TOKEN_ISSUER, "transient"), ("VERSA_STATE_PASSPHRASE", "persistent")]
+    assert token_plane["state_backend"] == jev.FLEET_TOKEN_STATE_BACKEND and token_plane["target_kind"] == "token_root"
+    assert set(jev.FLEET_TOKEN_INPUTS) == {entry["name"] for group in ("required_secrets", "required_variables")
+                                           for entry in token_plane[group]} - {jev.FLEET_TOKEN_ISSUER}
+    assert jev.FLEET_TOKEN_STATE_BACKEND["state_path"] not in (
+        jev.FLEET_STATE_BACKEND["state_path"], jev.ZONE_READ_STATE_BACKEND["state_path"])
 
     def red(mutate) -> None:
         root = fresh_root([])
@@ -490,6 +707,37 @@ def real(bin_dir: str, keygen_bin: str) -> None:
     print(f"real fleet seals and sealed ref: PASS (git and sops from {bin_dir})")
 
 
+def real_token_root(bin_dir: str) -> None:
+    # The token root under the closure tofu with every network route closed: init and validate, on the provider the
+    # fleet root uses. It is not in a closed plan — its permission groups are a data-source read — and that is asserted
+    # as the negative: with the network closed and both coordinates given, a plan cannot resolve them, which is why the
+    # dispatch applies it online and only while the issuer is placed.
+    tools = {"tofu": os.path.realpath(os.path.join(bin_dir, "tofu"))}
+    assert tools["tofu"].startswith("/nix/store/") and os.access(tools["tofu"], os.X_OK), "not a locked store tool"
+    work = Path(tempfile.mkdtemp(prefix="envs-fleet-token-real-"))
+    root, home = work / "root", work / "home"
+    root.mkdir()
+    home.mkdir(mode=0o700)
+    source = (ROOT / jev.FLEET_TOKEN_CONFIG).read_text(encoding="utf-8")
+    assert source.count('  backend "http" {}\n') == 1 and 'version = "5.21.1"' in source
+    (root / "main.tf").write_text(source.replace('  backend "http" {}\n', ""), encoding="utf-8")
+    closed = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "NO_PROXY": ""}
+    env = jev.clean_env(tools, {**closed, "HOME": str(home), "TF_IN_AUTOMATION": "1", "TF_INPUT": "0"})
+    jev.tofu(tools, root, env, jev.default_runner, "init", "-input=false", "-no-color")
+    jev.tofu(tools, root, env, jev.default_runner, "validate", "-no-color")
+    lock = (root / ".terraform.lock.hcl").read_text(encoding="utf-8")
+    assert 'provider "registry.opentofu.org/cloudflare/cloudflare" {\n  version     = "5.21.1"' in lock, \
+        "the token root's provider is not 5.21.1"
+    try:
+        jev.tofu(tools, root, env, jev.default_runner, "plan", "-input=false", "-no-color", "-refresh=false",
+                 "-lock=false", f"-var=account_id={secrets.token_hex(16)}", f"-var=zone_id={secrets.token_hex(16)}")
+    except jev.EnvsError:
+        pass
+    else:
+        raise AssertionError("the closed plan resolved the API; the exclusion from it would not be needed")
+    print(f"real fleet token root: PASS (tofu from {bin_dir})")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tools")
@@ -500,12 +748,14 @@ def main() -> None:
         jev.validate_contracts(ROOT)
         test_apply()
         test_red()
+        test_token()
         test_contract()
         test_main()
         if args.tools is None:
             print("real fleet seals: NOT RUN (the check workflow runs it with --tools and --age-keygen)")
         else:
             real(args.tools, args.age_keygen)
+            real_token_root(args.tools)
     finally:
         shutil.rmtree(fixtures.STORE, ignore_errors=True)
     print("FLEET_ROOT_TEST=PASS")

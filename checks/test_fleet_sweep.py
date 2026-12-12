@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -204,7 +205,7 @@ def main() -> None:
 
         # The entry: one closed line when an input is missing, and never a value.
         out, err = io.StringIO(), io.StringIO()
-        saved = {name: os.environ.pop(name, None) for name in ("VERSA_CLOUDFLARE_API_TOKEN", *jev.VERSA_INGRESS_COORDINATES)}
+        saved = {name: os.environ.pop(name, None) for name in ("VERSA_STATE_PASSPHRASE", *jev.VERSA_INGRESS_COORDINATES)}
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = jev.main(["--root", str(ROOT), "fleet-sweep", "--output", str(work / "receipt.json")])
@@ -213,15 +214,56 @@ def main() -> None:
         assert code == 1 and out.getvalue() == "" and err.getvalue() == "FLEET_SWEEP=RED: envs at inputs\n", err.getvalue()
         assert not (work / "receipt.json").exists()
         # The entry with a stand-in: the receipt is written and printed, and a run that must stop the caller returns 1.
-        values = {"VERSA_CLOUDFLARE_API_TOKEN": TOKEN, "CLOUDFLARE_ACCOUNT_ID": COORDINATES["account"],
-                  "CLOUDFLARE_ZONE_ID": COORDINATES["zone"]}
+        # Its token is no input: it is the one the token root's state holds, read by `init` and `output` through a
+        # loopback state child that alone gets the ref's principal.
+        principal = "ref-" + secrets.token_urlsafe(24)
+        values = {"VERSA_STATE_PASSPHRASE": secrets.token_hex(32), jev.ROOT_STATE_GIT_TOKEN: principal,
+                  "CLOUDFLARE_ACCOUNT_ID": COORDINATES["account"], "CLOUDFLARE_ZONE_ID": COORDINATES["zone"]}
+        tools = {"tofu": "/nix/store/stand-in/bin/tofu", "terraform_backend_git": "/nix/store/stand-in/bin/backend"}
+        state = {"token": TOKEN, "declared": list(jev.FLEET_TOKEN_DECLARED)}
+        ran, spawned = [], []
+
+        def runner(argv, input_data, env):
+            ran.append((list(argv), dict(env)))
+            assert argv[0] == tools["tofu"] and principal not in env.values() and "CLOUDFLARE_API_TOKEN" not in env
+            body = json.dumps({"fleet_apply": {"sensitive": True, "value": state}}).encode() if argv[2] == "output" else b""
+            return subprocess.CompletedProcess(argv, 0, stdout=body, stderr=b"")
+
+        class Process:
+            def poll(self):
+                return None
+
+            def terminate(self):
+                spawned.append("stopped")
+
+            def wait(self, timeout=None):
+                return 0
+
+            kill = terminate
+
+        def spawn(argv, env):
+            assert argv[0] == tools["terraform_backend_git"] and env[jev.ROOT_STATE_GIT_TOKEN] == principal
+            spawned.append("started")
+            return Process()
+
+        seams = {"runner": runner, "spawn": spawn, "local_get": lambda url: (200, b"state"), "sleep": lambda _: None}
+        jev.toolchain = lambda root, environ=None: tools
         names = read.declared(ROOT)[1]
         suffix = read.zone_of(names)
         for limit, status in ((0, "REPORTED"), (1, "OVER_LIMIT"), (2, "SWEPT")):
             zone = Zone([app(name) for name in names] + [app("g6i3." + suffix)],
                         [record(name) for name in names] + [record("g6i3." + suffix), record(suffix)])
-            assert jev.fleet_sweep(ROOT, api=zone.api, limit=limit, environ=values)["status"] == status
+            assert jev.fleet_sweep(ROOT, api=zone.api, limit=limit, environ=values, **seams)["status"] == status
             assert jev.sweep_code({"status": status}) == (0 if status in sweep.DONE else 1)
+        assert [argv[2] for argv, _ in ran] == ["init", "output"] * 3 and spawned == ["started", "stopped"] * 3, (ran, spawned)
+        # A state whose token was issued for another declaration, or that holds none, stops the sweep before any read.
+        for bad in ({**state, "declared": state["declared"][:-1]}, {**state, "token": None}):
+            state_now, state = state, bad
+            zone = Zone([app(name) for name in names], [record(name) for name in names])
+            progress: dict[str, str] = {}
+            refused(lambda: jev.fleet_sweep(ROOT, api=zone.api, limit=2, environ=values, progress=progress, **seams), "")
+            assert progress["stage"] == "token" and zone.removed() == [], progress
+            state = state_now
     finally:
         shutil.rmtree(work)
     print("FLEET_SWEEP_TEST=PASS")

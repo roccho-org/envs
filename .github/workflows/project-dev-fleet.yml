@@ -74,13 +74,26 @@ jobs:
       - name: Record effect toolchain identity
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" toolchain'
 
+      # The apply's Cloudflare token is no Environment value: `providers/dev-fleet-token` declares it and this step
+      # issues it while the issuer is placed, into that root's encrypted state and nowhere else. Without the issuer the
+      # step plans nothing and proves the token the state holds (it answers, and reaches each route the apply and the
+      # sweep use); a state with no token for this declaration stops here and names the issuer. This is the only step
+      # that maps the issuer: the steps after it take the token from the state.
+      - name: Issue or prove the fleet's apply token
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}
+          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" fleet-token'
+
       # Standard OpenTofu applies the fleet root on its encrypted, locked GitHub-ref state; its sensitive credentials
       # output stays in memory, is sealed row by row and leaves only as the sealed ref's next commit. Only the loopback
-      # state child gets the workflow token; a failure prints a closed kind, stage and refused input name only.
+      # state children get the workflow token; a failure prints a closed kind, stage and refused input name only.
       - name: Apply the fleet root and publish one seal per row
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
           VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
@@ -89,10 +102,12 @@ jobs:
 
       # The zone's entrances are the ones this revision declares: what no root and no row declares is removed here, by
       # the ingress read's own answer and within the sweep's limit (at the limit 0 the set is reported and nothing is
-      # removed). It holds the apply's token and the two coordinates, and not the workflow token: it writes no ref.
+      # removed). It takes the apply's token as the apply does, from the token root's state, so it holds the passphrase
+      # and the workflow token for the loopback state child alone: it writes no ref.
       - name: Sweep the entrances no root declares
         env:
-          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" fleet-sweep --output "$RUNNER_TEMP/fleet-sweep.json"'
