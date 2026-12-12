@@ -429,9 +429,9 @@ try {
     Refused { Invoke-Join 'probe0' $false $base $root $true } 'list is not readable' 'a row whose key is not a key'
     Check ((Get-Marked $serverMark).Process.Id -eq $serving) 'a list that is not readable stopped the server'
     # Retired: the row is gone from the list, and -Run stops the server too.
-    $server = (Get-Marked $serverMark).Process
+    $serverProcess = (Get-Marked $serverMark).Process
     Set-Site $listFile ''
-    Check ((Invoke-Join 'probe0' $false $base $root $true).State -ceq 'row' -and $server.HasExited -and -not (Test-Path -LiteralPath $serverMark)) 'a retired terminal kept its server'
+    Check ((Invoke-Join 'probe0' $false $base $root $true).State -ceq 'row' -and $serverProcess.HasExited -and -not (Test-Path -LiteralPath $serverMark)) 'a retired terminal kept its server'
     Set-Site $settingsFile $real
     Set-Site $listFile ($offer.Row + "`n")
     foreach ($file in @(Get-ChildItem -LiteralPath $dir -File)) {
