@@ -493,7 +493,19 @@ try {
     try {
         $second = Invoke-Join 'probe0' $false $base $root $true $true
         Check ($second.State -ceq 'busy' -and [IO.File]::ReadAllText((Join-Path $dir 'last')) -ceq $last) 'a second run did not stay out'
+        # Without -Run too: a terminal that has its keys is worked on by one run at a time.
+        Check ((Invoke-Join 'probe0' $false $base $root $false $false).State -ceq 'busy') 'a run without -Run did not stay out'
     } finally { $lock.Dispose() }
+    Check (-not (Test-Path -LiteralPath (Join-Path $dir 'lock'))) 'the lock outlived its run'
+    # A failure the join has no word for leaves its kind as the last word, and never its message.
+    $original = ${function:Get-FleetText}
+    $script:asked = 0
+    function Get-FleetText([string]$Url) { $script:asked++; if ($script:asked -ge 2) { throw [IO.IOException]::new('a word with a path C:\nowhere') }; return (& $original $Url) }
+    $unnamed = $false
+    try { $null = Invoke-Join 'probe0' $false $base $root $true $false } catch [InvalidOperationException] { } catch { $unnamed = $true }
+    ${function:Get-FleetText} = $original
+    $last = [IO.File]::ReadAllText((Join-Path $dir 'last'))
+    Check ($unnamed -and $last -cmatch '^[0-9TZ:-]{20} failed IOException\n$') "the last word of an unnamed failure: $last"
     Set-Site $joinFile $joinText
     # The task's plan: this terminal's name, the kept join with -Run and nothing sealed, no window.
     $taskPlan = Get-TaskPlan (Read-Settings $real) $dir 'probe0'

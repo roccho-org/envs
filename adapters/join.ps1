@@ -488,7 +488,8 @@ function Get-TaskPlan($Settings, [string]$Dir, [string]$Identity) {
 # The kept join is the newest one this terminal takes. One that is not there or is refused does not stop a terminal
 # that already has one: the run goes on with the join it is, and says so. Only a terminal with none stops.
 function Update-Join([string]$Base, [string]$Dir) {
-    try { $null = Save-Join $Base $Dir } catch [InvalidOperationException] {
+    try { $null = Save-Join $Base $Dir } catch {
+        # Whatever kept it from being taken -- refused, not there, or its file held by another.
         if (-not (Test-Path -LiteralPath (Join-Path $Dir 'join.ps1') -PathType Leaf)) { throw }
         $script:JoinWarn = 'a newer join was not taken'
     }
@@ -529,6 +530,10 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
     } catch [InvalidOperationException], [TimeoutException] {
         $word = 'stopped ' + $_.Exception.Message
         throw
+    } catch {
+        # A failure the join has no word for: its kind is kept, never its message.
+        $word = 'failed ' + $_.Exception.GetType().Name
+        throw
     } finally {
         if ($AndRun -and $null -ne $script:JoinLock -and $null -ne $word) {
             try { [IO.File]::WriteAllText((Join-Path $script:JoinDir 'last'), ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') + ' ' + $word + "`n"), (New-Object Text.UTF8Encoding($false))) } catch { }
@@ -538,7 +543,8 @@ function Invoke-Join([string]$Identity, [bool]$AsPlace, [string]$Base, [string]$
 }
 
 function Enter-Run([string]$Dir) {
-    try { $script:JoinLock = [IO.File]::Open((Join-Path $Dir 'lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch [IO.IOException] { return $false }
+    # The lock is a file that exists only while a run holds it.
+    try { $script:JoinLock = New-Object IO.FileStream((Join-Path $Dir 'lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose) } catch [IO.IOException] { return $false }
     $script:JoinDir = $Dir
     return $true
 }
@@ -562,7 +568,8 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
     }
     $fresh = -not (Test-Path -LiteralPath $dir)
     $busy = @{ State = 'busy'; Row = $null; Note = 'another run of this join is at work here; nothing changed' }
-    if ($AndRun -and $have.Count -eq 3) {
+    # A terminal that has its keys is worked on by one run at a time, with -Run or without.
+    if ($have.Count -eq 3) {
         if (-not (Enter-Run $dir)) { return $busy }
         # The newest join first, before anything else of this run can fail: a join that is broken further on still
         # takes its successor.
