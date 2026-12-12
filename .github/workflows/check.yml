@@ -1301,3 +1301,25 @@ jobs:
             exit 1
           fi
           echo "artifact built from another commit: RED"
+
+  # The one name a branch rule asks for: every other job of this workflow ended, and none failed or was cancelled. A
+  # job this event does not run is skipped, and passes here.
+  gate:
+    needs: [repository, join-windows, join-nixos, placement-artifact, placement-author, placement-windows, placement-rent, placement-publish, toolchain, effect-shape, clean-start]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: No job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "results: $RESULTS"
+          test -n "$RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
