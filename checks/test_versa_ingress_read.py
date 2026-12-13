@@ -12,7 +12,9 @@ import os
 import secrets
 import shutil
 import tempfile
+from copy import deepcopy
 from pathlib import Path
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("envs_versa_ingress", ROOT / "adapters/versa_ingress_read.py")
@@ -96,6 +98,108 @@ def temporary_root(files: dict[str, str]) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     return root
+
+
+def test_daily_bindings() -> None:
+    audit = jev.source_module('ingress_audit')
+    apps, grants, routes = audit.expected(ROOT, read.fleet_module())
+    assert sorted(apps) == read.declared(ROOT)[1]
+    assert [host.split('.')[0] for host, (_, policy, _) in apps.items() if policy == 'versa-ssh'] == [
+        'versa-ssh', 'ssh-relay', 'rent-oci', 'rent-sandbox']
+    assert grants['versa-ssh'] == {'muse'} and grants['versa-base'] is None
+    assert routes['versa'][2][2] == 'http://127.0.0.1:7824'
+    marker = secrets.token_hex(18)
+    tokens = {name: {'id': str(uuid4()), 'name': name, 'expires_at': '2099-01-01T00:00:00Z', 'client_id': marker}
+              for names in grants.values() for name in names or ()}
+    policies = {name: {'id': str(uuid4()), 'name': name, 'decision': 'non_identity' if members else 'allow',
+                       'include': [{'service_token': {'token_id': tokens[m]['id']}} for m in members] if members
+                       else [{'email': {'email': marker}}]} for name, members in grants.items()}
+    tunnels = {name: {'id': str(uuid4()), 'name': name} for name in routes}
+    world = {'apps': [], 'dns': [], 'policies': list(policies.values()), 'service_tokens': list(tokens.values()),
+             'cfd_tunnel': list(tunnels.values()), 'configs': {}}
+    for host, (name, policy, target) in apps.items():
+        world['apps'].append({**app(host), 'name': name, 'aud': marker, 'policies': [{'id': policies[policy]['id']}]})
+        world['dns'].append({**record(host, 'CNAME', tunnels[target]['id'] + read.TUNNEL_SUFFIX), 'proxied': True})
+    for name, rules in routes.items():
+        ingress = [{'hostname': host, 'path': path, 'service': origin} for host, path, origin in rules]
+        if name == 'versa':
+            ingress[2]['originRequest'] = {'access': {'required': True, 'teamName': 'roccho', 'audTag': [marker]}}
+        world['configs'][tunnels[name]['id']] = ingress
+    calls = []
+
+    def probe(change=None, denied=None, enabled=True):
+        data = deepcopy(world)
+        if change:
+            change(data)
+        calls.clear()
+
+        def api(method, path, token, body):
+            assert method == 'GET' and body is None and token == TOKEN
+            calls.append(path)
+            parts = path.split('?')[0].split('/')
+            kind = parts[-1]
+            if kind == denied:
+                return 403, {'error': marker}
+            if kind == 'configurations':
+                return 200, {'success': True, 'result': {'config': {'ingress': data['configs'][parts[-2]]}}}
+            return suite(data['dns' if kind == 'dns_records' else kind])
+
+        value = jev.versa_ingress_drift(ROOT, api=api, bindings=enabled)
+        dumped = json.dumps(value)
+        for secret in (marker, TOKEN, ACCOUNT, ZONE, *(t['id'] for t in (*tokens.values(), *policies.values(), *tunnels.values()))):
+            assert secret not in dumped
+        return value
+
+    assert 'bindings' not in probe(enabled=False) and len(calls) == 2
+    ok = probe()
+    assert ok['status'] == 'GREEN' and ok['bindings']['credential_continuity'] == 'UNKNOWN', ok
+    assert len(calls) == 5 + len(routes)
+    for scope in ('policies', 'service_tokens', 'cfd_tunnel', 'configurations'):
+        result = probe(denied=scope)
+        assert result['status'] == 'UNKNOWN' and result['name_status'] == 'GREEN' and result['bindings']['unknown'], result
+    def excess(data):
+        data['policies'][0].pop('decision')
+        data['policies'][0]['include'].append({'service_token': {'token_id': marker}})
+
+    partial = probe(excess, 'service_tokens')
+    assert partial['status'] == 'RED' and partial['bindings']['unknown'] and 'grant:versa-ssh' in partial['bindings']['differences']
+    # The deadline expires immediately after policies. Their extra rule remains visible.
+    timed = deepcopy(world)
+    excess(timed)
+    def only_policies(method, path, token, body):
+        assert method == 'GET' and '/access/policies?' in path and body is None
+        return suite(timed['policies'])
+
+    limited = audit.check(read, ROOT, only_policies, COORDINATES, TOKEN,
+                          {'access_apps': timed['apps'], 'dns': timed['dns']}, ok,
+                          clock=iter([0, 1, 121, 122]).__next__)
+    assert 'budget' in limited['unknown'] and 'grant:versa-ssh' in limited['differences']
+    assert 'grant:versa-ssh:decision' in limited['unknown'] and limited['status'] == 'RED'
+    with tempfile.TemporaryDirectory() as work:
+        tmp = Path(work)
+        for name in audit.ROOTS:
+            relative = Path('providers') / f'dev-{name}-cloudflare'
+            shutil.copytree(ROOT / relative, tmp / relative)
+        (tmp / relative / 'unexpected.tf').touch()
+        assert audit.check(read, tmp, only_policies, COORDINATES, TOKEN, {}, ok)['unknown'] == ['declaration']
+    for change in (lambda d: d['service_tokens'][0].pop('expires_at'),
+                   lambda d: d['policies'][0]['include'][0]['service_token'].clear(),
+                   lambda d: d['service_tokens'].append(d['service_tokens'][0]),
+                   lambda d: d['apps'][0].pop('policies')):
+        result = probe(change)
+        assert result['status'] == 'UNKNOWN' and not result['bindings']['differences'], result
+    for change in (lambda d: d['apps'][0]['policies'][0].update(id=marker),
+                   lambda d: d['apps'][0].update(destinations=[{'type': 'public', 'uri': marker}]),
+                   lambda d: d['policies'][0].update(decision='bypass'),
+                   lambda d: d['service_tokens'][0].update(id=marker),
+                   lambda d: d['service_tokens'][0].update(expires_at='2000-01-01T00:00:00Z'),
+                   lambda d: d['dns'][0].update(content=marker + read.TUNNEL_SUFFIX),
+                   lambda d: d['configs'][tunnels['versa']['id']].reverse(),
+                   lambda d: d['configs'][tunnels['versa']['id']][0].update(path='/unexpected'),
+                   lambda d: d['configs'][tunnels['versa']['id']][1].update(service=marker),
+                   lambda d: d['configs'][tunnels['versa']['id']][2]['originRequest']['access'].update(required=False)):
+        result = probe(change)
+        assert result['status'] == 'RED' and result['name_status'] == 'GREEN' and result['bindings']['differences'], result
 
 
 def main() -> None:
@@ -499,6 +603,7 @@ def main() -> None:
     previous = {name: os.environ.get(name) for name in slots}
     os.environ.update(dict(zip(slots, (ACCOUNT, ZONE, TOKEN))))
     try:
+        test_daily_bindings()
         progress = {}
         value = jev.versa_ingress_drift(ROOT, api=stand_in([app(name) for name in names],
                                                           [*[tunnel(name) for name in names]]),

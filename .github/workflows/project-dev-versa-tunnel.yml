@@ -299,7 +299,7 @@ jobs:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
-        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-ingress-drift --gate --output "$RUNNER_TEMP/versa-ingress.json"'
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-ingress-drift --gate --bindings --output "$RUNNER_TEMP/versa-ingress.json"'
 
       - name: Keep the closed ingress receipt
         if: always()

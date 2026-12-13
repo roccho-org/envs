@@ -61,7 +61,7 @@ Api = Callable[[str, str, str, Any], "tuple[int, Any]"]
 
 # A refusal's stage is `<scope>_<reason>`, both from these closed sets: the run's line and the receipt carry the pair and
 # nothing about what was read. A reason is never a value, a name, a part of either or a length.
-SCOPES = ("declaration", "token", "access_apps", "dns")
+SCOPES = ("declaration", "token", "access_apps", "dns", "policies", "service_tokens", "tunnels")
 REASONS = ("http_auth", "http_not_found", "http_rate", "http_other", "response", "page_shape", "moving", "bound",
            "row", "shape", "locals", "derivation", "missing", "zone")
 
@@ -349,8 +349,8 @@ def refused_receipt(missing: list[str], reason: str) -> dict[str, Any]:
 
 
 def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
-         progress: dict[str, str] | None = None) -> dict[str, Any]:
-    """The whole read: both declarations, the two inventories, and the receipt that compares them."""
+         progress: dict[str, str] | None = None, *, audit=None) -> dict[str, Any]:
+    """The name read; only the scheduled caller supplies a read-only binding audit."""
     state = {} if progress is None else progress
     # The token is the read's one credential and no route's business, so it is checked once, before either GET.
     if not (isinstance(token, str) and token.isascii() and token.isprintable() and token != ""):
@@ -388,6 +388,14 @@ def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
         raise refused(state, "declaration", "row", "the fleet's rows are not a declaration") from exc
     value = receipt(declared_names, applications, records, states, zone, joined)
     value["declared"]["sources"] = sources
+    if audit is not None:
+        state["stage"] = "bindings"
+        bindings = audit(inventories, value)
+        value["bindings"] = bindings
+        value["name_status"] = value["status"]
+        if value["status"] == "GREEN":
+            value["status"] = bindings["status"]
+        value["not_read"][0] = "credential continuity, email membership and end-to-end reachability are not proved"
     state["stage"] = "complete"
     return value
 

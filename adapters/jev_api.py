@@ -3567,7 +3567,8 @@ def versa_ingress_token(root: Path, tools: Mapping[str, str], inputs: Mapping[st
     return token
 
 
-def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: dict[str, str] | None = None):
+def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: dict[str, str] | None = None,
+                        bindings: bool = False):
     # Only the three slots this read takes, each one the versa plane declares; no new secret and no state passphrase.
     progress = {} if progress is None else progress
     progress["stage"] = "contracts"
@@ -3593,8 +3594,13 @@ def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: 
     progress["stage"] = "read"
     module = source_module("versa_ingress_read")
     try:
-        return module.read(root, default_api if api is None else api, {"account": account, "zone": zone}, token,
-                           progress)
+        get = default_api if api is None else api
+        coordinates = {"account": account, "zone": zone}
+
+        def audit(inventories, receipt):
+            return source_module("ingress_audit").check(module, root, get, coordinates, token, inventories, receipt)
+
+        return module.read(root, get, coordinates, token, progress, audit=audit if bindings else None)
     except module.IngressError as exc:
         # Its refusals name a route and a closed reason; the stage recorded above says which read stopped where.
         raise EnvsError(str(exc)) from None
@@ -3693,6 +3699,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # The daily read stops on a difference; the read beside an apply records it and goes on (that apply is the change
     # the difference needs). The caller says which it is.
     ingress_parser.add_argument("--gate", action="store_true")
+    ingress_parser.add_argument("--bindings", action="store_true")
     sub.add_parser("linode-read-probe")
     project_parser = sub.add_parser("project")
     project_parser.add_argument("--target", choices=("jev-api", WORKER_GO_BINDING), default="jev-api")
@@ -3843,7 +3850,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             module = source_module("versa_ingress_read")
             progress = {}
             try:
-                result = versa_ingress_drift(root, progress=progress)
+                result = versa_ingress_drift(root, progress=progress, bindings=args.bindings)
             except Exception as exc:
                 missing_now = versa_ingress_missing(root)
                 reason = "inputs" if missing_now else progress.get("stage", "contracts")
@@ -3857,6 +3864,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.output is not None:
                 args.output.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print(json.dumps(result, indent=2, sort_keys=True))
+            if result["status"] == "UNKNOWN":
+                print("VERSA_INGRESS_DRIFT=UNKNOWN", file=sys.stderr)
+                return 1
             if result["status"] == "RED":
                 print("VERSA_INGRESS_DRIFT=DIFFERS" + ("" if args.gate else " (the caller records it)"),
                       file=sys.stderr)
