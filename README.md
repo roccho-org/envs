@@ -709,11 +709,21 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
    + dev.rent-tunnel, dev.rent-client and dev.rent-root ACTIVE → ciphertext handoff PR
 ```
 
-- The same workflow's second job, `drift`, is the ingress read (R1): read-only, and on the daily schedule alone (the
-  apply job runs the same read after its apply; see below). It reads the account's Access applications and the zone's DNS records
+- Only scheduled `drift` adds `--bindings`. Post-apply, issuance and sweep keep the two-inventory name read.
+  The extra GETs never feed the sweep. Reuse the applications and DNS to compare managed Access policy and service
+  token references by ID, expiry, proxied CNAME targets, ordered tunnel ingress (path and origin), and the HTTP
+  origin's Access audience. Only declared names, expiry timestamps, counts and closed reasons are added. Stop
+  starting extra requests after 120 seconds. Unrelated objects are counted, not adopted or removed.
+- `name_status` preserves the base verdict. `bindings.differences` and `bindings.unknown` are independent. Known
+  differences stay RED even with incomplete evidence. Otherwise missing permission, incomplete pages, ambiguous
+  identity or an unreviewed root give UNKNOWN and a nonzero exit. GREEN is **not** evidence of credential continuity,
+  ownership, email membership or end-to-end access. Review the projection when updating the three root digests;
+  fleet rows and origin ports remain dynamic. The existing read token declares DNS and Apps/Policies Read only.
+  Service token and tunnel metadata can be UNKNOWN until separately authorized. Never substitute the apply token.
+- The base ingress read (R1) reads the account's Access applications and the zone's DNS records
   with the Environment's existing token (no new Secret, and the passphrase is not mapped), takes an entrance to be a name
   with a self-hosted Access application or a record that is a CNAME to a tunnel, and compares both directions with the
-  root's `locals`, the block the records and the rent applications are derived from. Every other record of the zone —
+  roots' `locals` and the fleet declarations. Every other record of the zone —
   whatever its type, and whatever its name: `_dmarc`, `x._domainkey`, MX, SRV, a wildcard, an uppercase or trailing-dot
   spelling — is not an entrance, is not compared, and is not a reason to refuse; a self-hosted application's host is the
   name (a path is not part of it), and a wildcard or underscore name that carries an entrance is compared as the world
@@ -730,10 +740,10 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   this read holds it to the zone; a tunnel's ingress is not read, since a name in one place has nothing to be compared
   against in a config. The run places are **after the apply** (one step at the end of the apply job, so a difference it
   leaves is RED in the run that made it, while neither the apply nor the handoff waits on it) and **daily** (the
-  read-only job, `schedule` only). Nothing reads the zone before an apply: a name-changing apply always starts from a
+  read-only job, `schedule` only, with the additional binding comparison). Nothing reads the zone before an apply: a name-changing apply always starts from a
   world that differs from its declaration, so a gate in front of it would stop the one change that clears the
   difference (the stage that drops `local.rent.oci` could never run). Both runs pass `--gate`, so a difference is RED.
-- The receipt is written **in every case**, and its `status` says which: `GREEN` (no difference), `RED` (the difference's
+- The base receipt is written **in every case**, and its `status` says which: `GREEN` (no difference), `RED` (the difference's
   lines) or `REFUSED` — the read could not be made, and the names of what it lacks are there (`missing`, with a closed
   `reason` such as `access_apps_http_auth`), never their values. A reason is `<scope>_<reason>` from two closed sets
   (`declaration`, `token`, `access_apps`, `dns`; `http_auth`, `http_not_found`, `http_rate`, `http_other`, `response`,

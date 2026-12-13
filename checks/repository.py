@@ -41,6 +41,7 @@ REQUIRED_FILES = {
     "adapters/place.ps1",
     "adapters/rent-receive.sh",
     "adapters/versa_ingress_read.py",
+    "adapters/ingress_audit.py",
     "checks/repository.py",
     "checks/test_jev_api.py",
     "checks/test_calendar_pages.py",
@@ -1257,8 +1258,9 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             "the ingress read runs the checkout, the provided artifact, its identity and the read, and keeps its receipt")
     # The daily job holds one read and it is the gate: with nothing being applied, a difference is RED.
     daily_step = drift.split(f"  - name: {INGRESS_DAILY}\n")[1].split("      - name: ")[0]
-    require(f"        {INGRESS_RUN}" in daily_step,
-            "the daily read stops on a difference (--gate)")
+    daily_run = INGRESS_RUN.replace("--gate", "--gate --bindings")
+    require(f"        {daily_run}" in daily_step and versa.count("--bindings") == 1,
+            "only the daily read checks bindings and stops on differences or unknowns")
     # It writes nothing and reaches no apply, ref, PR or handoff step: its own words carry no command, output or cache.
     drift_rest = drift.replace(canonical, "")
     require(canonical in drift and not any(token in drift_rest for token in (
