@@ -302,7 +302,6 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
     return @{
         What        = 'ssh server'
         Port        = [int]$Settings.origins.$FleetServerWord.$FleetSystem
-        Client      = (Find-Tool (Get-Binary $Settings 'openssh' $Dir) 'ssh.exe')
         Exe         = (Find-Tool (Get-Binary $Settings 'openssh' $Dir) 'sshd.exe')
         Arguments   = ('-D -e -f "' + $config_file + '"')
         Environment = @{}
@@ -412,19 +411,6 @@ function Invoke-Enter([string]$Identity, [string]$Place, [string[]]$Rest, [strin
     }
     if ((& $holds) -ceq $before) { return $code }
     return [int](& $Start (Get-EnterPlan $Identity $Place $Rest $From))
-}
-
-# The second gate, tried by the terminal itself: its own key, under the login its row names, enters its own server from
-# its own loopback as this user. It tells whether another terminal of the list could; it changes nothing.
-function Test-Entry($Plan, [string]$Dir, [string]$Login) {
-    if ($Login -cnotmatch $FleetLogin) { return $false }
-    $known = Join-Path $Dir 'known_self'
-    $answer = ''
-    try {
-        $null = Set-Kept $known ('[127.0.0.1]:' + $Plan.Port + ' ' + (Read-PublicKey ($Plan.HostKey + '.pub')) + "`n")
-        $answer = Invoke-Tool $Plan.Client ('-F none -i "' + (Join-Path $Dir 'enter') + '" -p ' + $Plan.Port + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=10 -l "' + $Login + '" 127.0.0.1 whoami') @{} 20000
-    } catch { return $false }
-    return $answer.Trim() -ieq [Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
 
 # What -Run starts for a row that offers an entrance: the pinned connector, arguments that hold nothing sealed, and the
@@ -842,8 +828,6 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
     $said = 'the connector of this terminal is ' + $state.Replace('started', 'started and running')
     if ($null -ne $server) {
         $said += '; its ssh server is ' + $server.Replace('started', 'started and running')
-        # Told, never acted on: an entrance is not closed for one failed try.
-        if (Test-Entry $serverPlan $dir $mine.login) { $said += '; entered' } else { $said += '; not entered (its own key under its row''s login does not enter here)' }
     }
     if ($server -ceq 'started') { $state = 'started' }
     return @{ State = $state; Row = $null; Note = $said }

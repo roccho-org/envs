@@ -217,9 +217,8 @@ is taken only if it is plain text that parses, reads the fleet at the same addre
 refused does not stop a terminal that has a join. A kept join takes its successor before it reads the settings, so a
 key added to the settings or to a row is merged in the same commit as the join that knows it, and every terminal
 follows within a few runs. A row that offers an entrance names the account it is entered under (`login`: the account
-the join ran as, a local one, public like the rest of the row; a key of the list under any other name is refused), and each run
-tries that entrance itself, from its own loopback with its own key, and says `entered` or `not entered` in its last
-word. A join kept in a directory the settings no longer name stops and changes nothing. So what reaches this branch reaches every terminal: the branch is to
+the join ran as, a local one, public like the rest of the row; a key of the list under any other name is refused).
+A join kept in a directory the settings no longer name stops and changes nothing. So what reaches this branch reaches every terminal: the branch is to
 be protected (pull request, green `check`, no force push).
 
 #### Bootstrap a Windows SSH destination
@@ -248,7 +247,8 @@ be protected (pull request, green `check`, no force push).
    ```
 
    Check the destination's actual hostname. Run the command again to verify a new connection and a successful
-   remote operation. This tests the named route, not a LAN alias.
+   remote operation. This tests the named route, not a LAN alias. It is the only check of a new entrance: the
+   destination does not try its own.
 
 The kept Windows join follows `proposals`: merging a join change can update existing clients on their next runs
 without a fleet apply. The separate dispatch above is for changes to the declared fleet.
