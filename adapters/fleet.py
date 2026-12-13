@@ -152,6 +152,8 @@ def row_of(value: Any, number: int) -> dict[str, Any]:
     require(isinstance(entrances, list) and all(isinstance(item, str) for item in entrances)
             and entrances == sorted(set(entrances)) and set(entrances) <= set(ENTRANCES),
             f"{where}: entrances are not a sorted subset of {list(ENTRANCES)}")
+    require(all(len(label(value["id"], word).encode("ascii")) <= 63 for word in entrances),
+            f"{where}: derived DNS label exceeds 63 bytes")
     entered = entrances != []
     require((HOST_KEY in value) == entered, f"{where}: host_key is declared exactly by a row that offers an entrance")
     require((LOGIN in value) == entered, f"{where}: login is declared exactly by a row that offers an entrance")
