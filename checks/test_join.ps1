@@ -146,12 +146,37 @@ try {
     foreach ($name in $FleetTools) { $null = Get-Binary (Read-Settings $real) $name $spare }
     Check (-not (Test-Path -LiteralPath $cut) -and @(Get-ChildItem -LiteralPath $spare -Recurse -File -Filter 'ssh-keygen.exe').Count -eq 1) 'a cut unpacking was kept'
 
+    # Bootstrap a place with no keys. Capture the task plan, then simulate its -Run calls against the same site.
+    # Do not register a live task for this fixture. Registration itself is tested separately below.
+    & {
+        $homeRoot = Join-Path $work 'bootstrap'
+        $placeDir = Join-Path $homeRoot $decided.join.dir
+        $null = New-Item -ItemType Directory -Path $homeRoot
+        Copy-Item -LiteralPath $spare -Destination $placeDir -Recurse
+        $capture = @{}
+        function Set-Task($Plan) { $capture.Plan = $Plan }
+        $start = Invoke-Join 'probe2' $true $base $homeRoot $true $true
+        $place = ConvertFrom-Json $start.Row
+        Check ($start.State -ceq 'row' -and $place.id -ceq 'probe2' -and $place.entrances -ccontains 'ssh') 'no initial place row'
+        Check ($capture.Plan.Arguments.EndsWith('-File "' + (Join-Path $placeDir 'join.ps1') + '" probe2 -Run')) 'unexpected bootstrap task'
+        Check ($start.Note -cmatch 'task retries while you are logged on' -and $start.Note -cnotmatch 'Run this join again') 'manual retry requested despite task'
+        $retry = Invoke-Join 'probe2' $false $base $homeRoot $true $true $placeDir
+        $pending = ConvertFrom-Json $retry.Row
+        Check ($retry.State -ceq 'row' -and $pending.id -ceq $place.id -and $pending.recipient -ceq $place.recipient -and $pending.ssh_key -ceq $place.ssh_key) 'retry changed the pending identity'
+        Check ($pending.entrances.Count -eq 0) 'a retry without -Place proposed an entrance'
+        # Approval uses the original -Place output, not the retry's client-only row.
+        Set-Site $listFile ($start.Row + "`n")
+        $approved = Invoke-Join 'probe2' $false $base $homeRoot $true $true $placeDir
+        Check ($approved.State -ceq 'awaited' -and $null -eq $approved.Row) 'retry did not accept the original place row before sealing'
+        Set-Site $listFile ''
+    }
+
     # No key: the tools, the three keys, and the row. Again: the same bytes, and nothing here changes. The directory
     # is there before the join and open to whoever its parent is open to: the join makes it this user's alone before a
     # key exists.
     $null = New-Item -ItemType Directory -Path $dir
     $first = Invoke-Probe 'probe0' $false
-    Check ($first.State -ceq 'row') 'the first run is not the row'
+    Check ($first.State -ceq 'row' -and $first.Note -cmatch 'Run this join again') 'the first run without a task needs a manual retry'
     Check ($first.Row -cmatch '^\{"id":"probe0","kind":"envs\.fleet\.v1","os":"windows","entrances":\[\],"recipient":"age1[02-9ac-hj-np-z]{58}","ssh_key":"ssh-ed25519 [0-9A-Za-z+/]{68}"\}$') "the client row: $($first.Row)"
     foreach ($name in 'identity.age', 'enter', 'enter.pub', 'host', 'host.pub') { Check (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf) "no $name" }
     Check (@(Get-ChildItem -LiteralPath $root).Count -eq 1) 'the join wrote outside its directory'

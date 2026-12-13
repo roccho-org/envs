@@ -775,8 +775,10 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
         # The server looks the row's name up among this terminal's own accounts: an account of a domain is not one.
         if ($offered.Count -gt 0 -and (Test-Foreign ([Environment]::UserDomainName) ([Environment]::MachineName))) { Stop-Join 'this account is not one of this terminal''s own; join as a local account' }
         if ($offered.Count -gt 0 -and $login -cnotmatch $FleetLogin) { Stop-Join 'the name of this account cannot be written in a row; join as an account whose name is letters, digits, dot, hyphen or underscore' }
+        $nextStep = if ($AndTask) { 'The task retries while you are logged on; no manual rerun is needed' }
+                    else { 'Run this join again after the row is merged and applied' }
         return @{ State = 'row'; Row = (Format-Row $Identity $offered $recipient $enterKey $knownAs $login)
-                  Note = 'this is the row of this terminal: add it to the fleet''s list. Run this join again after the row is merged and applied (the list is read through a cache: allow a few minutes)' }
+                  Note = 'this is the row of this terminal: add it to the fleet''s list. ' + $nextStep + ' (the list is read through a cache: allow a few minutes)' }
     }
     $names = @($mine.PSObject.Properties | ForEach-Object { $_.Name })
     $entered = @($mine.entrances).Count -gt 0
