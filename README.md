@@ -222,6 +222,37 @@ tries that entrance itself, from its own loopback with its own key, and says `en
 word. A join kept in a directory the settings no longer name stops and changes nothing. So what reaches this branch reaches every terminal: the branch is to
 be protected (pull request, green `check`, no force push).
 
+#### Bootstrap a Windows SSH destination
+
+1. On the new terminal, from a trusted checkout of `envs`, as its local user (not elevated), run once:
+
+   ```powershell
+   .\adapters\join.ps1 newhost -Place -Run
+   ```
+
+   Replace `newhost` with the agreed fleet ID. No prior SSH session or manual key installation is needed. Keep the
+   **initial public JSON row** from stdout. Verify the ID, login, public keys and `ssh` entrance against that
+   terminal over a trusted channel. Never transfer its private keys. A retry without `-Place` before approval
+   prints a client-only row; do not substitute that row for the destination. For a client only, omit `-Place`.
+2. From the development terminal, review the public row in `contracts/fleet.jsonl` by PR. After merge, the
+   authorized operator dispatches `project-dev-fleet` on `proposals` with `expected_source_sha` set to the reviewed
+   branch tip. One dispatch covers all rows. Review the sweep scope first: the apply can remove undeclared entrances.
+3. With `-Run`, the task retries while that user is logged on. Allow for the cache and task interval; no manual
+   rerun is needed. Without `-Run`, rerun the join manually with `-Run` to start the destination. A printed row
+   or a pending seal is not proof of access.
+4. Wait for the approved Windows client to pick up the new list and its own seal. From its kept join directory
+   (`join.dir` in the fleet settings, under `%LOCALAPPDATA%`), substitute the client ID and destination ID:
+
+   ```powershell
+   .\join.ps1 myclient -Enter newhost hostname
+   ```
+
+   Check the destination's actual hostname. Run the command again to verify a new connection and a successful
+   remote operation. This tests the named route, not a LAN alias.
+
+The kept Windows join follows `proposals`: merging a join change can update existing clients on their next runs
+without a fleet apply. The separate dispatch above is for changes to the declared fleet.
+
 Adding a terminal:
 
 ```mermaid
