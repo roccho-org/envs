@@ -519,7 +519,7 @@ function Start-OutOfSight($Plan) {
     if (-not ('EnvsFleetSight' -as [type])) {
         try {
             Add-Type -TypeDefinition @'
-using System; using System.ComponentModel; using System.Runtime.InteropServices;
+using System; using System.ComponentModel; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text;
 public static class EnvsFleetSight {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup { public int cb; public string reserved; public string desktop; public string title; public int x, y, width, height, columns, rows, fill, flags; public short show, reserved2; public IntPtr reserved3, input, output, error; }
     [StructLayout(LayoutKind.Sequential)] struct Info { public IntPtr process, thread; public int id, threadId; }
@@ -529,13 +529,19 @@ public static class EnvsFleetSight {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFile(string name, uint access, uint share, ref Inherited security, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcess(string application, string command, IntPtr processSecurity, IntPtr threadSecurity, bool inherit, uint flags, IntPtr environment, string directory, ref Startup startup, out Info info);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint code);
+    [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int length, out int needed);
+    public static string Station() { StringBuilder name = new StringBuilder(256); int needed; GetUserObjectInformation(GetProcessWindowStation(), 2, name, 512, out needed); return name.ToString(); }
     static IntPtr Open(string name, uint access, uint disposition) {
         Inherited security = new Inherited(); security.length = Marshal.SizeOf(security); security.inherit = true;
         IntPtr handle = CreateFile(name, access, 7, ref security, disposition, 0x80, IntPtr.Zero);
         if (handle == new IntPtr(-1)) { throw new Win32Exception(); }
         return handle;
     }
-    public static int Start(string exe, string command, string desktop, string output, string error) {
+    // Started suspended, so the process is held (its handle and start time) before it can run and end.
+    public static Process Start(string exe, string command, string desktop, string output, string error) {
         IntPtr place = CreateDesktop(desktop, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
         if (place == IntPtr.Zero) { throw new Win32Exception(); }
         IntPtr input = IntPtr.Zero, said = IntPtr.Zero, told = IntPtr.Zero;
@@ -546,9 +552,13 @@ public static class EnvsFleetSight {
             Startup startup = new Startup(); startup.cb = Marshal.SizeOf(startup); startup.desktop = desktop; startup.flags = 0x101; startup.show = 0;
             startup.input = input; startup.output = said; startup.error = told;
             Info info;
-            if (!CreateProcess(exe, command, IntPtr.Zero, IntPtr.Zero, true, 0x10, IntPtr.Zero, null, ref startup, out info)) { throw new Win32Exception(); }
+            if (!CreateProcess(exe, command, IntPtr.Zero, IntPtr.Zero, true, 0x14, IntPtr.Zero, null, ref startup, out info)) { throw new Win32Exception(); }
+            Process held = null;
+            try { held = Process.GetProcessById(info.id); IntPtr own = held.Handle; DateTime began = held.StartTime; }
+            catch { TerminateProcess(info.process, 1); CloseHandle(info.thread); CloseHandle(info.process); throw; }
+            ResumeThread(info.thread);
             CloseHandle(info.thread); CloseHandle(info.process);
-            return info.id;
+            return held;
         } finally {
             foreach (IntPtr handle in new IntPtr[] { input, said, told }) { if (handle != IntPtr.Zero) { CloseHandle(handle); } }
             CloseDesktop(place);
@@ -558,10 +568,10 @@ public static class EnvsFleetSight {
 '@
         } catch { Stop-Join 'this terminal cannot start its server out of sight' }
     }
-    $id = 0
-    try { $id = [EnvsFleetSight]::Start($Plan.Exe, ('"' + $Plan.Exe + '" ' + $Plan.Arguments), $Plan.Desktop, $Plan.Out, $Plan.Log) } catch { $id = 0 }
-    if ($id -le 0) { Stop-Join 'this terminal cannot start its server out of sight' }
-    try { return (Get-Process -Id $id -ErrorAction Stop) } catch { Stop-Join ('the ' + $Plan.What + ' of this terminal did not stay up; what it said is in this terminal''s directory') }
+    $child = $null
+    try { $child = [EnvsFleetSight]::Start($Plan.Exe, ('"' + $Plan.Exe + '" ' + $Plan.Arguments), $Plan.Desktop, $Plan.Out, $Plan.Log) } catch { $child = $null }
+    if ($null -eq $child) { Stop-Join 'this terminal cannot start its server out of sight' }
+    return $child
 }
 
 # Whether the running server was started out of sight: the plan's sight file holds the very mark of the process it was
