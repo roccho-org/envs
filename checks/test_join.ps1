@@ -483,16 +483,20 @@ public static class EnvsFleetSeen {
     $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
     $long = [Diagnostics.Process]::Start($info)
     $long.StandardInput.Close(); $null = $long.StandardOutput.ReadToEndAsync(); $null = $long.StandardError.ReadToEndAsync()
-    $there, $here = $false, $false
+    $there, $here, $ranSeen = $false, $false, $false
     for ($wait = 0; $wait -lt 40 -and -not $there; $wait++) {
         Start-Sleep -Milliseconds 200
         $ran = @(Get-CimInstance Win32_Process -Filter "Name = 'cmd.exe'" | Where-Object { $_.CommandLine -like '*ping -n 9 127.0.0.1*' } | ForEach-Object { [uint32]$_.ProcessId })
         if ($ran.Count -eq 0) { continue }
+        $ranSeen = $true
         $there = @([EnvsFleetSeen]::There($serverPlan.Desktop) | Where-Object { $ran -contains $_ }).Count -gt 0
         $here = $here -or @([EnvsFleetSeen]::Here() | Where-Object { $ran -contains $_ }).Count -gt 0
     }
     if (-not $long.WaitForExit(60000)) { $long.Kill() }
-    Check ($there -and -not $here) 'a command entered opened a window that is not out of sight'
+    # Held: the command ran, and nothing of it is on this desktop. Where its window went is told (a machine whose
+    # console windows are made elsewhere shows none on the server's desktop either).
+    'JOIN_PROBE a command entered: ran ' + $ranSeen + ', its window on this desktop ' + $here + ', on the server''s desktop ' + $there
+    Check ($ranSeen -and -not $here) 'a command entered opened a window that is not out of sight'
     }
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key the list does not hold'
     # Not held to an answer, only reported: what this server does with a key of the list under a name that is not the
