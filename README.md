@@ -211,7 +211,14 @@ entrances). It prints the row and from then on keeps itself: a copy of the join 
 of that user's run it at every logon and every five minutes, so the merged row, the published seal, a changed list, a
 changed pin and a newer join reach the terminal without a hand. The tip of this branch is every terminal's join within
 about ten minutes. The task is unelevated and holds no password, so a terminal's entrance exists while its user is
-logged on. The ssh entrance is a shell: no file subsystem is configured. One run is at work in a terminal's directory
+logged on. The ssh entrance is a shell: no file subsystem is configured. Its server is started on a desktop of the terminal's
+session that is never shown, so what an entry runs opens no window on the screen (a program with a window started from
+afar stays there, out of reach of whoever sits at the terminal); a server started before this is started again once,
+which can cut whoever is in at that moment. Where a terminal cannot start it so, it is started as before, its
+last word says what an entry runs is seen on the screen, and the next start tries again. A join run elevated (by hand,
+in an administrator's PowerShell) starts a server whose entries show their commands on the screen even so: its last
+word says so, and it is left running: stop it by hand (an administrator's shell, or logging off) and run the join
+again, not elevated. One run is at work in a terminal's directory
 at a time, and its last word (the moment, the state, the note; nothing sealed) is the file `last` there. A newer join
 is taken only if it is plain text that parses, reads the fleet at the same address and can keep itself; one that is
 refused does not stop a terminal that has a join. A kept join takes its successor before it reads the settings, so a
