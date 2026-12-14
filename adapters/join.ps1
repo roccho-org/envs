@@ -587,11 +587,12 @@ function Test-Sight($Plan) {
     if (-not ((Test-Path -LiteralPath $Plan.Sight -PathType Leaf) -and (Test-Path -LiteralPath $Plan.Mark -PathType Leaf))) { return $false }
     $mark = [IO.File]::ReadAllText($Plan.Mark)
     $sight = [IO.File]::ReadAllText($Plan.Sight)
-    return ($sight -ceq ($mark + "`nunseen")) -or ($sight -ceq ($mark + "`nplain")) -or ((Test-Raised) -and $sight -ceq ($mark + "`nraised"))
+    return ($sight -ceq ($mark + "`nunseen")) -or ($sight -ceq ($mark + "`nplain")) -or ($sight -ceq ($mark + "`nraised"))
 }
 
 # Whether this join runs elevated. An elevated server's entries show their commands on the screen even out of sight
-# (seen on an elevated runner): such a server is said to be seen, and a run that is not elevated starts it again.
+# (seen on an elevated runner): such a server is said to be seen. It is left as it is: a run that is not elevated
+# could not stop it.
 function Test-Raised { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 
 # Whether the running server is one that could not be started out of sight: what an entry runs is seen on this screen.
