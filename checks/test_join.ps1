@@ -448,6 +448,46 @@ try {
     Wait-Port $sshPort
     $serving = (Get-Marked $serverMark).Process.Id
     Entered (Join-Path $dir 'enter') $sshPort 'a key of the list did not enter as this user'
+    # The server runs out of sight: its sight holds its own mark, and an entry is in its log.
+    Check ((Test-Sight $serverPlan) -and [IO.File]::ReadAllText($serverPlan.Sight) -ceq [IO.File]::ReadAllText($serverMark)) 'the server was not marked as out of sight'
+    Check (@(Select-String -LiteralPath $serverPlan.Log -Pattern 'Accepted publickey').Count -ge 1) 'the server''s log does not hold an entry'
+    # A command entered runs on the server's desktop: its window is there, and none of it is on this one.
+    Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class EnvsFleetSeen {
+    delegate bool Each(IntPtr window, IntPtr value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr OpenDesktop(string name, int flags, bool inherit, uint access);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll")] static extern bool EnumDesktopWindows(IntPtr desktop, Each each, IntPtr value);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr value);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
+    static uint[] Owners(string name) {
+        List<uint> owners = new List<uint>();
+        Each each = delegate(IntPtr window, IntPtr value) { uint id; GetWindowThreadProcessId(window, out id); owners.Add(id); return true; };
+        if (name == null) { EnumWindows(each, IntPtr.Zero); return owners.ToArray(); }
+        IntPtr desktop = OpenDesktop(name, 0, false, 0x41);
+        if (desktop == IntPtr.Zero) { return owners.ToArray(); }
+        try { EnumDesktopWindows(desktop, each, IntPtr.Zero); } finally { CloseDesktop(desktop); }
+        return owners.ToArray();
+    }
+    public static uint[] Here() { return Owners(null); }
+    public static uint[] There(string name) { return Owners(name); }
+}
+'@
+    $info = New-Object Diagnostics.ProcessStartInfo($ssh, ('-F none -i "' + (Join-Path $dir 'enter') + '" -p ' + $sshPort + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=20 -l "' + [Environment]::UserName + '" 127.0.0.1 "ping -n 9 127.0.0.1"'))
+    $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
+    $long = [Diagnostics.Process]::Start($info)
+    $long.StandardInput.Close(); $null = $long.StandardOutput.ReadToEndAsync(); $null = $long.StandardError.ReadToEndAsync()
+    $there, $here = $false, $false
+    for ($wait = 0; $wait -lt 40 -and -not $there; $wait++) {
+        Start-Sleep -Milliseconds 200
+        $ran = @(Get-CimInstance Win32_Process -Filter "Name = 'cmd.exe'" | Where-Object { $_.CommandLine -like '*ping -n 9 127.0.0.1*' } | ForEach-Object { [uint32]$_.ProcessId })
+        if ($ran.Count -eq 0) { continue }
+        $there = @([EnvsFleetSeen]::There($serverPlan.Desktop) | Where-Object { $ran -contains $_ }).Count -gt 0
+        $here = $here -or @([EnvsFleetSeen]::Here() | Where-Object { $ran -contains $_ }).Count -gt 0
+    }
+    if (-not $long.WaitForExit(60000)) { $long.Kill() }
+    Check ($there -and -not $here) 'a command entered opened a window that is not out of sight'
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key the list does not hold'
     # Not held to an answer, only reported: what this server does with a key of the list under a name that is not the
     # user it runs as. (This runner is elevated; a terminal's own run is what decides.)
@@ -459,6 +499,12 @@ try {
         if ($other -ceq 'nosuchname0') { Check ($how -cne 'entered as the user the server runs as') 'a key of the list under a name that is no account entered as this user' }
     }
     Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a running server was started again'
+    # A server not started out of sight (a join before this one started it) is started again once, then left running.
+    [IO.File]::Delete($serverPlan.Sight)
+    Check ((Start-Server $serverPlan 3000) -ceq 'started' -and (Get-Marked $serverMark).Process.Id -ne $serving) 'a server not out of sight was left running'
+    Wait-Port $sshPort
+    $serving = (Get-Marked $serverMark).Process.Id
+    Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a server out of sight was started again'
     Check ((Test-Foreign 'CORP' 'PC1') -and -not (Test-Foreign 'pc1' 'PC1')) 'an account of a domain is not told from a local one'
     # The list grows and shrinks: the keys are replaced whole and the server is not touched.
     $grown = Get-ServerPlan (Read-Settings (Get-Live $sshPort)) $dir @($shape.ssh_key, $strangerPub)

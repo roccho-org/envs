@@ -308,6 +308,8 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
         Log         = (Join-Path $Dir 'server.log')
         Out         = (Join-Path $Dir 'server.out')
         Mark        = (Join-Path $Dir 'server.mark')
+        Desktop     = 'unseen'
+        Sight       = (Join-Path $Dir 'server.sight')
         Config      = $config_file
         ConfigText  = (($config -join "`n") + "`n")
         Keys        = (Join-Path $Dir 'authorized_keys')
@@ -511,6 +513,65 @@ function Assert-Unspoken($Plan) {
     Stop-Join 'what this join started here wrote down what was sealed; it is stopped and what it wrote is deleted'
 }
 
+# The server's commands run out of sight: it is started on a desktop of this session that is never shown, and what it
+# starts for an entry opens its windows there, none on the screen. Its words go to the plan's files and it reads nothing.
+function Start-OutOfSight($Plan) {
+    if (-not ('EnvsFleetSight' -as [type])) {
+        try {
+            Add-Type -TypeDefinition @'
+using System; using System.ComponentModel; using System.Runtime.InteropServices;
+public static class EnvsFleetSight {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup { public int cb; public string reserved; public string desktop; public string title; public int x, y, width, height, columns, rows, fill, flags; public short show, reserved2; public IntPtr reserved3, input, output, error; }
+    [StructLayout(LayoutKind.Sequential)] struct Info { public IntPtr process, thread; public int id, threadId; }
+    [StructLayout(LayoutKind.Sequential)] struct Inherited { public int length; public IntPtr descriptor; public bool inherit; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFile(string name, uint access, uint share, ref Inherited security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcess(string application, string command, IntPtr processSecurity, IntPtr threadSecurity, bool inherit, uint flags, IntPtr environment, string directory, ref Startup startup, out Info info);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    static IntPtr Open(string name, uint access, uint disposition) {
+        Inherited security = new Inherited(); security.length = Marshal.SizeOf(security); security.inherit = true;
+        IntPtr handle = CreateFile(name, access, 7, ref security, disposition, 0x80, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) { throw new Win32Exception(); }
+        return handle;
+    }
+    public static int Start(string exe, string command, string desktop, string output, string error) {
+        IntPtr place = CreateDesktop(desktop, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+        if (place == IntPtr.Zero) { throw new Win32Exception(); }
+        IntPtr input = IntPtr.Zero, said = IntPtr.Zero, told = IntPtr.Zero;
+        try {
+            input = Open("NUL", 0x80000000, 3);
+            said = Open(output, 0x40000000, 2);
+            told = Open(error, 0x40000000, 2);
+            Startup startup = new Startup(); startup.cb = Marshal.SizeOf(startup); startup.desktop = desktop; startup.flags = 0x101; startup.show = 0;
+            startup.input = input; startup.output = said; startup.error = told;
+            Info info;
+            if (!CreateProcess(exe, command, IntPtr.Zero, IntPtr.Zero, true, 0x10, IntPtr.Zero, null, ref startup, out info)) { throw new Win32Exception(); }
+            CloseHandle(info.thread); CloseHandle(info.process);
+            return info.id;
+        } finally {
+            foreach (IntPtr handle in new IntPtr[] { input, said, told }) { if (handle != IntPtr.Zero) { CloseHandle(handle); } }
+            CloseDesktop(place);
+        }
+    }
+}
+'@
+        } catch { Stop-Join 'this terminal cannot start its server out of sight' }
+    }
+    $id = 0
+    try { $id = [EnvsFleetSight]::Start($Plan.Exe, ('"' + $Plan.Exe + '" ' + $Plan.Arguments), $Plan.Desktop, $Plan.Out, $Plan.Log) } catch { $id = 0 }
+    if ($id -le 0) { Stop-Join 'this terminal cannot start its server out of sight' }
+    try { return (Get-Process -Id $id -ErrorAction Stop) } catch { Stop-Join ('the ' + $Plan.What + ' of this terminal did not stay up; what it said is in this terminal''s directory') }
+}
+
+# Whether the running server was started out of sight: the plan's sight file holds the very mark of the process it was
+# written for, so one from another start (or from a join that did not know it) is never believed.
+function Test-Sight($Plan) {
+    if (-not $Plan.Desktop) { return $true }
+    if (-not ((Test-Path -LiteralPath $Plan.Sight -PathType Leaf) -and (Test-Path -LiteralPath $Plan.Mark -PathType Leaf))) { return $false }
+    return [IO.File]::ReadAllText($Plan.Sight) -ceq [IO.File]::ReadAllText($Plan.Mark)
+}
+
 # Makes the plan's connector the one running. It is left running when the join ends, so it is not started through
 # Invoke-Tool: its output goes to this terminal's directory (the last start's, and the one before it), and what the
 # plan adds to its environment is in this process's environment only for the moment of the start.
@@ -518,7 +579,7 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
     # Whatever is running or was: what it wrote is held to the plan first, before any of it is kept as the old log.
     Assert-Unspoken $Plan
     $marked = Get-Marked $Plan.Mark
-    if ($null -ne $marked -and (Test-SameFile $marked.Path $Plan.Exe)) { return 'running' }
+    if ($null -ne $marked -and (Test-SameFile $marked.Path $Plan.Exe) -and (Test-Sight $Plan)) { return 'running' }
     $null = Stop-Connector $Plan.Mark
     if (Test-Path -LiteralPath $Plan.Log -PathType Leaf) { Move-Item -LiteralPath $Plan.Log -Destination ($Plan.Log + '.old') -Force }
     $saved = @{}
@@ -527,7 +588,8 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
             $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, $Plan.Environment[$name], 'Process')
         }
-        $child = Start-Process -FilePath $Plan.Exe -ArgumentList $Plan.Arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $Plan.Out -RedirectStandardError $Plan.Log
+        if ($Plan.Desktop) { $child = Start-OutOfSight $Plan }
+        else { $child = Start-Process -FilePath $Plan.Exe -ArgumentList $Plan.Arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $Plan.Out -RedirectStandardError $Plan.Log }
     } finally {
         foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
     }
@@ -536,7 +598,9 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
     $began = $null
     try {
         $began = $child.StartTime.ToFileTimeUtc().ToString()
-        [IO.File]::WriteAllText($Plan.Mark, ($child.Id.ToString() + "`n" + $began + "`n" + [IO.Path]::GetFullPath($Plan.Exe)), (New-Object Text.UTF8Encoding($false)))
+        $markText = $child.Id.ToString() + "`n" + $began + "`n" + [IO.Path]::GetFullPath($Plan.Exe)
+        [IO.File]::WriteAllText($Plan.Mark, $markText, (New-Object Text.UTF8Encoding($false)))
+        if ($Plan.Desktop) { [IO.File]::WriteAllText($Plan.Sight, $markText, (New-Object Text.UTF8Encoding($false))) }
     } catch { $began = $null }
     if ($null -eq $began) {
         try { $child.Kill(); $null = $child.WaitForExit(10000) } catch { }
