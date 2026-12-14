@@ -524,7 +524,9 @@ public static class EnvsFleetSight {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup { public int cb; public string reserved; public string desktop; public string title; public int x, y, width, height, columns, rows, fill, flags; public short show, reserved2; public IntPtr reserved3, input, output, error; }
     [StructLayout(LayoutKind.Sequential)] struct Info { public IntPtr process, thread; public int id, threadId; }
     [StructLayout(LayoutKind.Sequential)] struct Inherited { public int length; public IntPtr descriptor; public bool inherit; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktopEx(string name, IntPtr device, IntPtr mode, int flags, uint access, ref Inherited security, uint heap, IntPtr reserved);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string text, uint revision, out IntPtr descriptor, IntPtr size);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFile(string name, uint access, uint share, ref Inherited security, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcess(string application, string command, IntPtr processSecurity, IntPtr threadSecurity, bool inherit, uint flags, IntPtr environment, string directory, ref Startup startup, out Info info);
@@ -542,7 +544,13 @@ public static class EnvsFleetSight {
     }
     // Started suspended, so the process is held (its handle and start time) before it can run and end.
     public static Process Start(string exe, string command, string desktop, string output, string error) {
-        IntPtr place = CreateDesktop(desktop, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
+        // The desktop is this user's alone, said so in its own right, with a heap of its own.
+        IntPtr descriptor;
+        string user = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;" + user + ")", 1, out descriptor, IntPtr.Zero)) { throw new Win32Exception(); }
+        Inherited guarded = new Inherited(); guarded.length = Marshal.SizeOf(guarded); guarded.descriptor = descriptor; guarded.inherit = false;
+        IntPtr place;
+        try { place = CreateDesktopEx(desktop, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, ref guarded, 4096, IntPtr.Zero); } finally { LocalFree(descriptor); }
         if (place == IntPtr.Zero) { throw new Win32Exception(); }
         IntPtr input = IntPtr.Zero, said = IntPtr.Zero, told = IntPtr.Zero;
         try {

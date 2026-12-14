@@ -311,7 +311,7 @@ try {
     # (A connector that reaches its Tunnel is first seen on a real terminal: that takes a real token.)
     # (probe, to be removed) what a start out of sight does on this runner
     $probe = @{ What = 'probe'; Exe = (Find-Tool (Get-Binary (Read-Settings $real) 'openssh' $dir) 'sshd.exe'); Arguments = '-V'; Desktop = 'unseen'; Out = (Join-Path $work 'probe.out'); Log = (Join-Path $work 'probe.log') }
-    try { $held = Start-OutOfSight $probe; $null = $held.WaitForExit(15000); 'JOIN_PROBE out of sight: station ' + [EnvsFleetSight]::Station() + ' exit ' + $held.ExitCode + ' said ' + (([IO.File]::ReadAllText($probe.Log)) -replace '\s+', ' ').Trim() } catch { 'JOIN_PROBE out of sight: ' + $_.Exception.Message }
+    try { $held = Start-OutOfSight $probe; $null = $held.WaitForExit(15000); 'JOIN_PROBE out of sight: session ' + [Diagnostics.Process]::GetCurrentProcess().SessionId + ' station ' + [EnvsFleetSight]::Station() + ' exit ' + $held.ExitCode + ' said ' + (([IO.File]::ReadAllText($probe.Log)) -replace '\s+', ' ').Trim() } catch { 'JOIN_PROBE out of sight: ' + $_.Exception.Message }
     $plain = Start-Process -FilePath $probe.Exe -ArgumentList '-V' -WindowStyle Hidden -PassThru -Wait -RedirectStandardError (Join-Path $work 'plain.log')
     'JOIN_PROBE plain: exit ' + $plain.ExitCode
     Refused { Invoke-Join 'probe0' $false $base $root $true } 'did not stay up' 'a connector that does not stay up'
