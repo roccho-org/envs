@@ -34,7 +34,7 @@
 #
 # Everything this join reads from the fleet it reads over HTTPS from the one address below. The values the fleet has
 # decided (the entrance words, the sealed ref and its suffix, the tools and their digests, this join's directory) are
-# contracts/fleet-settings.json's and are written nowhere in this file. -Place is for the first run alone: it asks for
+# contracts/fleet-settings.jsonl's and are written nowhere in this file. -Place is for the first run alone: it asks for
 # the row of a terminal that offers the fleet's entrances. Once a row exists, the row decides.
 #
 # -Enter <place> [command] is the kept join's: it enters a place of the list from what this terminal's directory holds
@@ -780,7 +780,7 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
     }
 
     # 1. The settings, before anything is created.
-    $text = Get-FleetText ($Base + 'contracts/fleet-settings.json')
+    $text = Get-FleetText ($Base + 'contracts/fleet-settings.jsonl')
     if ($null -eq $text) { Stop-Join 'the fleet''s settings are not there; nothing changed' }
     $settings = Read-Settings $text
     $words = @($settings.origins.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object)

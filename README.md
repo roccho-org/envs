@@ -171,17 +171,20 @@ THIRD_PARTY_NOTICES.md
 - `contracts/bindings.jsonl` — application and capability bindings
 - `contracts/targets.jsonl` — desired target meaning only
 - `contracts/fleet.jsonl` — the terminals that join: one row of public values each, read only through `adapters/fleet.py`; adding a terminal is adding one row
-- `contracts/fleet-grants.json` — **offline proposal, not enforcement**. An operator adds or removes a directed edge
-  such as `{"from":"versa","to":"g6i3","via":"ssh"}` in this array. Run `python3 -I adapters/fleet.py` to list the
+- `contracts/fleet-grants.jsonl` — **offline proposal, not enforcement**. An operator adds or removes one directed edge
+  per line, e.g. `{"from":"versa","to":"g6i3","via":"ssh"}`. The triple is the key. Run `python3 -I adapters/fleet.py` to list the
   proposed clients per entrance, and `python3 checks/test_fleet.py` to check the projection. Host rows cannot grant
   access. Resolve `from` to both the terminal's Access token resource key and its SSH public key. Only declared
-  targets offering that entrance qualify. No implicit self, reverse or transitive edges. `[]` proposes no access;
+  targets offering that entrance qualify. No implicit self, reverse or transitive edges. An empty file proposes no access;
   missing or invalid input is an error. Remove dangling edges with the retiring host. Review host/key replacement
   as a change of identity even if the ID stays the same. Never treat an empty list as permission to unprotect an app.
   **Today** the fleet root and Windows join still admit all fleet members. This preview changes neither. Before
   cutover verify the operator-approved matrix, including self access, both enforcement layers and recovery. Existing
   non-fleet roots are outside this preview, not denied or migrated by omission.
-- `contracts/fleet-settings.json` — the values the fleet has decided, each written here and nowhere else: the zone every entrance's name is in (held to the suffix the declared names share, or the repository's check and the fleet root's entry refuse), the entrance words and operating systems with the port each entrance listens on at the terminal's loopback, the ref and suffix its seals are published under, the lifetime of a terminal's service token (whole hours; no Environment value carries it, so no hand places it), and the pinned tools and the directory of a joining terminal; read by `adapters/fleet.py`, the fleet root and the join (a new entrance word is one line here once the reader knows the connector serves it, and only then a row)
+- `contracts/fleet-settings.jsonl` — exactly one nested object on one line. Edit this source only. For older joins,
+  refresh the legacy URL with `cp contracts/fleet-settings.jsonl contracts/fleet-settings.json` (PowerShell: `Copy-Item`
+  with the same paths). CI requires byte equality. Do not remove the mirror until older consumers have migrated.
+  The settings are: the zone every entrance's name is in (held to the suffix the declared names share, or the repository's check and the fleet root's entry refuse), the entrance words and operating systems with the port each entrance listens on at the terminal's loopback, the ref and suffix its seals are published under, the lifetime of a terminal's service token (whole hours; no Environment value carries it, so no hand places it), and the pinned tools and the directory of a joining terminal; read by `adapters/fleet.py`, the fleet root and the join (a new entrance word is one line here once the reader knows the connector serves it, and only then a row)
 - `adapters/join.ps1` — the fleet's join for a Windows terminal: run on the terminal as its own user (`powershell -ExecutionPolicy Bypass -File join.ps1 <id>`), it creates the terminal's keys, prints its row, and keeps and opens its seal (what the seal holds is opened into memory and never written down); tested by `checks/test_join.ps1` in the check's `join-windows` job. With `-Run`, a terminal whose seal is its own is made what its row says: a row that offers an entrance has the pinned connector running (the Tunnel's token in its environment alone), a row that offers none has none; a row that offers the ssh entrance has, before its connector, the pinned ssh server on this terminal's loopback, keys only, the keys being the list's; running it again changes nothing.
 - `adapters/fleet_state.py` — where each terminal stands, read by anyone without a credential: `row` (merged, no seal yet), `sealed` (a seal addressed to the row's recipient is published), `sealed_for_another` (the terminal will refuse it), and the seals no row asks for. Whether a terminal has joined is not read here and is reported as `not_read`.
 - `adapters/fleet_sweep.py` — this tree is the one owner of the zone's entrances: after the fleet's apply, a name that points at a tunnel or carries a self-hosted Access application and that no root and no row declares is removed, by the ingress read's own answer. An entrance made by hand or from outside this tree is therefore gone at the next fleet dispatch. Bounded by `LIMIT`, which is 2: up to two such names are removed by one dispatch without a word, and a larger set stops the run before anything is removed (at 0 the set is only reported); records that are not entrances, and tunnels themselves, are never touched.
@@ -275,7 +278,7 @@ Adding a terminal:
 ```mermaid
 flowchart TB
   Owner["Owner, once: the token issuer in the apply's Environment,<br/>removed after the first dispatch"] --> Apply
-  Settings["contracts/fleet-settings.json<br/>every decided value"] --> Join
+  Settings["contracts/fleet-settings.jsonl<br/>every decided value"] --> Join
   Settings --> Apply
   Join["New terminal: join<br/>keys are born here and stay here"] -->|prints one public row| Row["contracts/fleet.jsonl<br/>one row per terminal"]
   Nix["NixOS terminal that enters: join.py<br/>the same keys, the same row"] -->|prints one public row| Row
