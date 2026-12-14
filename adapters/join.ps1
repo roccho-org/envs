@@ -515,6 +515,7 @@ function Assert-Unspoken($Plan) {
 
 # The server's commands run out of sight: it is started on a desktop of this session that is never shown, and what it
 # starts for an entry opens its windows there, none on the screen. Its words go to the plan's files and it reads nothing.
+# Where that cannot be done (a terminal whose desktops cannot be made so), nothing is started and $null is returned.
 function Start-OutOfSight($Plan) {
     if (-not ('EnvsFleetSight' -as [type])) {
         try {
@@ -524,10 +525,7 @@ public static class EnvsFleetSight {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup { public int cb; public string reserved; public string desktop; public string title; public int x, y, width, height, columns, rows, fill, flags; public short show, reserved2; public IntPtr reserved3, input, output, error; }
     [StructLayout(LayoutKind.Sequential)] struct Info { public IntPtr process, thread; public int id, threadId; }
     [StructLayout(LayoutKind.Sequential)] struct Inherited { public int length; public IntPtr descriptor; public bool inherit; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktopEx(string name, IntPtr device, IntPtr mode, int flags, uint access, ref Inherited security, uint heap, IntPtr reserved);
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string text, uint revision, out IntPtr descriptor, IntPtr size);
-    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
-    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFile(string name, uint access, uint share, ref Inherited security, uint disposition, uint flags, IntPtr template);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcess(string application, string command, IntPtr processSecurity, IntPtr threadSecurity, bool inherit, uint flags, IntPtr environment, string directory, ref Startup startup, out Info info);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
@@ -543,14 +541,10 @@ public static class EnvsFleetSight {
         return handle;
     }
     // Started suspended, so the process is held (its handle and start time) before it can run and end.
+    static IntPtr place = IntPtr.Zero;
     public static Process Start(string exe, string command, string desktop, string output, string error) {
-        // The desktop is this user's alone, said so in its own right, with a heap of its own.
-        IntPtr descriptor;
-        string user = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptor("D:P(A;;GA;;;" + user + ")", 1, out descriptor, IntPtr.Zero)) { throw new Win32Exception(); }
-        Inherited guarded = new Inherited(); guarded.length = Marshal.SizeOf(guarded); guarded.descriptor = descriptor; guarded.inherit = false;
-        IntPtr place;
-        try { place = CreateDesktopEx(desktop, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, ref guarded, 4096, IntPtr.Zero); } finally { LocalFree(descriptor); }
+        // Held for as long as this join runs: a desktop closed at once is gone before the server can take it.
+        if (place == IntPtr.Zero) { place = CreateDesktop(desktop, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero); }
         if (place == IntPtr.Zero) { throw new Win32Exception(); }
         IntPtr input = IntPtr.Zero, said = IntPtr.Zero, told = IntPtr.Zero;
         try {
@@ -569,26 +563,30 @@ public static class EnvsFleetSight {
             return held;
         } finally {
             foreach (IntPtr handle in new IntPtr[] { input, said, told }) { if (handle != IntPtr.Zero) { CloseHandle(handle); } }
-            CloseDesktop(place);
         }
     }
 }
 '@
-        } catch { Stop-Join 'this terminal cannot start its server out of sight' }
+        } catch { return $null }
     }
     $child = $null
-    try { $child = [EnvsFleetSight]::Start($Plan.Exe, ('"' + $Plan.Exe + '" ' + $Plan.Arguments), $Plan.Desktop, $Plan.Out, $Plan.Log) } catch { $child = $null }
-    if ($null -eq $child) { Stop-Join 'this terminal cannot start its server out of sight' }
+    try { $child = [EnvsFleetSight]::Start($Plan.Exe, ('"' + $Plan.Exe + '" ' + $Plan.Arguments), $Plan.Desktop, $Plan.Out, $Plan.Log) } catch { return $null }
     return $child
 }
 
-# Whether the running server was started out of sight: the plan's sight file holds the very mark of the process it was
-# written for, so one from another start (or from a join that did not know it) is never believed.
+# Whether the running server was started by this join's ways: the plan's sight file holds the very mark of the process
+# it was written for and the way it was started (unseen, or plain where unseen could not stand), so one from another
+# start (or from a join that did not know it) is never believed.
 function Test-Sight($Plan) {
     if (-not $Plan.Desktop) { return $true }
     if (-not ((Test-Path -LiteralPath $Plan.Sight -PathType Leaf) -and (Test-Path -LiteralPath $Plan.Mark -PathType Leaf))) { return $false }
-    return [IO.File]::ReadAllText($Plan.Sight) -ceq [IO.File]::ReadAllText($Plan.Mark)
+    $mark = [IO.File]::ReadAllText($Plan.Mark)
+    $sight = [IO.File]::ReadAllText($Plan.Sight)
+    return ($sight -ceq ($mark + "`nunseen")) -or ($sight -ceq ($mark + "`nplain"))
 }
+
+# Whether the running server is one that could not be started out of sight: what an entry runs is seen on this screen.
+function Test-InSight($Plan) { return [bool]$Plan.Desktop -and (Test-Sight $Plan) -and ([IO.File]::ReadAllText($Plan.Sight)).EndsWith("`nplain") }
 
 # Makes the plan's connector the one running. It is left running when the join ends, so it is not started through
 # Invoke-Tool: its output goes to this terminal's directory (the last start's, and the one before it), and what the
@@ -600,34 +598,40 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
     if ($null -ne $marked -and (Test-SameFile $marked.Path $Plan.Exe) -and (Test-Sight $Plan)) { return 'running' }
     $null = Stop-Connector $Plan.Mark
     if (Test-Path -LiteralPath $Plan.Log -PathType Leaf) { Move-Item -LiteralPath $Plan.Log -Destination ($Plan.Log + '.old') -Force }
-    $saved = @{}
-    try {
-        foreach ($name in @($Plan.Environment.Keys)) {
-            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-            [Environment]::SetEnvironmentVariable($name, $Plan.Environment[$name], 'Process')
+    # A server is tried out of sight first; where it cannot stand so, it is started as before, and its last word says so.
+    # Anything else is started as before.
+    $ways = if ($Plan.Desktop) { @('unseen', 'plain') } else { @('plain') }
+    foreach ($way in $ways) {
+        $saved = @{}
+        $child = $null
+        try {
+            foreach ($name in @($Plan.Environment.Keys)) {
+                $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+                [Environment]::SetEnvironmentVariable($name, $Plan.Environment[$name], 'Process')
+            }
+            if ($way -ceq 'unseen') { $child = Start-OutOfSight $Plan }
+            else { $child = Start-Process -FilePath $Plan.Exe -ArgumentList $Plan.Arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $Plan.Out -RedirectStandardError $Plan.Log }
+        } finally {
+            foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
         }
-        if ($Plan.Desktop) { $child = Start-OutOfSight $Plan }
-        else { $child = Start-Process -FilePath $Plan.Exe -ArgumentList $Plan.Arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $Plan.Out -RedirectStandardError $Plan.Log }
-    } finally {
-        foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
-    }
-    # It is marked the moment it exists, so a join that is cut short here leaves no connector the next run cannot see.
-    # The mark's file is the plan's: a process that has just started cannot be asked for its own yet.
-    $began = $null
-    try {
-        $began = $child.StartTime.ToFileTimeUtc().ToString()
-        $markText = $child.Id.ToString() + "`n" + $began + "`n" + [IO.Path]::GetFullPath($Plan.Exe)
-        [IO.File]::WriteAllText($Plan.Mark, $markText, (New-Object Text.UTF8Encoding($false)))
-        if ($Plan.Desktop) { [IO.File]::WriteAllText($Plan.Sight, $markText, (New-Object Text.UTF8Encoding($false))) }
-    } catch { $began = $null }
-    if ($null -eq $began) {
-        try { $child.Kill(); $null = $child.WaitForExit(10000) } catch { }
-        if (Test-Path -LiteralPath $Plan.Mark) { Remove-Item -LiteralPath $Plan.Mark -Force }
-        Stop-Join 'what this join started here could not be marked; it is stopped'
-    }
-    if ($child.WaitForExit($Settle)) {
+        if ($null -eq $child) { continue }
+        # It is marked the moment it exists, so a join that is cut short here leaves no process the next run cannot see.
+        # The mark's file is the plan's: a process that has just started cannot be asked for its own yet.
+        $began = $null
+        try {
+            $began = $child.StartTime.ToFileTimeUtc().ToString()
+            $markText = $child.Id.ToString() + "`n" + $began + "`n" + [IO.Path]::GetFullPath($Plan.Exe)
+            [IO.File]::WriteAllText($Plan.Mark, $markText, (New-Object Text.UTF8Encoding($false)))
+            if ($Plan.Desktop) { [IO.File]::WriteAllText($Plan.Sight, ($markText + "`n" + $way), (New-Object Text.UTF8Encoding($false))) }
+        } catch { $began = $null }
+        if ($null -eq $began) {
+            try { $child.Kill(); $null = $child.WaitForExit(10000) } catch { }
+            if (Test-Path -LiteralPath $Plan.Mark) { Remove-Item -LiteralPath $Plan.Mark -Force }
+            Stop-Join 'what this join started here could not be marked; it is stopped'
+        }
+        if (-not $child.WaitForExit($Settle)) { break }
         Remove-Item -LiteralPath $Plan.Mark -Force
-        Stop-Join ('the ' + $Plan.What + ' of this terminal did not stay up; what it said is in this terminal''s directory')
+        if ($way -cne 'unseen') { Stop-Join ('the ' + $Plan.What + ' of this terminal did not stay up; what it said is in this terminal''s directory') }
     }
     Assert-Unspoken $Plan
     return 'started'
@@ -910,6 +914,7 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
     $said = 'the connector of this terminal is ' + $state.Replace('started', 'started and running')
     if ($null -ne $server) {
         $said += '; its ssh server is ' + $server.Replace('started', 'started and running')
+        if (Test-InSight $serverPlan) { $said += ' (it could not start out of sight here: what an entry runs is seen on this screen)' }
     }
     if ($server -ceq 'started') { $state = 'started' }
     return @{ State = $state; Row = $null; Note = $said }

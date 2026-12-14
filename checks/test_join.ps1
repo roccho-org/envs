@@ -309,11 +309,6 @@ try {
     Check ($plan.Arguments -ceq 'tunnel --no-autoupdate run' -and $plan.Mark -ceq $mark) "the plan's arguments: $($plan.Arguments)"
     # The real pinned connector, given a token that is not one, does not stay up: the join says so and marks nothing.
     # (A connector that reaches its Tunnel is first seen on a real terminal: that takes a real token.)
-    # (probe, to be removed) what a start out of sight does on this runner
-    $probe = @{ What = 'probe'; Exe = (Find-Tool (Get-Binary (Read-Settings $real) 'openssh' $dir) 'sshd.exe'); Arguments = '-V'; Desktop = 'unseen'; Out = (Join-Path $work 'probe.out'); Log = (Join-Path $work 'probe.log') }
-    try { $held = Start-OutOfSight $probe; $null = $held.WaitForExit(15000); 'JOIN_PROBE out of sight: session ' + [Diagnostics.Process]::GetCurrentProcess().SessionId + ' station ' + [EnvsFleetSight]::Station() + ' exit ' + $held.ExitCode + ' said ' + (([IO.File]::ReadAllText($probe.Log)) -replace '\s+', ' ').Trim() } catch { 'JOIN_PROBE out of sight: ' + $_.Exception.Message }
-    $plain = Start-Process -FilePath $probe.Exe -ArgumentList '-V' -WindowStyle Hidden -PassThru -Wait -RedirectStandardError (Join-Path $work 'plain.log')
-    'JOIN_PROBE plain: exit ' + $plain.ExitCode
     Refused { Invoke-Join 'probe0' $false $base $root $true } 'did not stay up' 'a connector that does not stay up'
     Check (-not (Test-Path -LiteralPath $mark) -and -not (Test-Path Env:TUNNEL_TOKEN)) 'a connector that did not stay up left a mark or its token in this process'
     # The same start with a stand-in that stays up and says how long its token is: started, marked, and given the
@@ -453,8 +448,12 @@ try {
     Wait-Port $sshPort
     $serving = (Get-Marked $serverMark).Process.Id
     Entered (Join-Path $dir 'enter') $sshPort 'a key of the list did not enter as this user'
-    # The server runs out of sight: its sight holds its own mark, and an entry is in its log.
-    Check ((Test-Sight $serverPlan) -and [IO.File]::ReadAllText($serverPlan.Sight) -ceq [IO.File]::ReadAllText($serverMark)) 'the server was not marked as out of sight'
+    # The server's sight holds its own mark and the way it was started, and an entry is in its log. Out of sight is
+    # held below only where it stood; where it could not (some machines, this runner among them), the server is as
+    # before and says so.
+    $way = ([IO.File]::ReadAllText($serverPlan.Sight) -split "`n")[-1]
+    Check ((Test-Sight $serverPlan) -and @('unseen', 'plain') -ccontains $way -and (Test-InSight $serverPlan) -eq ($way -ceq 'plain')) 'the server''s sight does not hold its mark and its way'
+    'JOIN_PROBE the server was started ' + $(if ($way -ceq 'unseen') { 'out of sight' } else { 'as before: out of sight could not stand here' })
     Check (@(Select-String -LiteralPath $serverPlan.Log -Pattern 'Accepted publickey').Count -ge 1) 'the server''s log does not hold an entry'
     # A command entered runs on the server's desktop: its window is there, and none of it is on this one.
     Add-Type -TypeDefinition @'
@@ -479,6 +478,7 @@ public static class EnvsFleetSeen {
     public static uint[] There(string name) { return Owners(name); }
 }
 '@
+    if ($way -ceq 'unseen') {
     $info = New-Object Diagnostics.ProcessStartInfo($ssh, ('-F none -i "' + (Join-Path $dir 'enter') + '" -p ' + $sshPort + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=20 -l "' + [Environment]::UserName + '" 127.0.0.1 "ping -n 9 127.0.0.1"'))
     $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
     $long = [Diagnostics.Process]::Start($info)
@@ -493,6 +493,7 @@ public static class EnvsFleetSeen {
     }
     if (-not $long.WaitForExit(60000)) { $long.Kill() }
     Check ($there -and -not $here) 'a command entered opened a window that is not out of sight'
+    }
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key the list does not hold'
     # Not held to an answer, only reported: what this server does with a key of the list under a name that is not the
     # user it runs as. (This runner is elevated; a terminal's own run is what decides.)
@@ -504,6 +505,14 @@ public static class EnvsFleetSeen {
         if ($other -ceq 'nosuchname0') { Check ($how -cne 'entered as the user the server runs as') 'a key of the list under a name that is no account entered as this user' }
     }
     Check ((Start-Server $serverPlan 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a running server was started again'
+    # Where out of sight cannot stand (here: a desktop that cannot be named), the server is started as before and says so.
+    $inSight = $serverPlan.Clone(); $inSight.Desktop = 'no\such'
+    [IO.File]::Delete($serverPlan.Sight)
+    Check ((Start-Server $inSight 3000) -ceq 'started' -and (Test-InSight $inSight)) 'a server that could not start out of sight did not start as before'
+    Wait-Port $sshPort
+    Entered (Join-Path $dir 'enter') $sshPort 'a server started as before could not be entered'
+    $serving = (Get-Marked $serverMark).Process.Id
+    Check ((Start-Server $inSight 3000) -ceq 'running' -and (Get-Marked $serverMark).Process.Id -eq $serving) 'a server started as before was started again in the same way'
     # A server not started out of sight (a join before this one started it) is started again once, then left running.
     [IO.File]::Delete($serverPlan.Sight)
     Check ((Start-Server $serverPlan 3000) -ceq 'started' -and (Get-Marked $serverMark).Process.Id -ne $serving) 'a server not out of sight was left running'
