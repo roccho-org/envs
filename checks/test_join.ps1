@@ -452,8 +452,8 @@ try {
     # held below only where it stood; where it could not (some machines, this runner among them), the server is as
     # before and says so.
     $way = ([IO.File]::ReadAllText($serverPlan.Sight) -split "`n")[-1]
-    Check ((Test-Sight $serverPlan) -and @('unseen', 'plain') -ccontains $way -and (Test-InSight $serverPlan) -eq ($way -ceq 'plain')) 'the server''s sight does not hold its mark and its way'
-    'JOIN_PROBE the server was started ' + $(if ($way -ceq 'unseen') { 'out of sight' } else { 'as before: out of sight could not stand here' })
+    Check ((Test-Sight $serverPlan) -and @('unseen', 'plain', 'raised') -ccontains $way -and (Test-InSight $serverPlan) -eq ($way -cne 'unseen') -and ($way -ceq 'raised') -eq ((Test-Raised) -and $way -cne 'plain')) 'the server''s sight does not hold its mark and its way'
+    'JOIN_PROBE the server was started ' + $(if ($way -ceq 'unseen') { 'out of sight' } elseif ($way -ceq 'raised') { 'out of sight, elevated: said to be seen' } else { 'as before: out of sight could not stand here' })
     Check (@(Select-String -LiteralPath $serverPlan.Log -Pattern 'Accepted publickey').Count -ge 1) 'the server''s log does not hold an entry'
     # A command entered runs on the server's desktop: its window is there, and none of it is on this one.
     Add-Type -TypeDefinition @'
@@ -478,7 +478,7 @@ public static class EnvsFleetSeen {
     public static uint[] There(string name) { return Owners(name); }
 }
 '@
-    if ($way -ceq 'unseen') {
+    if ($way -cne 'plain') {
     $info = New-Object Diagnostics.ProcessStartInfo($ssh, ('-F none -i "' + (Join-Path $dir 'enter') + '" -p ' + $sshPort + ' -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=' + $known + '" -o ConnectTimeout=20 -l "' + [Environment]::UserName + '" 127.0.0.1 "ping -n 9 127.0.0.1"'))
     $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
     $long = [Diagnostics.Process]::Start($info)
@@ -497,8 +497,7 @@ public static class EnvsFleetSeen {
     # desktop and nothing of it is on this one. On this runner, elevated, an entry's command was seen on the desktop
     # that is shown although its server was not: there it is only told.
     'JOIN_PROBE a command entered: ran ' + $ranSeen + ', its window on this desktop ' + $here + ', on the server''s desktop ' + $there
-    $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $elevated) { Check ($ranSeen -and $there -and -not $here) 'a command entered opened a window that is not out of sight' }
+    if (-not (Test-Raised)) { Check ($ranSeen -and $there -and -not $here) 'a command entered opened a window that is not out of sight' }
     else { Check $ranSeen 'a command entered did not run' }
     }
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key the list does not hold'

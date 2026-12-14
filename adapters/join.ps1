@@ -308,7 +308,7 @@ function Get-ServerPlan($Settings, [string]$Dir, [string[]]$Keys) {
         Log         = (Join-Path $Dir 'server.log')
         Out         = (Join-Path $Dir 'server.out')
         Mark        = (Join-Path $Dir 'server.mark')
-        Desktop     = 'unseen'
+        Desktop     = 'fleet-unseen'
         Sight       = (Join-Path $Dir 'server.sight')
         Config      = $config_file
         ConfigText  = (($config -join "`n") + "`n")
@@ -520,7 +520,7 @@ function Start-OutOfSight($Plan) {
     if (-not ('EnvsFleetSight' -as [type])) {
         try {
             Add-Type -TypeDefinition @'
-using System; using System.ComponentModel; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text;
+using System; using System.ComponentModel; using System.Diagnostics; using System.Runtime.InteropServices;
 public static class EnvsFleetSight {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup { public int cb; public string reserved; public string desktop; public string title; public int x, y, width, height, columns, rows, fill, flags; public short show, reserved2; public IntPtr reserved3, input, output, error; }
     [StructLayout(LayoutKind.Sequential)] struct Info { public IntPtr process, thread; public int id, threadId; }
@@ -531,9 +531,6 @@ public static class EnvsFleetSight {
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr thread);
     [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint code);
-    [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int length, out int needed);
-    public static string Station() { StringBuilder name = new StringBuilder(256); int needed; GetUserObjectInformation(GetProcessWindowStation(), 2, name, 512, out needed); return name.ToString(); }
     static IntPtr Open(string name, uint access, uint disposition) {
         Inherited security = new Inherited(); security.length = Marshal.SizeOf(security); security.inherit = true;
         IntPtr handle = CreateFile(name, access, 7, ref security, disposition, 0x80, IntPtr.Zero);
@@ -590,11 +587,15 @@ function Test-Sight($Plan) {
     if (-not ((Test-Path -LiteralPath $Plan.Sight -PathType Leaf) -and (Test-Path -LiteralPath $Plan.Mark -PathType Leaf))) { return $false }
     $mark = [IO.File]::ReadAllText($Plan.Mark)
     $sight = [IO.File]::ReadAllText($Plan.Sight)
-    return ($sight -ceq ($mark + "`nunseen")) -or ($sight -ceq ($mark + "`nplain"))
+    return ($sight -ceq ($mark + "`nunseen")) -or ($sight -ceq ($mark + "`nplain")) -or ((Test-Raised) -and $sight -ceq ($mark + "`nraised"))
 }
 
+# Whether this join runs elevated. An elevated server's entries show their commands on the screen even out of sight
+# (seen on an elevated runner): such a server is said to be seen, and a run that is not elevated starts it again.
+function Test-Raised { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+
 # Whether the running server is one that could not be started out of sight: what an entry runs is seen on this screen.
-function Test-InSight($Plan) { return [bool](Get-Desktop $Plan) -and (Test-Sight $Plan) -and ([IO.File]::ReadAllText($Plan.Sight)).EndsWith("`nplain") }
+function Test-InSight($Plan) { return [bool](Get-Desktop $Plan) -and (Test-Sight $Plan) -and (([IO.File]::ReadAllText($Plan.Sight)).EndsWith("`nplain") -or ([IO.File]::ReadAllText($Plan.Sight)).EndsWith("`nraised")) }
 
 # Makes the plan's connector the one running. It is left running when the join ends, so it is not started through
 # Invoke-Tool: its output goes to this terminal's directory (the last start's, and the one before it), and what the
@@ -630,7 +631,9 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
             $began = $child.StartTime.ToFileTimeUtc().ToString()
             $markText = $child.Id.ToString() + "`n" + $began + "`n" + [IO.Path]::GetFullPath($Plan.Exe)
             [IO.File]::WriteAllText($Plan.Mark, $markText, (New-Object Text.UTF8Encoding($false)))
-            if ((Get-Desktop $Plan)) { [IO.File]::WriteAllText($Plan.Sight, ($markText + "`n" + $way), (New-Object Text.UTF8Encoding($false))) }
+            $word = $way
+            if ($way -ceq 'unseen' -and (Test-Raised)) { $word = 'raised' }
+            if ((Get-Desktop $Plan)) { [IO.File]::WriteAllText($Plan.Sight, ($markText + "`n" + $word), (New-Object Text.UTF8Encoding($false))) }
         } catch { $began = $null }
         if ($null -eq $began) {
             try { $child.Kill(); $null = $child.WaitForExit(10000) } catch { }
@@ -922,7 +925,7 @@ function Invoke-JoinSteps([string]$Identity, [bool]$AsPlace, [string]$Base, [str
     $said = 'the connector of this terminal is ' + $state.Replace('started', 'started and running')
     if ($null -ne $server) {
         $said += '; its ssh server is ' + $server.Replace('started', 'started and running')
-        if (Test-InSight $serverPlan) { $said += ' (it could not start out of sight here: what an entry runs is seen on this screen)' }
+        if (Test-InSight $serverPlan) { $said += ' (what an entry runs is seen on this screen: it could not start out of sight here, or was started elevated)' }
     }
     if ($server -ceq 'started') { $state = 'started' }
     return @{ State = $state; Row = $null; Note = $said }

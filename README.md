@@ -215,7 +215,9 @@ logged on. The ssh entrance is a shell: no file subsystem is configured. Its ser
 session that is never shown, so what an entry runs opens no window on the screen (a program with a window started from
 afar stays there, out of reach of whoever sits at the terminal); a server started before this is started again once,
 which can cut whoever is in at that moment. Where a terminal cannot start it so, it is started as before, its
-last word says what an entry runs is seen on the screen, and the next start tries again. One run is at work in a terminal's directory
+last word says what an entry runs is seen on the screen, and the next start tries again. A join run elevated (by hand,
+in an administrator's PowerShell) starts a server whose entries show their commands on the screen even so: its last
+word says so, and the task's next run, not elevated, starts it again. One run is at work in a terminal's directory
 at a time, and its last word (the moment, the state, the note; nothing sealed) is the file `last` there. A newer join
 is taken only if it is plain text that parses, reads the fleet at the same address and can keep itself; one that is
 refused does not stop a terminal that has a join. A kept join takes its successor before it reads the settings, so a
