@@ -6,7 +6,7 @@
 # do behind one is the entered terminal's own decision.
 #
 # Adding a terminal is adding one row; nothing in this file names a terminal or a zone. The values the fleet has decided
-# (which entrance words there are and the port each listens on) are contracts/fleet-settings.json's, read here and not
+# (which entrance words there are and the port each listens on) are contracts/fleet-settings.jsonl's, read here and not
 # written here. With no row this root holds no resource. It reads nothing at plan time, so a plan with every network route closed shows exactly what the rows make.
 #
 # CI only validates it. Its state holds the Tunnel tokens and the service-token secrets, encrypted. Nothing here adopts,
@@ -43,7 +43,7 @@ variable "zone_id" {
   type = string
 }
 
-# The zone's name, bound at apply from the one place it is written (contracts/fleet-settings.json, held to the suffix the
+# The zone's name, bound at apply from the one place it is written (contracts/fleet-settings.jsonl, held to the suffix the
 # roots' names share); it is not written in this root and not read from the zone, so a plan needs no network.
 variable "zone" {
   type = string
@@ -73,7 +73,7 @@ locals {
       }
     }
   ]...)
-  settings = jsondecode(file("${path.module}/../../contracts/fleet-settings.json"))
+  settings = jsondecode(file("${path.module}/../../contracts/fleet-settings.jsonl"))
   # Where an entrance's service listens on the terminal itself, by entrance word and operating system: the word is the
   # scheme, the port is the settings', and the host is this terminal's loopback by construction.
   origins = {

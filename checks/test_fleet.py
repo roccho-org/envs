@@ -109,7 +109,7 @@ def validate(tofu: Path) -> None:
             target.parent.mkdir(parents=True)
             shutil.copyfile(ROOT / FLEET_ROOT, target)
             (work / fleet.FLEET).parent.mkdir(parents=True)
-            (work / fleet.SETTINGS).write_text(json.dumps(chosen, indent=2) + "\n", encoding="utf-8")
+            (work / fleet.SETTINGS).write_text(json.dumps(chosen) + "\n", encoding="utf-8")
             (work / fleet.FLEET).write_text(
                 "".join(json.dumps(value, separators=(",", ":")) + "\n" for value in values), encoding="utf-8")
             if chosen is not wider:
@@ -186,7 +186,7 @@ def test_grants() -> None:
     empty = {"terminal_refs": [], "authorized_keys": []}
 
     def plan(*edges):
-        source.write_text(json.dumps(edges), encoding="utf-8")
+        source.write_text("".join(json.dumps(edge) + "\n" for edge in edges), encoding="utf-8")
         return fleet.grant_plan(root)
 
     try:
@@ -202,8 +202,19 @@ def test_grants() -> None:
         refused(lambda: plan({**ab, "extra": True}), "invalid grant fields")
         refused(lambda: plan({**ab, "from": "b"}), "self grant")
         refused(lambda: plan(ab, ab), "duplicate grant")
-        source.write_text('[{"from":"a","from":"b","to":"b","via":"ssh"}]', encoding="utf-8")
-        refused(lambda: fleet.grant_plan(root), "duplicate grant field")
+        source.write_text('{"from":"a","from":"b","to":"b","via":"ssh"}', encoding="utf-8")
+        refused(lambda: fleet.grant_plan(root), "duplicate JSON field")
+        source.write_text(json.dumps([ab]), encoding="utf-8")
+        refused(lambda: fleet.grant_plan(root), "invalid grant fields")
+        source.write_text(json.dumps(ab) + "\n\n", encoding="utf-8")
+        refused(lambda: fleet.grant_plan(root), "invalid grant JSON")
+        settings = root / fleet.SETTINGS
+        original = (ROOT / fleet.SETTINGS).read_text(encoding="utf-8").strip()
+        for bad in ("", original + "\n" + original, json.dumps(json.loads(original), indent=2)):
+            settings.write_text(bad, encoding="utf-8")
+            refused(lambda: fleet.settings(root), "exactly one settings line")
+        settings.write_text('{"a":{"b":1,"b":2}}', encoding="utf-8")
+        refused(lambda: fleet.settings(root), "duplicate JSON field")
         refused(lambda: fleet.row_of({**a, "grants": [ab]}, 1), "fields differ")
         with (root / fleet.FLEET).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(c) + "\n")
@@ -394,6 +405,11 @@ def main() -> None:
             for value in (row(new_place), row(new_client, entrances=[], system="nixos")):
                 stream.write(json.dumps(value, separators=(",", ":")) + "\n")
         assert repository.inspect(copy)["status"] == "PASS"
+        legacy = copy / fleet.SETTINGS.with_suffix(".json")
+        assert json.loads(legacy.read_bytes()) == fleet.settings(copy)
+        legacy.write_bytes(legacy.read_bytes() + b" ")
+        refused(lambda: repository.inspect(copy), "legacy settings mirror differs")
+        shutil.copyfile(copy / fleet.SETTINGS, legacy)
         assert repository.relative_files(copy) == before
         sources, joined = read.declared(copy)
         assert sources == expected_sources + [fleet.FLEET.as_posix()]
@@ -430,7 +446,8 @@ def main() -> None:
         decided = json.loads((wider / fleet.SETTINGS).read_text(encoding="utf-8"))
         decided["origins"] = dict(sorted({**decided["origins"], "tcp": {system: 8000 + index for index, system
                                                                       in enumerate(fleet.SYSTEMS)}}.items()))
-        (wider / fleet.SETTINGS).write_text(json.dumps(decided, indent=2) + "\n", encoding="utf-8")
+        (wider / fleet.SETTINGS).write_text(json.dumps(decided) + "\n", encoding="utf-8")
+        shutil.copyfile(wider / fleet.SETTINGS, wider / fleet.SETTINGS.with_suffix(".json"))
         # The connector's schemes are the reader's knowledge, not a decided value: a word first used is admitted there.
         reader = (wider / "adapters/fleet.py").read_text(encoding="utf-8")
         assert reader.count('(r"^(?:ssh)$")') == 1
@@ -439,7 +456,7 @@ def main() -> None:
             stream.write(json.dumps({**row(new_place + "x"), "entrances": ["ssh", "tcp"]}, separators=(",", ":")) + "\n")
         assert repository.inspect(wider)["status"] == "PASS"
         assert repository.relative_files(wider) == before
-        (wider / fleet.GRANTS).write_text(json.dumps([{"from": new_place, "to": new_place + "x", "via": "tcp"}]),
+        (wider / fleet.GRANTS).write_text(json.dumps({"from": new_place, "to": new_place + "x", "via": "tcp"}),
                                           encoding="utf-8")
         refused(lambda: repository.inspect(wider), "unknown entrance")
         # A reader holds its own tree's settings: this tree's reader refuses the word only the copy's settings hold.

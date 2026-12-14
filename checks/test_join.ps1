@@ -9,11 +9,11 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('envs-join-test-' + [Guid]::NewGui
 $site = Join-Path $work 'site'
 $root = Join-Path $work 'root'
 $null = New-Item -ItemType Directory -Path (Join-Path $site 'proposals\contracts'), $root
-$real = [IO.File]::ReadAllText((Join-Path $source 'contracts\fleet-settings.json'))
+$real = [IO.File]::ReadAllText((Join-Path $source 'contracts\fleet-settings.jsonl'))
 $decided = ConvertFrom-Json $real
 $sealedDir = Join-Path $site ($decided.sealed.ref -creplace '^refs/heads/', '')
 $null = New-Item -ItemType Directory -Path $sealedDir
-$settingsFile = Join-Path $site 'proposals\contracts\fleet-settings.json'
+$settingsFile = Join-Path $site 'proposals\contracts\fleet-settings.jsonl'
 $listFile = Join-Path $site 'proposals\contracts\fleet.jsonl'
 $plain = New-Object Text.UTF8Encoding($false)
 function Set-Site([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, $plain) }

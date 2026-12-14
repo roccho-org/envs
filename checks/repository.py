@@ -61,9 +61,10 @@ REQUIRED_FILES = {
     "checks/test_versa_root.py",
     "contracts/bindings.jsonl",
     "contracts/environments.jsonl",
-    "contracts/fleet-settings.json",
+    "contracts/fleet-settings.json",  # byte-identical mirror for installed joins
+    "contracts/fleet-settings.jsonl",
     "contracts/fleet.jsonl",
-    "contracts/fleet-grants.json",
+    "contracts/fleet-grants.jsonl",
     "contracts/provider-consumer.jsonl",
     "contracts/targets.jsonl",
     "flake.lock",
@@ -217,7 +218,7 @@ FLEET_DERIVATIONS = (
     'for line in split("\\n", file("${path.module}/../../contracts/fleet.jsonl")) : jsondecode(line)',
     'for entrance in row.entrances : entrance => "${replace(row.id, ".", "-")}-${entrance}"',
     'for entrance in row.entrances : local.labels[row.id][entrance] => {',
-    'settings = jsondecode(file("${path.module}/../../contracts/fleet-settings.json"))',
+    'settings = jsondecode(file("${path.module}/../../contracts/fleet-settings.jsonl"))',
     'for entrance, ports in local.settings.origins : entrance => {',
     'for os, port in ports : os => "${entrance}://127.0.0.1:${port}"',
     'resource "cloudflare_zero_trust_tunnel_cloudflared" "place" {\n  for_each   = local.places\n',
@@ -630,6 +631,9 @@ def check_text(root: Path) -> None:
 
 def check_jsonl(root: Path) -> None:
     for path in sorted((root / "contracts").glob("*.jsonl")):
+        # check_fleet validates the singleton and (from, to, via) rather than an artificial id.
+        if path.name in {"fleet-settings.jsonl", "fleet-grants.jsonl"}:
+            continue
         ids: set[str] = set()
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if not line.strip():
@@ -2014,7 +2018,7 @@ def check_fleet(root: Path, check: str) -> None:
     require(fleet.label("a.b", "ssh") == "a-b-ssh", "the fleet's label is not the one the root derives")
     require(set(re.findall(r'"([a-z0-9-]+(?:\.[a-z0-9-]+)+)"', code)) <= {"5.21.1"},
             "the fleet root writes a name in source")
-    # The decided values have one place, contracts/fleet-settings.json: the reader and the root read it and neither
+    # The decided values have one place, contracts/fleet-settings.jsonl: the reader and the root read it and neither
     # writes one of its values. The root's one origin is the derivation over the settings (loopback by construction), so
     # it covers exactly the words and systems the reader admits; a port, a word, a system, the sealed ref's name and its
     # files' suffix are written in neither.
@@ -2036,7 +2040,7 @@ def check_fleet(root: Path, check: str) -> None:
                 and not any(re.search(rf'(?<!backend )"{word}"', text) for word in words)
                 and decided["sealed"]["suffix"] not in text and decided["zone"] not in text
                 and decided["service_token_duration"] not in text,
-                f"{where} writes a value that contracts/fleet-settings.json decides")
+                f"{where} writes a value that contracts/fleet-settings.jsonl decides")
     # The Windows join holds the lifetime to the reader's own shape, the same text: one that knew another shape would
     # stop every terminal on settings the reader takes, or keep a terminal on settings the reader refuses.
     require((root / "adapters/join.ps1").read_text(encoding="utf-8").count(
@@ -2138,10 +2142,10 @@ def check_fleet(root: Path, check: str) -> None:
             "the join reads from an address other than the fleet's one")
     require(re.findall(r"\$env:(\w+)", join) == ["LOCALAPPDATA"], "the join reads the environment")
     require(all(join.count(f"'{item}'") == 1 for item in (
-        "contracts/fleet-settings.json", "contracts/fleet.jsonl", fleet.SETTINGS_KIND, fleet.ID.pattern,
+        "contracts/fleet-settings.jsonl", "contracts/fleet.jsonl", fleet.SETTINGS_KIND, fleet.ID.pattern,
         fleet.RECIPIENT.pattern, fleet.WORD.pattern, fleet.BRANCH.pattern, fleet.SUFFIX.pattern, fleet.DIGEST.pattern,
         fleet.DIRECTORY.pattern, fleet.DOMAIN.pattern, fleet.LOGIN_NAME.pattern))
-            and (fleet.SETTINGS.as_posix(), fleet.FLEET.as_posix()) == ("contracts/fleet-settings.json", "contracts/fleet.jsonl")
+            and (fleet.SETTINGS.as_posix(), fleet.FLEET.as_posix()) == ("contracts/fleet-settings.jsonl", "contracts/fleet.jsonl")
             and join.count(fleet.SSH_KEY.pattern) == 1
             and f"$FleetTools = @({', '.join(repr(name) for name in fleet.TOOLS)})\n" in join,
             "the join does not hold the reader's shapes")
@@ -2153,7 +2157,7 @@ def check_fleet(root: Path, check: str) -> None:
             and decided["zone"] not in join
             and not any(tool[key] in join for tools in decided["binaries"].values() for tool in tools.values()
                         for key in ("sha256", "url")),
-            "the join writes a value that contracts/fleet-settings.json decides")
+            "the join writes a value that contracts/fleet-settings.jsonl decides")
     system = re.findall(r"(?m)^\$FleetSystem = '([a-z]+)'$", join)
     require(len(system) == 1 and system[0] in fleet.SYSTEMS and system[0] in decided["binaries"],
             "the join is not of one operating system the settings hold tools for")
@@ -2191,7 +2195,7 @@ def check_fleet(root: Path, check: str) -> None:
     require(shape is not None and re.findall(r'"([a-z_]+)":', shape.group(0)) == ["id", "kind", "os", "entrances", "recipient", "ssh_key"]
             and f'"kind":"{fleet.KIND}"' in shape.group(0), "the NixOS join's row is not the reader's row")
     require(not any(value in nixos for value in (decided["zone"], decided["join"]["dir"], decided["sealed"]["suffix"])),
-            "the NixOS join writes a value that contracts/fleet-settings.json decides")
+            "the NixOS join writes a value that contracts/fleet-settings.jsonl decides")
     # One name stands for the whole workflow: the last job needs every other job, whatever is added later, and is
     # the only one that runs whatever the others ended with.
     jobs = re.findall(r"(?m)^  ([a-z][a-z0-9-]*):$", check.split("\njobs:\n", 1)[1])
@@ -2210,8 +2214,11 @@ def check_fleet(root: Path, check: str) -> None:
     require(fleet.SEALED_REF.startswith("refs/heads/") and "/" not in sealed
             and fleet.SEALED_REF not in (plane["state_backend"]["ref"], "refs/heads/proposals"),
             "the fleet's sealed ref is not a branch of its own")
+    mirror = fleet.SETTINGS.with_suffix(".json")
+    require((root / mirror).read_bytes() == (root / fleet.SETTINGS).read_bytes(),
+            "legacy settings mirror differs from fleet-settings.jsonl")
     for path in relative_files(root):
-        if path.startswith((".git/", ".worktrees/")) or path == fleet.SETTINGS.as_posix():
+        if path.startswith((".git/", ".worktrees/")) or path in (fleet.SETTINGS.as_posix(), mirror.as_posix()):
             continue
         require(sealed.encode() not in (root / path).read_bytes(),
                 f"{path} writes the sealed ref's name a second time")

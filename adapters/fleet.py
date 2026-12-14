@@ -12,7 +12,7 @@ publishes are derived here (`<id>-<entrance>.<zone>`, a dot in the id written as
 from this module. A row whose derived name another row or a root already declares is refused, so one name has one
 declaration.
 
-`contracts/fleet-settings.json` is the one place of the values the fleet has decided: the words a row may offer as
+`contracts/fleet-settings.jsonl` is the one place of the values the fleet has decided: the words a row may offer as
 entrances and the operating systems a row may be, with the port each entrance listens on at the terminal's own
 loopback, where a terminal's seal is published, and what a joining terminal fetches and where it keeps its own. This
 module, the fleet's root and a joining terminal read it; none of them writes one of its values. A new entrance word is one line there, and only then a row. The file's shape is
@@ -37,7 +37,7 @@ HOST_KEY = "host_key"
 LOGIN = "login"
 LOGIN_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
 MAX_ROWS = 200
-SETTINGS = Path("contracts/fleet-settings.json")
+SETTINGS = Path("contracts/fleet-settings.jsonl")
 SETTINGS_KIND = "envs.fleetSettings.v1"
 # The settings hold these shapes of value and no other: a word, a port, the sealed ref with its files' suffix, a pinned
 # tool (an address and the digest of its bytes) and the one directory name a join keeps its own in.
@@ -118,9 +118,17 @@ def settings_of(value: Any) -> dict[str, Any]:
     return value
 
 
+def unique_fields(fields):
+    result = dict(fields)
+    require(len(result) == len(fields), "duplicate JSON field")
+    return result
+
+
 def settings(root: Path) -> dict[str, Any]:
     try:
-        return settings_of(json.loads((root / SETTINGS).read_text(encoding="utf-8")))
+        lines = (root / SETTINGS).read_text(encoding="utf-8").splitlines()
+        require(len(lines) == 1, "expected exactly one settings line")
+        return settings_of(json.loads(lines[0], object_pairs_hook=unique_fields))
     except (OSError, json.JSONDecodeError) as exc:
         raise FleetError(f"{SETTINGS.as_posix()}: not readable as the fleet's settings") from exc
 
@@ -177,7 +185,7 @@ def rows(root: Path) -> list[dict[str, Any]]:
         if not line.strip():
             continue
         try:
-            value = json.loads(line)
+            value = json.loads(line, object_pairs_hook=unique_fields)
         except json.JSONDecodeError as exc:
             raise FleetError(f"{FLEET.as_posix()}:{number}: invalid JSON") from exc
         result.append(row_of(value, number))
@@ -214,7 +222,7 @@ def declared(root: Path, zone: str, taken: list[str]) -> list[str]:
     return result
 
 
-GRANTS = Path("contracts/fleet-grants.json")
+GRANTS = Path("contracts/fleet-grants.jsonl")
 # Offering a new connector scheme does not give it SSH key semantics.
 SSH_GRANT = re.compile(r"^ssh$")
 
@@ -226,20 +234,14 @@ def grant_plan(root: Path) -> dict[str, dict[str, list[str]]]:
         (host, via): set() for host, row in hosts.items() for via in row["entrances"] if SSH_GRANT.fullmatch(via)
     }
 
-    def unique(fields):
-        result = dict(fields)
-        require(len(result) == len(fields), "duplicate grant field")
-        return result
-
     source = root / GRANTS
     require(source.is_file() and not source.is_symlink(), "missing or unsafe grant declaration")
-    try:
-        grants = json.loads(source.read_text(encoding="utf-8"), object_pairs_hook=unique)
-    except json.JSONDecodeError as exc:
-        raise FleetError("invalid grant JSON") from exc
-    require(isinstance(grants, list), "grants must be an array")
-    for n, edge in enumerate(grants, 1):
+    for n, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
         where = f"{GRANTS}:{n}"
+        try:
+            edge = json.loads(line, object_pairs_hook=unique_fields)
+        except json.JSONDecodeError as exc:
+            raise FleetError(f"{where}: invalid grant JSON") from exc
         require(isinstance(edge, dict) and set(edge) == {"from", "to", "via"}
                 and all(isinstance(v, str) for v in edge.values()), f"{where}: invalid grant fields")
         client, target = edge["from"], (edge["to"], edge["via"])
