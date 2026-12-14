@@ -176,6 +176,48 @@ def validate(tofu: Path) -> None:
     print("FLEET_ROOT_VALIDATE=PASS")
 
 
+def test_grants() -> None:
+    a, b, c = row("a", [], "nixos"), row("b"), row("c")
+    root = written(a, b)
+    source = root / fleet.GRANTS
+    ab = {"from": "a", "to": "b", "via": "ssh"}
+    cb = {**ab, "from": "c"}
+    bc = {**ab, "from": "b", "to": "c"}
+    empty = {"terminal_refs": [], "authorized_keys": []}
+
+    def plan(*edges):
+        source.write_text(json.dumps(edges), encoding="utf-8")
+        return fleet.grant_plan(root)
+
+    try:
+        refused(lambda: fleet.grant_plan(root), "missing or unsafe")
+        assert plan() == {"b-ssh": empty}
+        first = plan(ab)
+        assert first == {"b-ssh": {"terminal_refs": ["a"], "authorized_keys": [a["ssh_key"]]}}
+        refused(lambda: plan(cb), "unknown client")
+        refused(lambda: plan(bc), "unknown entrance")
+        refused(lambda: plan({**ab, "to": "a"}), "unknown entrance")
+        refused(lambda: plan({**ab, "via": "http"}), "unknown entrance")
+        refused(lambda: plan({**ab, "from": ["a"]}), "invalid grant fields")
+        refused(lambda: plan({**ab, "extra": True}), "invalid grant fields")
+        refused(lambda: plan({**ab, "from": "b"}), "self grant")
+        refused(lambda: plan(ab, ab), "duplicate grant")
+        source.write_text('[{"from":"a","from":"b","to":"b","via":"ssh"}]', encoding="utf-8")
+        refused(lambda: fleet.grant_plan(root), "duplicate grant field")
+        refused(lambda: fleet.row_of({**a, "grants": [ab]}, 1), "fields differ")
+        with (root / fleet.FLEET).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(c) + "\n")
+        assert plan(ab) == {**first, "c-ssh": empty}
+        both = plan(cb, bc, ab)
+        assert both == plan(ab, bc, cb) == {
+            "b-ssh": {"terminal_refs": ["a", "c"], "authorized_keys": [a["ssh_key"], c["ssh_key"]]},
+            "c-ssh": {"terminal_refs": ["b"], "authorized_keys": [b["ssh_key"]]}}
+        assert plan(bc) == {"b-ssh": empty, "c-ssh": both["c-ssh"]}
+        assert plan() == {"b-ssh": empty, "c-ssh": empty}
+    finally:
+        shutil.rmtree(root.parent)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tofu", type=Path)
@@ -183,6 +225,7 @@ def main() -> None:
     if arguments.tofu is not None:
         validate(arguments.tofu)
         return
+    test_grants()
     # No file, an empty file and blank lines are all a fleet of no terminal.
     empty = Path(tempfile.mkdtemp(prefix="envs-fleet-test-"))
     try:
@@ -396,6 +439,9 @@ def main() -> None:
             stream.write(json.dumps({**row(new_place + "x"), "entrances": ["ssh", "tcp"]}, separators=(",", ":")) + "\n")
         assert repository.inspect(wider)["status"] == "PASS"
         assert repository.relative_files(wider) == before
+        (wider / fleet.GRANTS).write_text(json.dumps([{"from": new_place, "to": new_place + "x", "via": "tcp"}]),
+                                          encoding="utf-8")
+        refused(lambda: repository.inspect(wider), "unknown entrance")
         # A reader holds its own tree's settings: this tree's reader refuses the word only the copy's settings hold.
         refused(lambda: read.declared(wider), "the fleet's rows are not a declaration")
         # A row's name that no dispatch has applied yet is pending, not a difference; once the world holds it, it is
