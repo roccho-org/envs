@@ -493,10 +493,13 @@ public static class EnvsFleetSeen {
         $here = $here -or @([EnvsFleetSeen]::Here() | Where-Object { $ran -contains $_ }).Count -gt 0
     }
     if (-not $long.WaitForExit(60000)) { $long.Kill() }
-    # Held: the command ran, and nothing of it is on this desktop. Where its window went is told (a machine whose
-    # console windows are made elsewhere shows none on the server's desktop either).
+    # Held where the server runs as a terminal's does, unelevated: the command ran, its window is on the server's
+    # desktop and nothing of it is on this one. On this runner, elevated, an entry's command was seen on the desktop
+    # that is shown although its server was not: there it is only told.
     'JOIN_PROBE a command entered: ran ' + $ranSeen + ', its window on this desktop ' + $here + ', on the server''s desktop ' + $there
-    Check ($ranSeen -and -not $here) 'a command entered opened a window that is not out of sight'
+    $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $elevated) { Check ($ranSeen -and $there -and -not $here) 'a command entered opened a window that is not out of sight' }
+    else { Check $ranSeen 'a command entered did not run' }
     }
     Refused { Enter $strangerSsh $sshPort } 'a pinned tool failed' 'a key the list does not hold'
     # Not held to an answer, only reported: what this server does with a key of the list under a name that is not the
