@@ -7,7 +7,7 @@ sealed credentials are addressed to, the SSH public key it enters the others wit
 public host key the others know it by. Every key is born on the terminal; a row never holds anything that opens
 something.
 
-Adding a terminal is adding one row. Nothing else in this repository names a terminal of the fleet: the names a row
+Adding a terminal is adding one row. The separate grant preview references IDs, not keys. The names a row
 publishes are derived here (`<id>-<entrance>.<zone>`, a dot in the id written as a hyphen), and every reader takes them
 from this module. A row whose derived name another row or a root already declares is refused, so one name has one
 declaration.
@@ -18,7 +18,7 @@ loopback, where a terminal's seal is published, and what a joining terminal fetc
 module, the fleet's root and a joining terminal read it; none of them writes one of its values. A new entrance word is one line there, and only then a row. The file's shape is
 closed: a kind or a key this reader does not know is refused, so an older reader never takes a newer file for its own.
 
-Read-only and offline: this module reads the two files and returns values.
+Read-only and offline. The grant preview is not used by apply or join.
 """
 from __future__ import annotations
 
@@ -212,3 +212,59 @@ def declared(root: Path, zone: str, taken: list[str]) -> list[str]:
     result = names(rows(root), zone)
     require(not set(result) & set(taken), f"{FLEET.as_posix()}: a row derives a name a root already declares")
     return result
+
+
+GRANTS = Path("contracts/fleet-grants.json")
+# Offering a new connector scheme does not give it SSH key semantics.
+SSH_GRANT = re.compile(r"^ssh$")
+
+
+def grant_plan(root: Path) -> dict[str, dict[str, list[str]]]:
+    """Preview only. References are Terraform terminal map keys, not credentials."""
+    hosts = {row["id"]: row for row in rows(root)}
+    allowed: dict[tuple[str, str], set[str]] = {
+        (host, via): set() for host, row in hosts.items() for via in row["entrances"] if SSH_GRANT.fullmatch(via)
+    }
+
+    def unique(fields):
+        result = dict(fields)
+        require(len(result) == len(fields), "duplicate grant field")
+        return result
+
+    source = root / GRANTS
+    require(source.is_file() and not source.is_symlink(), "missing or unsafe grant declaration")
+    try:
+        grants = json.loads(source.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    except json.JSONDecodeError as exc:
+        raise FleetError("invalid grant JSON") from exc
+    require(isinstance(grants, list), "grants must be an array")
+    for n, edge in enumerate(grants, 1):
+        where = f"{GRANTS}:{n}"
+        require(isinstance(edge, dict) and set(edge) == {"from", "to", "via"}
+                and all(isinstance(v, str) for v in edge.values()), f"{where}: invalid grant fields")
+        client, target = edge["from"], (edge["to"], edge["via"])
+        require(client in hosts, f"{where}: unknown client")
+        require(target in allowed, f"{where}: unknown entrance")
+        require(client != target[0], f"{where}: self grant")
+        require(client not in allowed[target], f"{where}: duplicate grant")
+        allowed[target].add(client)
+
+    plan = {}
+    for (host, via), clients in sorted(allowed.items()):
+        entrance = label(host, via)
+        require(entrance not in plan, "duplicate grant entrance")
+        ordered = sorted(clients)
+        plan[entrance] = {"terminal_refs": ordered,
+                          "authorized_keys": [hosts[client]["ssh_key"] for client in ordered]}
+    return plan
+
+
+if __name__ == "__main__":
+    # No public key material in the operator summary.
+    preview = grant_plan(HERE)
+    for host in rows(HERE):
+        for via in host["entrances"]:
+            if not SSH_GRANT.fullmatch(via):
+                print(f"OUTSIDE SSH PREVIEW {label(host['id'], via)}")
+    for name, binding in preview.items():
+        print(f"PREVIEW {name} <- {', '.join(binding['terminal_refs']) or '(none)'}")

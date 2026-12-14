@@ -63,6 +63,7 @@ REQUIRED_FILES = {
     "contracts/environments.jsonl",
     "contracts/fleet-settings.json",
     "contracts/fleet.jsonl",
+    "contracts/fleet-grants.json",
     "contracts/provider-consumer.jsonl",
     "contracts/targets.jsonl",
     "flake.lock",
@@ -1965,13 +1966,14 @@ def check_fleet(root: Path, check: str) -> None:
 
     `contracts/fleet.jsonl` holds one row per terminal and public values only; `adapters/fleet.py` is its one reader and
     derives every name a row publishes. The ingress read takes the fleet's names from that reader, so a row is declared
-    the moment it is added. No terminal of the fleet is named anywhere else: `checks/test_fleet.py` adds a row to a copy
+    the moment it is added. Grants may reference rows but are optional per host: `checks/test_fleet.py` adds a row to a copy
     of this tree and requires this whole inspection to pass with no other change.
     """
     ingress = load_ingress_read(root)
     fleet = ingress.fleet_module()
     try:
         rows = fleet.rows(root)
+        fleet.grant_plan(root)
     except ValueError as exc:
         raise RepositoryError(str(exc)) from exc
     # The earlier target rows keep their own file and kind; a fleet row never shares a file with them.
