@@ -570,15 +570,23 @@ public static class EnvsFleetSight {
         } catch { return $null }
     }
     $child = $null
-    try { $child = [EnvsFleetSight]::Start($Plan.Exe, ('"' + $Plan.Exe + '" ' + $Plan.Arguments), $Plan.Desktop, $Plan.Out, $Plan.Log) } catch { return $null }
+    try { $child = [EnvsFleetSight]::Start($Plan.Exe, ('"' + $Plan.Exe + '" ' + $Plan.Arguments), (Get-Desktop $Plan), $Plan.Out, $Plan.Log) } catch { return $null }
     return $child
+}
+
+# The desktop a plan's process is started on, out of sight: only a server's plan names one.
+function Get-Desktop($Plan) {
+    if ($Plan -is [hashtable]) { return $Plan['Desktop'] }
+    $named = $Plan.PSObject.Properties['Desktop']
+    if ($null -ne $named) { return $named.Value }
+    return $null
 }
 
 # Whether the running server was started by this join's ways: the plan's sight file holds the very mark of the process
 # it was written for and the way it was started (unseen, or plain where unseen could not stand), so one from another
 # start (or from a join that did not know it) is never believed.
 function Test-Sight($Plan) {
-    if (-not $Plan.Desktop) { return $true }
+    if (-not (Get-Desktop $Plan)) { return $true }
     if (-not ((Test-Path -LiteralPath $Plan.Sight -PathType Leaf) -and (Test-Path -LiteralPath $Plan.Mark -PathType Leaf))) { return $false }
     $mark = [IO.File]::ReadAllText($Plan.Mark)
     $sight = [IO.File]::ReadAllText($Plan.Sight)
@@ -586,7 +594,7 @@ function Test-Sight($Plan) {
 }
 
 # Whether the running server is one that could not be started out of sight: what an entry runs is seen on this screen.
-function Test-InSight($Plan) { return [bool]$Plan.Desktop -and (Test-Sight $Plan) -and ([IO.File]::ReadAllText($Plan.Sight)).EndsWith("`nplain") }
+function Test-InSight($Plan) { return [bool](Get-Desktop $Plan) -and (Test-Sight $Plan) -and ([IO.File]::ReadAllText($Plan.Sight)).EndsWith("`nplain") }
 
 # Makes the plan's connector the one running. It is left running when the join ends, so it is not started through
 # Invoke-Tool: its output goes to this terminal's directory (the last start's, and the one before it), and what the
@@ -600,7 +608,7 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
     if (Test-Path -LiteralPath $Plan.Log -PathType Leaf) { Move-Item -LiteralPath $Plan.Log -Destination ($Plan.Log + '.old') -Force }
     # A server is tried out of sight first; where it cannot stand so, it is started as before, and its last word says so.
     # Anything else is started as before.
-    $ways = if ($Plan.Desktop) { @('unseen', 'plain') } else { @('plain') }
+    $ways = if ((Get-Desktop $Plan)) { @('unseen', 'plain') } else { @('plain') }
     foreach ($way in $ways) {
         $saved = @{}
         $child = $null
@@ -622,7 +630,7 @@ function Start-Connector($Plan, [int]$Settle = 5000) {
             $began = $child.StartTime.ToFileTimeUtc().ToString()
             $markText = $child.Id.ToString() + "`n" + $began + "`n" + [IO.Path]::GetFullPath($Plan.Exe)
             [IO.File]::WriteAllText($Plan.Mark, $markText, (New-Object Text.UTF8Encoding($false)))
-            if ($Plan.Desktop) { [IO.File]::WriteAllText($Plan.Sight, ($markText + "`n" + $way), (New-Object Text.UTF8Encoding($false))) }
+            if ((Get-Desktop $Plan)) { [IO.File]::WriteAllText($Plan.Sight, ($markText + "`n" + $way), (New-Object Text.UTF8Encoding($false))) }
         } catch { $began = $null }
         if ($null -eq $began) {
             try { $child.Kill(); $null = $child.WaitForExit(10000) } catch { }
