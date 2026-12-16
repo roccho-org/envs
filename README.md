@@ -241,6 +241,11 @@ the join ran as, a local one, public like the rest of the row; a key of the list
 A join kept in a directory the settings no longer name stops and changes nothing. So what reaches this branch reaches every terminal: the branch is to
 be protected (pull request, green `check`, no force push).
 
+A fleet ID has one to three dot-separated parts of 1–20 lowercase ASCII letters or digits each, **52 bytes total**
+including dots, for clients and destinations alike. This reserves the separator and a 10-byte logical name within
+one 63-byte DNS label. Dots become hyphens; never truncate an ID. A client can later offer an entrance without
+having to change its ID.
+
 #### Bootstrap a Windows SSH destination
 
 1. On the new terminal, from a trusted checkout of `envs`, as its local user (not elevated), run once:

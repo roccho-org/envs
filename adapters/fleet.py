@@ -56,7 +56,9 @@ SUFFIX = re.compile(r"^(?:\.[a-z0-9]{1,10}){1,3}$")
 DURATION = re.compile(r"^[1-9][0-9]{1,5}h$")
 DOMAIN = re.compile(r"^[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,3}$")
 # Labels joined by dots, no hyphen: the derived label writes a dot as a hyphen, so two ids never derive the same one.
-ID = re.compile(r"^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$")
+# Reserve '-' and the longest WORD even for a client: changing roles must not require a new id.
+# The same pattern runs in PowerShell, where '$' alone also matches before a final LF.
+ID = re.compile(r"^(?=.{1,52}$)[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$(?!\n)")
 # The public halves, by their exact shapes. An age identity (`AGE-SECRET-KEY-1…`) or a private key block matches neither.
 RECIPIENT = re.compile(r"^age1[02-9ac-hj-np-z]{58}$")
 SSH_KEY = re.compile(r"^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[0-9A-Za-z+/]{43}$")

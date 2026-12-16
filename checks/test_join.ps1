@@ -119,6 +119,13 @@ try {
         Check (-not (Test-Path -LiteralPath $dir)) 'refused settings left a directory'
     }
     Refused { Invoke-Probe 'Probe0' $false } 'not a fleet id' 'an id of another shape'
+    $limitId = ('a' * 20) + '.' + ('b' * 20) + '.' + ('c' * 10)
+    Check ($limitId -cmatch $FleetId) 'a 52-byte id was refused'
+    foreach ($role in @($false, $true)) {
+        Refused { Invoke-Probe ($limitId + 'c') $role } 'not a fleet id' 'a 53-byte id'
+        Refused { Invoke-Probe ($limitId + "`n") $role } 'not a fleet id' 'an id ending in LF'
+    }
+    Check (-not (Test-Path -LiteralPath $dir)) 'a refused id left a directory'
 
     # A tool that does not finish is stopped at its limit: the join says so, does not wait on it, and leaves no child.
     $watch = [Diagnostics.Stopwatch]::StartNew()

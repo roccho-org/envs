@@ -346,6 +346,16 @@ def main() -> None:
         bad(lambda item, value=value: item.update(login=value), "login is not one account name")
     for value in (ssh_key() + " host", "ssh-rsa AAAA", None):
         bad(lambda item, value=value: item.update(host_key=value), "host_key is not one ed25519 public key")
+    # A client can become a place without changing its id, even for the longest logical word.
+    boundary = "a" * 20 + "." + "b" * 20 + "." + "c" * 10
+    word = "x" * 10
+    assert fleet.WORD.fullmatch(word) and not fleet.WORD.fullmatch(word + "x")
+    assert len(fleet.label(boundary, word).encode("ascii")) == 63
+    for entrances in ([], ["ssh"]):
+        valid = row(boundary, entrances=entrances)
+        assert fleet.row_of(valid, 1) == valid
+        for suffix in ("c", "\n"):
+            bad(lambda item: item.update(id=boundary + suffix), "id shape is invalid", base=valid)
     # An id is dot-joined labels without a hyphen, so two ids never derive one label.
     for identity in ("alpha-one", "Alpha", "", "a..b", ".a", "a.b.c.d", "a_b", 7):
         bad(lambda value, identity=identity: value.update(id=identity), "id shape is invalid")

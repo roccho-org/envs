@@ -59,7 +59,7 @@ $FleetTunnelKey = 'FLEET_TUNNEL_TOKEN'
 $FleetServerWord = 'ssh'
 # The name a row that offers an entrance is entered under: the account this join runs as, when it can be written so.
 $FleetLogin = '^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$'
-$FleetId = '^[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$'
+$FleetId = '^(?=.{1,52}$)[a-z0-9]{1,20}(?:\.[a-z0-9]{1,20}){0,2}$(?!\n)'
 $FleetKey = '^ssh-ed25519 [0-9A-Za-z+/]{68}$'
 # A path that can be written into a command another program's shell will read: no space, no quote, nothing to expand.
 $FleetPath = '^[A-Za-z]:\\[A-Za-z0-9._~\\-]+$'
