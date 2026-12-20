@@ -747,8 +747,14 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   and the difference, and holds no token, account or zone identifier and no response body; it is kept as the run's
   artifact `envs-versa-ingress-<sha>`.
 - The declared side is **both roots' `locals`** — versa's and rent's — because a name lives in one place in source and
-  this read holds it to the zone; a tunnel's ingress is not read, since a name in one place has nothing to be compared
-  against in a config. The run places are **after the apply** (one step at the end of the apply job, so a difference it
+  this read holds it to the zone; a tunnel's ingress is not read for the names, since a name in one place has nothing to
+  be compared against in a config. One entrance is read further, **versa-base's edge** (the issues gate's [edge_drift]
+  ③): its one ingress rule (the origin `service`, `originRequest.access.required`, `teamName`, and `audTag` equal to its
+  Access application's audience), that application (exactly one, self-hosted, on `local.http`) and its policy (exactly
+  one, `allow`, email rules only, no `require` or `exclude`) are compared with the versa root's own declaration of them.
+  The receipt carries it as `edge` (`name`, `status`, `difference` in closed words such as `service` or `aud_tag`); a
+  difference there makes the whole receipt RED, and the read changes nothing. Which emails the policy admits is not
+  compared: they are bound at deployment from a Secret and are not in source. The run places are **after the apply** (one step at the end of the apply job, so a difference it
   leaves is RED in the run that made it, while neither the apply nor the handoff waits on it) and **daily** (the
   read-only job, `schedule` only). Nothing reads the zone before an apply: a name-changing apply always starts from a
   world that differs from its declaration, so a gate in front of it would stop the one change that clears the
@@ -756,13 +762,14 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
 - The receipt is written **in every case**, and its `status` says which: `GREEN` (no difference), `RED` (the difference's
   lines) or `REFUSED` — the read could not be made, and the names of what it lacks are there (`missing`, with a closed
   `reason` such as `access_apps_http_auth`), never their values. A reason is `<scope>_<reason>` from two closed sets
-  (`declaration`, `token`, `access_apps`, `dns`; `http_auth`, `http_not_found`, `http_rate`, `http_other`, `response`,
+  (`declaration`, `token`, `access_apps`, `dns`, `tunnel`, `tunnel_config`, `access_policies`; `http_auth`, `http_not_found`, `http_rate`, `http_other`, `response`,
   `page_shape`, `moving`, `bound`, `row`, `shape`, `locals`, `derivation`, `missing`), so one word does not stand for ten
   checks: no record's name and nothing else about the world is in it.
 - **The read's token is declared, issued and sealed, in a root of its own.** `providers/dev-zone-read-token/main.tf`
-  declares a `cloudflare_api_token` (`versa-zone-read`) whose two policies are the two endpoints the read actually takes and
-  nothing that writes: `GET /accounts/{account}/access/apps` gets `Access: Apps and Policies Read` scoped to the account,
-  and `GET /zones/{zone}/dns_records` gets `DNS Read` scoped to the zone. Each group is chosen by name **and** scope
+  declares a `cloudflare_api_token` (`versa-zone-read`) whose two policies are the endpoints the read actually takes and
+  nothing that writes: `GET /accounts/{account}/access/apps` (and an application's policies) gets `Access: Apps and
+  Policies Read` and the edge's `GET /accounts/{account}/cfd_tunnel` and its configuration get `Cloudflare Tunnel Read`,
+  both scoped to the account, and `GET /zones/{zone}/dns_records` gets `DNS Read` scoped to the zone. Each group is chosen by name **and** scope
   (`Access: Apps and Policies Read` is in both tables), and a declaration that resolves no group stops at a precondition
   before anything is issued. It is a separate root from the versa root because its permission
   groups are resolved from the provider by name at plan time (a data source read), and the versa root is proved by a plan

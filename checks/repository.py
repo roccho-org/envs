@@ -1943,7 +1943,7 @@ def check_zone_read_token(root: Path) -> None:
     require('resource "cloudflare_api_token" "zone_read"' in source, "the token root does not declare the read's token")
     require('data "cloudflare_api_token_permission_groups_list" "all"' in source,
             "the token root does not resolve its permission groups by name")
-    for name in ("DNS Read", "Access: Apps and Policies Read"):
+    for name in ("DNS Read", "Access: Apps and Policies Read", "Cloudflare Tunnel Read"):
         require(f'group.name == "{name}"' in source, f"the token root does not declare the permission {name}")
     # A permission group is named, never written as an id: an id in source would be a value whose meaning source cannot
     # show, and a wrong-but-existing one would grant more than the declaration says.
@@ -1956,7 +1956,7 @@ def check_zone_read_token(root: Path) -> None:
             "the token root does not name the two GETs its scopes are for")
     # A name alone can be ambiguous (Access: Apps and Policies Read is in both tables), so each group is chosen by name
     # and scope, and a declaration that resolves none of them stops before anything is issued.
-    require(source.count("contains(group.scopes, local.") == 2 and "precondition" in source,
+    require(source.count("contains(group.scopes, local.") == 3 and "precondition" in source,
             "the token root resolves a permission group by name alone")
     require('variable "account_id"' in source and 'variable "zone_id"' in source,
             "the token root does not take both coordinates")

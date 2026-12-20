@@ -2479,9 +2479,11 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
         try:
             # Its own progress: a refusal names the route and the closed reason (access_apps_http_auth, dns_http_rate, …),
             # which is the stage the failure line carries.
-            module.read(root, default_api if api is None else api,
-                        {"account": inputs["CLOUDFLARE_ACCOUNT_ID"], "zone": inputs["CLOUDFLARE_ZONE_ID"]}, value,
-                        progress)
+            reach = {"account": inputs["CLOUDFLARE_ACCOUNT_ID"], "zone": inputs["CLOUDFLARE_ZONE_ID"]}
+            module.read(root, default_api if api is None else api, reach, value, progress)
+            # and versa-base's edge (the gate's [edge_drift] ③): the tunnel, its configuration and the application's
+            # policies. Its difference is not this step's question; a route the token cannot reach is.
+            module.edge_read(root, default_api if api is None else api, reach, value, progress)
         except module.IngressError as exc:
             raise EnvsError(str(exc)) from None
         progress["stage"] = "issued_permissions"
@@ -3592,9 +3594,15 @@ def versa_ingress_drift(root: Path = ROOT, *, api: Api | None = None, progress: 
     reject_live_values(root, "ingress read token", [token])
     progress["stage"] = "read"
     module = source_module("versa_ingress_read")
+    reader, coordinates = default_api if api is None else api, {"account": account, "zone": zone}
     try:
-        return module.read(root, default_api if api is None else api, {"account": account, "zone": zone}, token,
-                           progress)
+        value = module.read(root, reader, coordinates, token, progress)
+        # (gate ①b, [edge_drift] ③) versa-base's edge beside the names, with the same token: its own word in the receipt,
+        # and a difference there is RED like a difference of names. The sweep takes `read` alone and not this.
+        value["edge"] = module.edge_read(root, reader, coordinates, token, progress)
+        if value["edge"]["status"] == "RED":
+            value["status"] = "RED"
+        return value
     except module.IngressError as exc:
         # Its refusals name a route and a closed reason; the stage recorded above says which read stopped where.
         raise EnvsError(str(exc)) from None
