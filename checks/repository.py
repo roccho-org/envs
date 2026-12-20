@@ -575,8 +575,16 @@ def check_versa_access(source: str) -> None:
 
 # The versa Tunnel's ingress, in order: its own two origins, rent's two LAN relays by the versapro.nix hosts name (never
 # a LAN address), then the catch-all.
-VERSA_INGRESS = ["ssh://127.0.0.1:22", "http://127.0.0.1:2280", "http://127.0.0.1:7824",
+VERSA_INGRESS = ["ssh://127.0.0.1:22", "http://127.0.0.1:2280", "unix:/run/atlas-tunnel/tunnel.sock",
                  "ssh://rent.home.arpa:2224", "ssh://rent.home.arpa:2223", "http_status:404"]
+# versa-base reaches atlas only through the tunnel socket (mono services.atlas.tunnel), and only with an Access JWT for
+# versa-base's own application: atlas reads the subject from that JWT without checking its signature.
+VERSA_HTTP_ROUTE = ('        hostname = local.http\n'
+                    '        service  = "unix:/run/atlas-tunnel/tunnel.sock"\n'
+                    '        origin_request = {\n          access = {\n            required  = true\n'
+                    '            team_name = "roccho"\n'
+                    '            aud_tag   = [cloudflare_zero_trust_access_application.http.aud]\n'
+                    '          }\n        }\n')
 VERSA_RENT_NAMES = ('  rent = {\n    oci     = "rent-oci.roccho.com"\n'
                     '    sandbox = "rent-sandbox.roccho.com"\n  }\n')
 VERSA_RENT_ROUTES = ('      { hostname = local.rent.oci, service = "ssh://rent.home.arpa:2224" },\n'
@@ -603,6 +611,8 @@ def check_versa_routes(source: str) -> None:
     require(re.findall(r'(?m)^ +(?:\{ (?:hostname = [^,]+, )?)?service += "([^"]+)"', text) == VERSA_INGRESS
             and VERSA_RENT_NAMES in text and VERSA_RENT_ROUTES in text and text.count("origin_request") == 1,
             "versa ingress must be its two origins, then rent's two relays by rent.home.arpa, then the catch-all")
+    require(VERSA_HTTP_ROUTE in text,
+            "versa-base must reach the tunnel socket only with Access required for versa-base's own aud")
     require("  for_each = toset(concat([local.ssh, local.ssh_relay, local.http], values(local.rent)))\n" in text,
             "every versa and rent name must have its DNS record")
     require(VERSA_RENT_APP in text and text.count("resource \"cloudflare_zero_trust_access_policy\"") == 2

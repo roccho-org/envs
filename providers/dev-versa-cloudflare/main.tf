@@ -81,7 +81,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "versa" {
       { hostname = local.ssh_relay, service = "http://127.0.0.1:2280" },
       {
         hostname = local.http
-        service  = "http://127.0.0.1:7824"
+        service  = "unix:/run/atlas-tunnel/tunnel.sock"
         origin_request = {
           access = {
             required  = true
