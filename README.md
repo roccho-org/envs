@@ -846,7 +846,7 @@ The disposable R2 state proof (`dev.rent-state-proof`, its manual workflow, buck
 ## Dev versa Cloudflare root (roccho-dev/mono#495)
 
 `providers/dev-versa-cloudflare/main.tf` declares versa's public paths: one named Tunnel (`config_src = "cloudflare"`)
-with ingress `versa-ssh.roccho.com` → `ssh://127.0.0.1:22` and `versa-base.roccho.com` → `http://127.0.0.1:7824` (whose
+with ingress `versa-ssh.roccho.com` → `ssh://127.0.0.1:22` and `versa-base.roccho.com` → `unix:/run/atlas-tunnel/tunnel.sock` (whose
 `origin_request.access` requires the `roccho` team's JWT for that application's `aud`) and a 404 catch-all; a proxied
 CNAME for each name; a self-hosted Access application for each; a Service Auth (`non_identity`) policy for exactly the
 one `muse` service token on `versa-ssh`; and an `allow` policy on `versa-base` (the HTTP Access application and its
