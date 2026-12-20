@@ -979,11 +979,10 @@ def is_age_identity(value: str) -> bool:
     return len(identities) == 1 and AGE_IDENTITY.fullmatch(identities[0]) is not None
 
 
-# A service token's lifetime: a whole number of hours, the closed shape the fleet's settings use for theirs.
-DURATION_HOURS = re.compile(r"[1-9][0-9]{1,5}h")
 INPUT_TYPES: dict[str, Callable[[str], bool]] = {
     "opaque": lambda value: True,
-    "duration_hours": lambda value: DURATION_HOURS.fullmatch(value) is not None,
+    # A service token's lifetime: a whole number of hours, in the one shape the fleet's settings use (fleet.DURATION).
+    "duration_hours": lambda value: fleet.DURATION.fullmatch(value) is not None,
     "age_identity": is_age_identity,
     "age_recipient_list": lambda value: recipient_items(value) is not None,
     "age_recipient": lambda value: AGE_RECIPIENT.fullmatch(value) is not None,
