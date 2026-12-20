@@ -905,12 +905,22 @@ def test_shared_variables() -> None:
 def test_main() -> None:
     # The entry prints only a closed kind and stage on failure.
     root = fresh_root()
-    for raw in ("", f"{OWNER},{INVITED[1]},", f"{OWNER}\n{OWNER}"):
-        out, err = io.StringIO(), io.StringIO()
-        with fixtures.environment({**VALUES, "VERSA_ACCESS_EMAILS": raw}), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(err):
-            code = jev.main(["--root", str(root), "versa-root"])
-        assert (code, out.getvalue(), err.getvalue()) == (1, "", "VERSA_ROOT=RED: envs at gate\n"), (code, err.getvalue())
+    # A refused input is named with one closed reason (missing, shape, stored), never its value; the plan says so too.
+    note = root / "contracts/note.txt"
+    cases = (("VERSA_ACCESS_EMAILS", "", "missing"), ("VERSA_ACCESS_EMAILS", f"{OWNER},{INVITED[1]},", "shape"),
+             ("VERSA_ACCESS_EMAILS", f"{OWNER}\n{OWNER}", "shape"), ("VERSA_STATE_PASSPHRASE", "z" * 64, "shape"),
+             ("VERSA_HANDOFF_AGE_RECIPIENT", "age1", "shape"), ("VERSA_ACCESS_EMAILS", OWNER, "stored"))
+    for name, raw, reason in cases:
+        note.write_text(OWNER if reason == "stored" else "", encoding="utf-8")
+        for argv, label in ((["versa-root"], "VERSA_ROOT"), (["versa-root", "--plan"], "VERSA_ROOT_PLAN")):
+            out, err = io.StringIO(), io.StringIO()
+            with fixtures.environment({**VALUES, name: raw}), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                code = jev.main(["--root", str(root), *argv])
+            expected = f"{label}=RED: envs at gate: {name} {reason}\n"
+            assert (code, out.getvalue(), err.getvalue()) == (1, "", expected), (code, err.getvalue(), expected)
+            assert not raw or raw not in err.getvalue()
+    note.unlink()
 
 
 class GitServer(http.server.BaseHTTPRequestHandler):

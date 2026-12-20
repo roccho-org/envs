@@ -2575,17 +2575,25 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     # unlock or retry. progress["stage"] names how far it got, for a closed failure line.
     # With plan, the same inputs and state answer what an apply would change, and nothing is written (VERSA_PLAN_FILE).
     progress = {} if progress is None else progress
-    progress["stage"] = "gate"
+    progress["stage"] = "contracts"
     contracts = validate_contracts(root)
+    progress["stage"] = "toolchain"
     tools = toolchain(root)
-    inputs = gate(root, contracts, VERSA_PLANE)
-    require(ROOT_PASSPHRASE.fullmatch(inputs["VERSA_STATE_PASSPHRASE"]) is not None,
-            f"{VERSA_PLANE}: VERSA_STATE_PASSPHRASE is not 64 lowercase hex")
-    emails = versa_access_emails(inputs[VERSA_EMAILS])
+    # A refused input is named on the failure line with one closed reason, as the token entries' are.
+    progress["stage"] = "gate"
+    inputs = gate(root, contracts, VERSA_PLANE, progress=progress)
+    require_input(progress, ROOT_PASSPHRASE.fullmatch(inputs["VERSA_STATE_PASSPHRASE"]) is not None,
+                  "VERSA_STATE_PASSPHRASE", "shape", f"{VERSA_PLANE}: VERSA_STATE_PASSPHRASE is not 64 lowercase hex")
+    try:
+        emails = versa_access_emails(inputs[VERSA_EMAILS])
+    except EnvsError:
+        gate_fact(progress, VERSA_EMAILS, "shape")
+        raise
     for name in VERSA_SECRETS:
         # Each email is refused on its own as well, so one invited address in a tracked file is RED too.
-        reject_live_values(root, name, [inputs[name], *emails] if name == VERSA_EMAILS else [inputs[name]])
-    token = root_ref_principal(root)
+        reject_live_values(root, name, [inputs[name], *emails] if name == VERSA_EMAILS else [inputs[name]],
+                           progress=progress)
+    token = root_ref_principal(root, progress=progress)
     # The Cloudflare token is no Environment value: the versa root's resources are the fleet root's kinds (a tunnel and
     # its config, a DNS record, an Access service token, policy and application), so it applies with the fleet's apply
     # token, taken from that token root's encrypted state by `init` and `output` alone (no issuer, no plan of that root,
@@ -3877,14 +3885,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             print(json.dumps(result, sort_keys=True))
         elif args.command == "versa-root":
-            # Only a closed kind and stage leave on failure: never a message, child output or value.
+            # Only a closed kind, stage and, for a refused input, its declared name and one closed reason leave on
+            # failure: never a message, child output or value.
             progress = {}
             try:
                 result = versa_root(root, progress=progress, plan=args.plan)
             except Exception as exc:
                 kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
                 label = "VERSA_ROOT_PLAN" if args.plan else "VERSA_ROOT"
-                print(f"{label}=RED: {kind} at {progress.get('stage', 'gate')}", file=sys.stderr)
+                # For a refused input, its declared name and one closed reason: never its value, a part or a length.
+                refused = f": {progress['input']} {progress['reason']}" if "input" in progress else ""
+                print(f"{label}=RED: {kind} at {progress.get('stage', 'contracts')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "versa-zone-read-token":
