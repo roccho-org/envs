@@ -904,7 +904,9 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
 
 - Inputs: the account and zone are the environment's coordinates, so the root reads the Environment's shared
   `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID` Variables; there are no `VERSA_`-prefixed copies of them. The service
-  token lifetime is a per-token security policy, so it stays versa's own `VERSA_SERVICE_TOKEN_DURATION` Variable and is
+  token lifetime is a per-token security policy, so it stays versa's own `VERSA_SERVICE_TOKEN_DURATION` Variable (its value
+  may equal the fleet's decided lifetime in `contracts/fleet-settings.jsonl` and its mirror, the one place the gate allows
+  it besides the Environment) and is
   not promoted to a shared slot. The Cloudflare token, the state passphrase and the email list are versa's own
   Secrets, and the handoff recipient its own Variable, so the versa credential and storage boundary is not shared with
   Pages, Mail, the OpenCode Worker or rent. The workflow maps each name to itself only (`NAME: ${{ vars.NAME }}` or
