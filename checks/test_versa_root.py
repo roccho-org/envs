@@ -415,7 +415,11 @@ def test_zone_read_token() -> None:
                             and f'key_provider "pbkdf2" "{jev.ZONE_READ_ROOT_KEY}"' in env["TF_ENCRYPTION"]
                             for _, env in tofu), tofu
         assert all("CLOUDFLARE_API_TOKEN" not in env for argv, _, env in children.calls if argv[0] != TOOLS["tofu"])
+        # The read's two GETs, then versa-base's edge (the gate's [edge_drift] ③): the applications again and the named
+        # tunnel. An empty world has no tunnel and no application, so neither the configuration nor a policy is asked.
         assert sorted(api.paths) == ["/accounts/" + ZONE_VALUES["CLOUDFLARE_ACCOUNT_ID"] + "/access/apps",
+                                      "/accounts/" + ZONE_VALUES["CLOUDFLARE_ACCOUNT_ID"] + "/access/apps",
+                                      "/accounts/" + ZONE_VALUES["CLOUDFLARE_ACCOUNT_ID"] + "/cfd_tunnel",
                                       "/zones/" + ZONE_VALUES["CLOUDFLARE_ZONE_ID"] + "/dns_records"], api.paths
         plan, = [argv for argv, _, _ in children.calls if argv[0] == TOOLS["tofu"] and argv[2] == "plan"]
         assert "-refresh=true" in plan and "-detailed-exitcode" in plan, plan
@@ -678,9 +682,10 @@ def test_zone_read_token_root() -> None:
     assert 'resource "cloudflare_api_token" "zone_read"' in source
     assert 'data "cloudflare_api_token_permission_groups_list" "all"' in source
     assert 'group.name == "DNS Read"' in source and 'group.name == "Access: Apps and Policies Read"' in source
+    assert 'group.name == "Cloudflare Tunnel Read"' in source, "the token cannot read versa-base's tunnel"
     # No permission group is written as an id: both are read from the provider by name, so the declaration says what
     # the token may do in words and the ids come from the API.
-    assert source.count("group.id") == 2 and source.count("permission_groups = [{ id =") == 2, source
+    assert source.count("group.id") == 3 and source.count("permission_groups = [{ id =") == 2, source
     assert "cloudflare_api_token" not in versa, "the versa root still declares the read's token"
     assert '"DNS Read"' not in versa and "Zone Read" not in versa, "the versa root still names the read's permissions"
 

@@ -6,6 +6,7 @@ No network: the api is a stand-in that answers the two routes this read takes. E
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -51,26 +52,60 @@ def suite(text: str, pages: int = 1) -> tuple[int, dict]:
                                                                  "total_count": len(text)}}
 
 
-# An api that answers the two routes this read takes from one fixture per route, page by page.
-def stand_in(applications: list[dict], records: list[dict], calls: list[str] | None = None):
+# versa-base's edge as the real versa root declares it: what the stand-in's world holds unless a test changes it.
+EDGE = read.edge_declared((ROOT / read.VERSA_ROOT).read_text(encoding="utf-8"))
+TUNNEL_ID = secrets.token_hex(16)
+
+
+def audience(name: str) -> str:
+    return hashlib.sha256(("aud:" + name).encode()).hexdigest()
+
+
+def page_of(rows: list, path: str) -> tuple[int, dict]:
+    page = int(path.rsplit("page=", 1)[1])
+    chunk = rows[(page - 1) * read.PAGE_SIZE:page * read.PAGE_SIZE]
+    return 200, {"success": True, "result": chunk,
+                 "result_info": {"page": page, "count": len(chunk), "total_count": len(rows)}}
+
+
+def edge_rule(name: str) -> dict:
+    return {"hostname": name, "service": EDGE["service"],
+            "originRequest": {"access": {"required": True, "teamName": EDGE["team"], "audTag": [audience(name)]}}}
+
+
+# An api that answers the two routes this read takes from one fixture per route, page by page, and the edge's three: the
+# named tunnel, its configuration (a rule as the root declares it for every self-hosted application's host) and one
+# email-only policy. `edge` changes one of the three: "tunnels" (the rows), "ingress" (a function of the rules) or
+# "policies" (the rows).
+def stand_in(applications: list[dict], records: list[dict], calls: list[str] | None = None,
+             edge: dict | None = None):
+    edge = edge or {}
+
     def api(method: str, path: str, token: str, body) -> tuple[int, object]:
         assert method == "GET" and body is None and token == TOKEN
         if calls is not None:
             calls.append(path)
+        if path.endswith("/configurations"):
+            assert TUNNEL_ID in path, "the configuration of another tunnel"
+            rules = [edge_rule(row["domain"].split("/", 1)[0]) for row in applications
+                     if isinstance(row, dict) and row.get("type") == "self_hosted" and row.get("domain")]
+            rules = edge.get("ingress", lambda rules: rules)(rules) + [{"service": "http_status:404"}]
+            return 200, {"success": True, "result": {"tunnel_id": TUNNEL_ID, "config": {"ingress": rules}}}
+        if "/cfd_tunnel?" in path:
+            assert f"name={EDGE['tunnel']}" in path, path
+            return page_of(edge.get("tunnels", [{"id": TUNNEL_ID, "name": EDGE["tunnel"], "deleted_at": None}]), path)
+        if "/policies?" in path:
+            return page_of(edge.get("policies", [{"decision": "allow", "include": [{"email": {"email": "a@example.com"}}],
+                                                  "exclude": [], "require": []}]), path)
         if "/access/apps" in path:
-            page = int(path.rsplit("page=", 1)[1])
-            chunk = applications[(page - 1) * read.PAGE_SIZE:page * read.PAGE_SIZE]
-            return 200, {"success": True, "result": chunk,
-                         "result_info": {"page": page, "count": len(chunk), "total_count": len(applications)}}
-        page = int(path.rsplit("page=", 1)[1])
-        chunk = records[(page - 1) * read.PAGE_SIZE:page * read.PAGE_SIZE]
-        return 200, {"success": True, "result": chunk,
-                     "result_info": {"page": page, "count": len(chunk), "total_count": len(records)}}
+            return page_of(applications, path)
+        return page_of(records, path)
     return api
 
 
 def app(name: str) -> dict:
-    return {"id": secrets.token_hex(8), "name": "rent-x", "domain": name, "type": "self_hosted"}
+    return {"id": secrets.token_hex(8), "name": "rent-x", "domain": name, "type": "self_hosted",
+            "aud": audience(name.split("/", 1)[0])}
 
 
 def record(name: str, kind: str, content: str) -> dict:
@@ -541,7 +576,176 @@ def main() -> None:
                 os.environ[name] = value
         os.environ.pop("VERSA_STATE_PASSPHRASE", None)
 
+    edge_checks(names)
     print("VERSA_INGRESS_READ=PASS")
+
+
+def edge_checks(names: list[str]) -> None:
+    """(the gate's [edge_drift] ③) versa-base's edge against the versa root: declared, read, and every way it differs."""
+    # The declaration is the real root's: versa-base, its named tunnel, its one ingress rule with Access required and the
+    # application's audience, and an email-only policy. Each part is read from where the root writes it.
+    source = (ROOT / read.VERSA_ROOT).read_text(encoding="utf-8")
+    assert EDGE["name"] == "versa-base.roccho.com" and EDGE["tunnel"] == "versa", EDGE
+    assert EDGE["required"] is True and EDGE["team"] and EDGE["service"], EDGE
+    # A root that does not write one of them, or writes it twice, is refused and not guessed.
+    aud_line = "aud_tag   = [cloudflare_zero_trust_access_application.http.aud]"
+    assert aud_line in source
+    for label, broken in (
+            ("no audience", source.replace(aud_line, "aud_tag   = []")),
+            ("no access", source.replace("required  = true", "")),
+            ("two rules", source.replace("      { service = \"http_status:404\" },",
+                                         "      { hostname = local.http, service = \"http://x\" },\n"
+                                         "      { service = \"http_status:404\" },")),
+            ("policy exclude", source.replace('  decision   = "allow"\n', '  decision   = "allow"\n  exclude    = []\n')),
+            ("policy everyone", source.replace("include    = [for e in var.access_emails : { email = { email = e } }]",
+                                               "include    = [{ everyone = {} }]")),
+            ("application", source.replace("  domain     = local.http\n", "  domain     = \"x.roccho.com\"\n")),
+            ("two tunnels", source + '\nresource "cloudflare_zero_trust_tunnel_cloudflared" "versa" {\n}\n')):
+        assert broken != source, label
+        progress: dict[str, str] = {}
+        refused(lambda: read.edge_declared(broken, progress), "the versa root does not declare")
+        assert progress["stage"] == "declaration_derivation", (label, progress)
+
+    applications = [app(name) for name in names]
+    world = lambda **edge: stand_in(applications, [], None, edge or None)
+
+    def edge_of(api) -> dict:
+        progress: dict[str, str] = {}
+        value = read.edge_read(ROOT, api, COORDINATES, TOKEN, progress)
+        assert progress["stage"] == "complete", progress
+        return value
+
+    # The world as declared is GREEN, with the three routes taken once each beside the applications.
+    calls: list[str] = []
+    value = edge_of(stand_in(applications, [], calls))
+    assert value == {"name": "versa-base.roccho.com", "status": "GREEN", "difference": [],
+                     "not_read": value["not_read"]}, value
+    assert "emails" in value["not_read"][0], value["not_read"]
+    assert sum("/cfd_tunnel?" in path for path in calls) == 1 and sum(p.endswith("/configurations") for p in calls) == 1
+    assert sum("/policies?" in path for path in calls) == 1, calls
+    # No identifier, audience, token or coordinate leaves the read.
+    dumped = json.dumps(value)
+    for secret in (TOKEN, ACCOUNT, ZONE, TUNNEL_ID, audience(EDGE["name"]),
+                   *[row["id"] for row in applications]):
+        assert secret not in dumped, secret
+
+    def rule_with(**change):
+        def apply(rules: list[dict]) -> list[dict]:
+            out = []
+            for rule in rules:
+                if rule["hostname"] == EDGE["name"]:
+                    rule = json.loads(json.dumps(rule))
+                    access = rule["originRequest"]["access"]
+                    for key, val in change.items():
+                        if key == "service":
+                            rule["service"] = val
+                        elif val is None:
+                            access.pop(key, None)
+                        else:
+                            access[key] = val
+                out.append(rule)
+            return out
+        return apply
+
+    other = "unix:/run/other.sock" if EDGE["service"] != "unix:/run/other.sock" else "http://127.0.0.1:1"
+    allow = {"decision": "allow", "include": [{"email": {"email": "a@example.com"}}]}
+    for expected, api in (
+            (["service"], world(ingress=rule_with(service=other))),
+            (["access_required"], world(ingress=rule_with(required=False))),
+            (["access_required"], world(ingress=rule_with(required=None))),
+            (["team_name"], world(ingress=rule_with(teamName="another"))),
+            (["aud_tag"], world(ingress=rule_with(audTag=[audience("another")]))),
+            (["aud_tag"], world(ingress=rule_with(audTag=[]))),
+            (["ingress_not_one"], world(ingress=lambda rules: [r for r in rules if r["hostname"] != EDGE["name"]])),
+            (["ingress_not_one"], world(ingress=lambda rules: rules + [edge_rule(EDGE["name"])])),
+            (["tunnel_not_one"], world(tunnels=[])),
+            (["tunnel_not_one"], world(tunnels=[{"id": TUNNEL_ID, "name": EDGE["tunnel"]},
+                                                {"id": secrets.token_hex(16), "name": EDGE["tunnel"]}])),
+            (["policy_not_one"], world(policies=[])),
+            (["policy_not_one"], world(policies=[allow, allow])),
+            (["policy_decision"], world(policies=[{**allow, "decision": "bypass"}])),
+            (["policy_include"], world(policies=[{**allow, "include": [{"everyone": {}}]}])),
+            (["policy_include"], world(policies=[{**allow, "include": []}])),
+            (["policy_rules"], world(policies=[{**allow, "require": [{"email": {"email": "b@example.com"}}]}])),
+            (["policy_rules"], world(policies=[{**allow, "exclude": [{"ip": {"ip": "192.0.2.0/24"}}]}]))):
+        value = edge_of(api)
+        assert value["status"] == "RED" and value["difference"] == expected, (expected, value)
+        assert set(value["difference"]) <= set(read.EDGE_DIFFERENCES), value
+    # A tunnel the name filter returns but that is deleted is not the tunnel; with none live, no configuration is read.
+    calls = []
+    value = edge_of(stand_in(applications, [], calls, {"tunnels": [{"id": TUNNEL_ID, "name": EDGE["tunnel"],
+                                                                     "deleted_at": "2026-12-01T00:00:00Z"}]}))
+    assert value["difference"] == ["tunnel_not_one"] and not any(p.endswith("/configurations") for p in calls), value
+    # Without versa-base's application there is no audience to hold the rule to and no policy to read: only that.
+    calls = []
+    without = [row for row in applications if row["domain"] != EDGE["name"]]
+    value = edge_of(stand_in(without, [], calls, {"ingress": lambda rules: rules + [edge_rule(EDGE["name"])]}))
+    assert value["difference"] == ["application_not_one"] and not any("/policies?" in p for p in calls), value
+    value = edge_of(stand_in(applications + [app(EDGE["name"])], []))
+    assert "application_not_one" in value["difference"], value
+
+    # A refusal names its route and a closed reason, never a value; an identifier that is not one never reaches a path.
+    def failing(marker: str, code: int):
+        inner = world()
+        return lambda method, path, token, body: (code, {"success": False}) if marker in path else inner(
+            method, path, token, body)
+
+    for marker, stage in (("/cfd_tunnel?", "tunnel_http_auth"), ("/configurations", "tunnel_config_http_auth"),
+                          ("/policies?", "access_policies_http_auth")):
+        progress: dict[str, str] = {}
+        refused(lambda: read.edge_read(ROOT, failing(marker, 403), COORDINATES, TOKEN, progress), "")
+        assert progress["stage"] == stage, (marker, progress)
+    progress = {}
+    refused(lambda: read.edge_read(ROOT, world(tunnels=[{"id": "../x", "name": EDGE["tunnel"]}]), COORDINATES, TOKEN,
+                                   progress), "not an identifier")
+    assert progress["stage"] == "tunnel_row", progress
+    progress = {}
+    shapeless = world()
+    refused(lambda: read.edge_read(ROOT, lambda m, p, t, b: (200, {"success": True, "result": {}})
+                                   if p.endswith("/configurations") else shapeless(m, p, t, b),
+                                   COORDINATES, TOKEN, progress), "no ingress list")
+    assert progress["stage"] == "tunnel_config_shape", progress
+    progress = {}
+    no_audience = [{**row, "aud": ""} if row["domain"] == EDGE["name"] else row for row in applications]
+    refused(lambda: read.edge_read(ROOT, stand_in(no_audience, []), COORDINATES, TOKEN, progress), "no audience")
+    assert progress["stage"] == "access_apps_row", progress
+
+    # The entry: the edge is its own word in the receipt, and a difference there makes the whole receipt RED (and the
+    # gate's run exit 1) even when every name is as declared.
+    slots = jev.VERSA_INGRESS_COORDINATES + (jev.VERSA_INGRESS_TOKEN,)
+    previous = {name: os.environ.get(name) for name in slots}
+    os.environ.update(dict(zip(slots, (ACCOUNT, ZONE, TOKEN))))
+    original_api = jev.default_api
+    records = [tunnel(name) for name in names]
+    try:
+        value = jev.versa_ingress_drift(ROOT, api=stand_in(applications, records))
+        assert value["status"] == "GREEN" and value["edge"]["status"] == "GREEN", value
+        value = jev.versa_ingress_drift(ROOT, api=stand_in(applications, records, None,
+                                                             {"ingress": rule_with(required=False)}))
+        assert value["status"] == "RED" and value["difference"] == {
+            "published_not_declared": [], "declared_not_published": [], "fleet_partial": []}, value
+        assert value["edge"]["difference"] == ["access_required"], value["edge"]
+        jev.default_api = stand_in(applications, records, None, {"ingress": rule_with(service=other)})
+        cli = Path(tempfile.mkdtemp(prefix="envs-ingress-edge-")) / "repo"
+        shutil.copytree(ROOT, cli, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git"))
+        out = cli / "receipt.json"
+        code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(out)])
+        receipt = json.loads(out.read_text(encoding="utf-8"))
+        assert code == 1 and receipt["status"] == "RED" and receipt["edge"]["difference"] == ["service"], receipt
+        print(f"VERSA_INGRESS_EDGE=RED exit {code}, edge difference service")
+        jev.default_api = failing("/configurations", 403)
+        code = jev.main(["--root", str(cli), "versa-ingress-drift", "--gate", "--output", str(out)])
+        receipt = json.loads(out.read_text(encoding="utf-8"))
+        assert code == 1 and receipt["status"] == "REFUSED" and receipt["reason"] == "tunnel_config_http_auth", receipt
+        print(f"VERSA_INGRESS_EDGE=REFUSED exit {code}, reason {receipt['reason']}, receipt written")
+        shutil.rmtree(cli.parent)
+    finally:
+        jev.default_api = original_api
+        for name, val in previous.items():
+            if val is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = val
 
 
 if __name__ == "__main__":

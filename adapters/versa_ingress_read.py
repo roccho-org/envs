@@ -9,7 +9,10 @@ validation names; none of them is this read's question, and refusing on them wou
 side is both roots' `locals` — versa's and rent's — each root keeping its names in one place in source, so the two are
 one declaration and its world. The fleet (`contracts/fleet.jsonl`, read through `adapters/fleet.py`) joins that
 declaration with the names its rows derive; a fleet of no row adds nothing, and its file is then no source of the
-receipt. A tunnel's ingress is not read: a name that lives in one place has nothing to be compared against in a config.
+receipt. A tunnel's ingress is not read for the names: a name that lives in one place has nothing to be compared against
+in a config. One entrance is read further (`edge_read`, the gate's [edge_drift] ③): versa-base, whose origin, Access
+requirement and audience are what the gate trusts. Its ingress rule, its Access application and that application's policy
+are compared with the versa root's own declaration of them, and a difference is RED; the read changes nothing.
 
 The zone this read compares in is the suffix the declared names share, and every record of the zone must be a name in
 it — a record outside it refuses the read (`dns_zone`). That guard is one-way: it catches a derivation deeper than the
@@ -61,7 +64,24 @@ Api = Callable[[str, str, str, Any], "tuple[int, Any]"]
 
 # A refusal's stage is `<scope>_<reason>`, both from these closed sets: the run's line and the receipt carry the pair and
 # nothing about what was read. A reason is never a value, a name, a part of either or a length.
-SCOPES = ("declaration", "token", "access_apps", "dns")
+SCOPES = ("declaration", "token", "access_apps", "dns", "tunnel", "tunnel_config", "access_policies")
+
+# versa-base's edge (the gate's [edge_drift] ③): the named tunnel, its configuration, and the policies of one Access
+# application. Apart from ROUTES, which the sweep also takes for the inventories it removes from.
+EDGE_TUNNELS = "/accounts/{account}/cfd_tunnel?is_deleted=false&name={tunnel}"
+EDGE_CONFIG = "/accounts/{account}/cfd_tunnel/{tunnel_id}/configurations"
+EDGE_POLICIES = "/accounts/{account}/access/apps/{app_id}/policies"
+# What can differ at the edge, each one closed word; the receipt carries these and never a value read from the world.
+EDGE_DIFFERENCES = ("tunnel_not_one", "ingress_not_one", "service", "access_required", "team_name", "aud_tag",
+                    "application_not_one", "policy_not_one", "policy_decision", "policy_include", "policy_rules")
+# An identifier the read puts in a path: the API's own ids are UUIDs, and nothing else is let into a path.
+IDENTIFIER = re.compile(r"^[0-9A-Za-z-]{1,64}$")
+# The versa root's declaration of versa-base's policy and application, as the root writes them.
+EDGE_POLICY_INCLUDE = re.compile(r"(?m)^\s*include\s*=\s*\[for e in var\.access_emails : \{ email = \{ email = e \} \}\]\s*$")
+EDGE_APP_LINES = (re.compile(r"(?m)^\s*domain\s*=\s*local\.http\s*$"),
+                  re.compile(r'(?m)^\s*type\s*=\s*"self_hosted"\s*$'),
+                  re.compile(r"(?m)^\s*policies\s*=\s*\[\{ id = cloudflare_zero_trust_access_policy\.http\.id, "
+                             r"precedence = 1 \}\]\s*$"))
 REASONS = ("http_auth", "http_not_found", "http_rate", "http_other", "response", "page_shape", "moving", "bound",
            "row", "shape", "locals", "derivation", "missing", "zone")
 
@@ -201,7 +221,8 @@ def inventory(route: str, template: str, coordinates: dict[str, str], token: str
     values: list[Any] = []
     total: int | None = None
     for page in range(1, MAX_PAGES + 1):
-        path = f"{template.format(**coordinates)}?per_page={PAGE_SIZE}&page={page}"
+        base = template.format(**coordinates)
+        path = f"{base}{'&' if '?' in base else '?'}per_page={PAGE_SIZE}&page={page}"
         status, reply = api("GET", path, token, None)
         if status != 200:
             raise refused(progress, route, HTTP_REASONS.get(status, "http_other"),
@@ -390,6 +411,182 @@ def read(root: Path, api: Api, coordinates: dict[str, str], token: str,
     value["declared"]["sources"] = sources
     state["stage"] = "complete"
     return value
+
+
+def resource(source: str, kind: str, name: str, progress: dict[str, str] | None = None) -> str:
+    """The body of the one `resource "<kind>" "<name>"` block of a root, or a refusal: two places are no declaration."""
+    blocks = re.findall(rf'(?ms)^resource "{re.escape(kind)}" "{re.escape(name)}" \{{\n(.*?)^\}}', source)
+    if len(blocks) != 1:
+        raise refused(progress, "declaration", "derivation", f"the versa root does not declare one {kind} {name}")
+    return blocks[0]
+
+
+def entries(body: str, key: str) -> list[str]:
+    """The top-level `{ ... }` entries of the list `key = [ ... ]` in a block body, each as its text."""
+    match = re.search(rf"(?m)^\s*{re.escape(key)}\s*=\s*\[", body)
+    if match is None:
+        return []
+    found, depth, start = [], 0, -1
+    for index in range(match.end(), len(body)):
+        char = body[index]
+        if char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                found.append(body[start:index + 1])
+        elif char == "]" and depth == 0:
+            return found
+    return []
+
+
+def one(pattern: str, text: str) -> str | None:
+    values = re.findall(pattern, text)
+    return values[0] if len(values) == 1 else None
+
+
+def edge_declared(source: str, progress: dict[str, str] | None = None) -> dict[str, Any]:
+    """versa-base's edge as the versa root declares it: the name, its tunnel, its ingress rule, its application, its policy.
+
+    Every part is read from the place the root writes it, and a root that writes one of them twice, not at all or in
+    another shape is refused (`declaration_derivation`), never guessed: this read holds the world to that declaration.
+    The policy's emails are bound at deployment from a Secret and are not in source, so what is declared, and compared, is
+    that the policy admits by email alone.
+    """
+    blocks = LOCALS.findall(source)
+    http = one(r'(?m)^\s*http\s*=\s*"([^"\n]+)"\s*$', blocks[0]) if len(blocks) == 1 else None
+    tunnel = one(r'(?m)^\s*name\s*=\s*"([a-z0-9-]{1,63})"\s*$',
+                 resource(source, "cloudflare_zero_trust_tunnel_cloudflared", "versa", progress))
+    rules = [entry for entry in entries(resource(source, "cloudflare_zero_trust_tunnel_cloudflared_config", "versa",
+                                                 progress), "ingress")
+             if re.search(r"\bhostname\s*=\s*local\.http\b", entry)]
+    rule = rules[0] if len(rules) == 1 else ""
+    service = one(r'\bservice\s*=\s*"([^"\n]+)"', rule)
+    required = one(r"\brequired\s*=\s*(true|false)\b", rule)
+    team = one(r'\bteam_name\s*=\s*"([^"\n]+)"', rule)
+    audience = one(r"\baud_tag\s*=\s*\[\s*(cloudflare_zero_trust_access_application\.http\.aud)\s*\]", rule)
+    policy = resource(source, "cloudflare_zero_trust_access_policy", "http", progress)
+    application = resource(source, "cloudflare_zero_trust_access_application", "http", progress)
+    if not (http and DNS_NAME.fullmatch(http) and tunnel and service and required and team and audience):
+        raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's ingress rule")
+    if not (one(r'(?m)^\s*decision\s*=\s*"(allow)"\s*$', policy) and EDGE_POLICY_INCLUDE.search(policy)
+            and re.search(r"(?m)^\s*(exclude|require)\s*=", policy) is None):
+        raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's policy")
+    if not all(line.search(application) for line in EDGE_APP_LINES):
+        raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's application")
+    return {"name": http, "tunnel": tunnel, "service": service, "required": required == "true", "team": team}
+
+
+def identifier(value: Any, scope: str, progress: dict[str, str] | None) -> str:
+    if not (isinstance(value, str) and IDENTIFIER.fullmatch(value)):
+        raise refused(progress, scope, "row", f"an identifier of {scope} is not an identifier")
+    return value
+
+
+def edge_config(path: str, token: str, api: Api, progress: dict[str, str] | None) -> list[Any]:
+    """The tunnel's configured ingress: one GET, one object, its `config.ingress` list."""
+    status, reply = api("GET", path, token, None)
+    if status != 200:
+        raise refused(progress, "tunnel_config", HTTP_REASONS.get(status, "http_other"),
+                      "ingress read of tunnel_config is not 200")
+    if not isinstance(reply, dict) or reply.get("success") is not True:
+        raise refused(progress, "tunnel_config", "response", "ingress read of tunnel_config is UNKNOWN")
+    result = reply.get("result")
+    config = result.get("config") if isinstance(result, dict) else None
+    ingress = config.get("ingress") if isinstance(config, dict) else None
+    if not isinstance(ingress, list):
+        raise refused(progress, "tunnel_config", "shape", "the tunnel's configuration has no ingress list")
+    return ingress
+
+
+def edge_compare(declared_edge: dict[str, Any], applications: list[Any], tunnel_rows: list[Any],
+                 ingress: list[Any] | None, policies: list[Any] | None) -> list[str]:
+    """The closed words for every way versa-base's edge differs from its declaration; empty when it does not."""
+    name, found = declared_edge["name"], set()
+    apps = [row for row in applications if isinstance(row, dict) and row.get("type") == "self_hosted"
+            and isinstance(row.get("domain"), str) and normalized(row["domain"].split("/", 1)[0]) == name]
+    audience = apps[0].get("aud") if len(apps) == 1 else None
+    if len(apps) != 1:
+        found.add("application_not_one")
+    if len([row for row in tunnel_rows if isinstance(row, dict) and row.get("name") == declared_edge["tunnel"]
+            and not row.get("deleted_at")]) != 1:
+        found.add("tunnel_not_one")
+    if ingress is not None:
+        rules = [rule for rule in ingress if isinstance(rule, dict) and normalized(rule.get("hostname")) == name]
+        if len(rules) != 1:
+            found.add("ingress_not_one")
+        else:
+            rule = rules[0]
+            origin = rule.get("originRequest")
+            access = origin.get("access") if isinstance(origin, dict) else None
+            access = access if isinstance(access, dict) else {}
+            if rule.get("service") != declared_edge["service"]:
+                found.add("service")
+            if (access.get("required") is True) != declared_edge["required"]:
+                found.add("access_required")
+            if access.get("teamName") != declared_edge["team"]:
+                found.add("team_name")
+            # The audience is the application's: compared only when there is one application to hold it to.
+            if audience is not None and access.get("audTag") != [audience]:
+                found.add("aud_tag")
+    if policies is not None:
+        if len(policies) != 1 or not isinstance(policies[0], dict):
+            found.add("policy_not_one")
+        else:
+            policy = policies[0]
+            include = policy.get("include")
+            if policy.get("decision") != "allow":
+                found.add("policy_decision")
+            if not (isinstance(include, list) and include
+                    and all(isinstance(rule, dict) and set(rule) == {"email"} for rule in include)):
+                found.add("policy_include")
+            if policy.get("exclude") or policy.get("require"):
+                found.add("policy_rules")
+    return sorted(found)
+
+
+def edge_read(root: Path, api: Api, coordinates: dict[str, str], token: str,
+              progress: dict[str, str] | None = None) -> dict[str, Any]:
+    """versa-base's edge against the versa root (the gate's [edge_drift] ③): the receipt's `edge`, names and words only.
+
+    Read-only, three more GETs beside the names' read: the tunnel the root names, its configuration, and the policies of
+    versa-base's one Access application. The tunnel's and the application's ids go into a path and nowhere else; the
+    audience is compared and not kept. A difference is RED and the read stops there: it fixes nothing.
+    """
+    state = {} if progress is None else progress
+    state["stage"] = "edge_declaration"
+    versa = root / VERSA_ROOT
+    if not versa.is_file():
+        raise refused(state, "declaration", "missing", "the versa root is missing")
+    declared_edge = edge_declared(versa.read_text(encoding="utf-8"), state)
+    state["stage"] = "edge_inventory"
+    applications = inventory("access_apps", ROUTES[0][1], coordinates, token, api, state)
+    domains(applications, state)
+    tunnel_rows = inventory("tunnel", EDGE_TUNNELS, {**coordinates, "tunnel": declared_edge["tunnel"]}, token, api,
+                            state)
+    live = [row for row in tunnel_rows if isinstance(row, dict) and row.get("name") == declared_edge["tunnel"]
+            and not row.get("deleted_at")]
+    ingress = None
+    if len(live) == 1:
+        tunnel_id = identifier(live[0].get("id"), "tunnel", state)
+        ingress = edge_config(EDGE_CONFIG.format(account=coordinates["account"], tunnel_id=tunnel_id), token, api,
+                              state)
+    apps = [row for row in applications if isinstance(row, dict) and row.get("type") == "self_hosted"
+            and isinstance(row.get("domain"), str)
+            and normalized(row["domain"].split("/", 1)[0]) == declared_edge["name"]]
+    policies = None
+    if len(apps) == 1:
+        app_id = identifier(apps[0].get("id"), "access_apps", state)
+        if not (isinstance(apps[0].get("aud"), str) and apps[0]["aud"] != ""):
+            raise refused(state, "access_apps", "row", "versa-base's application has no audience")
+        policies = inventory("access_policies", EDGE_POLICIES, {**coordinates, "app_id": app_id}, token, api, state)
+    difference = edge_compare(declared_edge, applications, tunnel_rows, ingress, policies)
+    state["stage"] = "complete"
+    return {"name": declared_edge["name"], "status": "RED" if difference else "GREEN", "difference": difference,
+            "not_read": ["the emails versa-base's policy admits: they are bound at deployment from a Secret and are not "
+                         "in source, so the read compares that the policy admits by email alone, not which emails"]}
 
 
 def write(value: dict[str, Any], output: Path) -> None:
