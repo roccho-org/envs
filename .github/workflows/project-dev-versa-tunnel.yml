@@ -89,11 +89,11 @@ jobs:
 
       # Standard OpenTofu applies the versa root on its encrypted, locked GitHub-ref state; its sensitive credentials
       # output stays in memory and is sealed to the one handoff recipient. Only the loopback state child gets the
-      # workflow token; a failure prints a closed kind and stage only.
+      # workflow token; a failure prints a closed kind and stage only. No Cloudflare secret is mapped: the entry takes
+      # the fleet's apply token from its token root's state and proves its routes before the apply.
       - name: Apply the versa root and seal its envelope
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
           VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
           VERSA_ACCESS_EMAILS: ${{ secrets.VERSA_ACCESS_EMAILS }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -200,10 +200,12 @@ jobs:
       - name: Record effect toolchain identity
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" toolchain'
 
+      # No Cloudflare secret is mapped: the entry takes the fleet's apply token from its token root's state (init and
+      # output, no lock) and proves its routes before the plan. That token can write; this job writes nothing because
+      # the entry applies, locks, pushes and seals nothing and the repository is read-only here, not by its scope.
       - name: Plan the versa root and write nothing
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
           VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
           VERSA_ACCESS_EMAILS: ${{ secrets.VERSA_ACCESS_EMAILS }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

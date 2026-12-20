@@ -1223,6 +1223,11 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             and {name for _, name in declared_inputs(environments["dev.versa-root"])}
             <= set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", plan_job)),
             "the versa plan job must be read-only, gated on its own choice, and run the plan entry alone")
+    # The versa root's Cloudflare token is the fleet's apply token, taken from that root's state: neither versa job maps
+    # a Cloudflare token or the issuer, so a hand-placed versa token or the issuer cannot come back through a job.
+    require(not any(name in job for job in (project_job, plan_job)
+                    for name in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_TOKEN_ISSUER")),
+            "the versa apply and plan take the fleet's apply token from its state and map no Cloudflare token")
     issuing_job = versa_jobs[versa_jobs.index("\n  issue-zone-read-token:\n"):versa_jobs.index("\n  drift:\n")]
     drift = versa_jobs[versa_jobs.index("\n  drift:\n"):]
     require(project_job.count(VERSA_APPLY_GATE) == 1
@@ -2121,9 +2126,10 @@ def check_fleet(root: Path, check: str) -> None:
     entry_text = (root / "adapters/jev_api.py").read_text(encoding="utf-8")
     token_body = entry_text[entry_text.index("\ndef fleet_apply_token("):entry_text.index("\ndef fleet_token_reach(")]
     require('"plan"' not in token_body and '"apply"' not in token_body and "ISSUER" not in token_body
-            and entry_text.count("fleet_apply_token(root, tools, ") == 2
+            and entry_text.count("fleet_apply_token(root, tools, ") == 3
             and entry_text.count("os.environ.get(FLEET_TOKEN_ISSUER") == 1,
-            "the apply and the sweep must take the token from the state alone, and only the token's entry reads the issuer")
+            "the fleet's apply, its sweep and the versa root must take the token from the state alone, and only "
+            "the token's entry reads the issuer")
     # The sweep: the one place in this tree that removes what it did not make. Its set is the ingress read's answer (no
     # second test of what an entrance is beyond the read's own two), its limit is the small number this tree decided, it is called by the
     # fleet's entry alone, and nothing else in the adapters sends a DELETE to the zone's or the account's routes.
