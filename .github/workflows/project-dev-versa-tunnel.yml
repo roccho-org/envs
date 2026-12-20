@@ -12,6 +12,11 @@ on:
         type: choice
         options: ['no', 'yes']
         default: 'no'
+      versa_root:
+        description: The versa root's dispatch, plan (writes nothing, the default) or apply
+        type: choice
+        options: ['plan', 'apply']
+        default: 'plan'
   # The daily read (ingress R1): the zone's entrances against this root's declaration, on the canonical branch's tip.
   # A scheduled run carries no dispatch inputs, so only the drift job's own gate runs it.
   schedule:
@@ -32,7 +37,7 @@ jobs:
     # run of this job issues nothing there) — each dispatch is exactly one job's.
     # contents: write lets the entry create and update the state ref and its lock ref, and the last step push the
     # handoff branch; the state there is OpenTofu-encrypted before it leaves the runner.
-    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'no' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
+    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'no' && inputs.versa_root == 'apply' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: dev-projection
@@ -136,6 +141,76 @@ jobs:
         with:
           name: envs-versa-ingress-${{ github.sha }}
           path: ${{ runner.temp }}/versa-ingress.json
+
+  plan:
+    # The versa root's plan: what an apply would change, by resource address, action and attribute name, and no
+    # value. It is the dispatch's default and it writes nothing: the repository is read-only to this job (the
+    # loopback state child can read the state ref and cannot push it or a lock ref), the entry takes no lock,
+    # creates no ref and seals nothing, and there is no handoff. The apply is the other job, by its explicit input.
+    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'no' && inputs.versa_root == 'plan' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: dev-projection
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout exact canonical revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      # Consumes the artifact that check provided for this exact SHA; nothing is built or installed here.
+      - name: Obtain provided effect artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVS_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          echo "platform: $ImageOS $ImageVersion"
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions"
+          auth="Authorization: Bearer $GH_TOKEN"
+          art="$(mktemp -d)"
+          curl -fsSL -H "$auth" -o "$art/list.json" "$api/artifacts?name=envs-effect-$ENVS_SOURCE_SHA&per_page=100"
+          jq -e '[.artifacts[] | select(.expired | not)] | length == 1 and (.[0].digest | test("^sha256:[0-9a-f]{64}$"))' "$art/list.json" >/dev/null
+          jq '[.artifacts[] | select(.expired | not)][0]' "$art/list.json" >"$art/artifact.json"
+          id="$(jq -r '.id' "$art/artifact.json")"
+          digest="$(jq -r '.digest' "$art/artifact.json")"
+          run_id="$(jq -r '.workflow_run.id' "$art/artifact.json")"
+          curl -fsSL -H "$auth" -o "$art/run.json" "$api/runs/$run_id"
+          jq -e --arg sha "$ENVS_SOURCE_SHA" --arg branch "${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}" --arg repo "$GITHUB_REPOSITORY" --arg current "$GITHUB_RUN_ID" \
+            '.path == ".github/workflows/check.yml" and .head_sha == $sha and .head_branch == $branch and .repository.full_name == $repo and .head_repository.full_name == $repo and ((.id | tostring) == $current or (.event == "push" and .conclusion == "success"))' \
+            "$art/run.json" >/dev/null
+          curl -fsSL -H "$auth" -o "$art/envs-effect.zip" "$api/artifacts/$id/zip"
+          echo "${digest#sha256:}  $art/envs-effect.zip" | sha256sum -c -
+          unzip -q "$art/envs-effect.zip" -d "$art/content"
+          test "$(ls -A "$art/content")" = envs-effect.tar
+          test "$(tar -xOf "$art/content/envs-effect.tar" SOURCE)" = "$ENVS_SOURCE_SHA"
+          entry="$(tar -xOf "$art/content/envs-effect.tar" ENTRY)"
+          [[ "$entry" =~ ^/nix/store/[0-9a-z]{32}-envs-effect-toolchain/bin/envs-effect$ ]]
+          sudo mkdir -p /nix/store
+          sudo tar -x -C / -f "$art/content/envs-effect.tar" nix/store
+          test -x "$entry"
+          echo "artifact: run=$run_id id=$id digest=$digest entry=$entry"
+          echo "ENVS_EFFECT_BIN=${entry%/envs-effect}" >>"$GITHUB_ENV"
+          echo "ENVS_EFFECT_DIGEST=$digest" >>"$GITHUB_ENV"
+          echo "ENVS_EFFECT_ZIP=$art/envs-effect.zip" >>"$GITHUB_ENV"
+
+      - name: Record effect toolchain identity
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" toolchain'
+
+      - name: Plan the versa root and write nothing
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSA_CLOUDFLARE_API_TOKEN: ${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}
+          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
+          VERSA_ACCESS_EMAILS: ${{ secrets.VERSA_ACCESS_EMAILS }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          VERSA_SERVICE_TOKEN_DURATION: ${{ vars.VERSA_SERVICE_TOKEN_DURATION }}
+          VERSA_HANDOFF_AGE_RECIPIENT: ${{ vars.VERSA_HANDOFF_AGE_RECIPIENT }}
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-root --plan'
 
   issue-zone-read-token:
     # The one dispatch that issues the read's token (design plan §3 段 0, (0b)): the small root
