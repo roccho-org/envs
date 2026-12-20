@@ -72,8 +72,9 @@ EDGE_TUNNELS = "/accounts/{account}/cfd_tunnel?is_deleted=false&name={tunnel}"
 EDGE_CONFIG = "/accounts/{account}/cfd_tunnel/{tunnel_id}/configurations"
 EDGE_POLICIES = "/accounts/{account}/access/apps/{app_id}/policies"
 # What can differ at the edge, each one closed word; the receipt carries these and never a value read from the world.
-EDGE_DIFFERENCES = ("tunnel_not_one", "ingress_not_one", "service", "access_required", "team_name", "aud_tag",
-                    "application_not_one", "policy_not_one", "policy_decision", "policy_include", "policy_rules")
+EDGE_DIFFERENCES = ("tunnel_not_one", "ingress_not_one", "service", "service_shared", "access_required", "team_name",
+                    "aud_tag", "application_not_one", "policy_not_one", "policy_decision", "policy_include",
+                    "policy_rules")
 # An identifier the read puts in a path: the API's own ids are UUIDs, and nothing else is let into a path.
 IDENTIFIER = re.compile(r"^[0-9A-Za-z-]{1,64}$")
 # The versa root's declaration of versa-base's policy and application, as the root writes them.
@@ -459,11 +460,13 @@ def edge_declared(source: str, progress: dict[str, str] | None = None) -> dict[s
     http = one(r'(?m)^\s*http\s*=\s*"([^"\n]+)"\s*$', blocks[0]) if len(blocks) == 1 else None
     tunnel = one(r'(?m)^\s*name\s*=\s*"([a-z0-9-]{1,63})"\s*$',
                  resource(source, "cloudflare_zero_trust_tunnel_cloudflared", "versa", progress))
-    rules = [entry for entry in entries(resource(source, "cloudflare_zero_trust_tunnel_cloudflared_config", "versa",
-                                                 progress), "ingress")
-             if re.search(r"\bhostname\s*=\s*local\.http\b", entry)]
+    ingress = entries(resource(source, "cloudflare_zero_trust_tunnel_cloudflared_config", "versa", progress), "ingress")
+    rules = [entry for entry in ingress if re.search(r"\bhostname\s*=\s*local\.http\b", entry)]
     rule = rules[0] if len(rules) == 1 else ""
     service = one(r'\bservice\s*=\s*"([^"\n]+)"', rule)
+    # The gate trusts what reaches versa-base's origin to have passed Access: no other rule of the root may lead there.
+    if service and sum(re.findall(r'\bservice\s*=\s*"([^"\n]+)"', entry) == [service] for entry in ingress) != 1:
+        raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's origin once")
     required = one(r"\brequired\s*=\s*(true|false)\b", rule)
     team = one(r'\bteam_name\s*=\s*"([^"\n]+)"', rule)
     audience = one(r"\baud_tag\s*=\s*\[\s*(cloudflare_zero_trust_access_application\.http\.aud)\s*\]", rule)
@@ -514,6 +517,10 @@ def edge_compare(declared_edge: dict[str, Any], applications: list[Any], tunnel_
             and not row.get("deleted_at")]) != 1:
         found.add("tunnel_not_one")
     if ingress is not None:
+        # Another rule that leads to the same origin reaches it without versa-base's Access: what the gate trusts is gone.
+        if len([rule for rule in ingress if isinstance(rule, dict)
+                and rule.get("service") == declared_edge["service"]]) > 1:
+            found.add("service_shared")
         rules = [rule for rule in ingress if isinstance(rule, dict) and normalized(rule.get("hostname")) == name]
         if len(rules) != 1:
             found.add("ingress_not_one")

@@ -69,7 +69,8 @@ def page_of(rows: list, path: str) -> tuple[int, dict]:
 
 
 def edge_rule(name: str) -> dict:
-    return {"hostname": name, "service": EDGE["service"],
+    # versa-base's origin is its own rule's alone; every other name leads somewhere else.
+    return {"hostname": name, "service": EDGE["service"] if name == EDGE["name"] else f"ssh://elsewhere/{name}",
             "originRequest": {"access": {"required": True, "teamName": EDGE["team"], "audTag": [audience(name)]}}}
 
 
@@ -600,7 +601,11 @@ def edge_checks(names: list[str]) -> None:
             ("policy everyone", source.replace("include    = [for e in var.access_emails : { email = { email = e } }]",
                                                "include    = [{ everyone = {} }]")),
             ("application", source.replace("  domain     = local.http\n", "  domain     = \"x.roccho.com\"\n")),
-            ("two tunnels", source + '\nresource "cloudflare_zero_trust_tunnel_cloudflared" "versa" {\n}\n')):
+            ("two tunnels", source + '\nresource "cloudflare_zero_trust_tunnel_cloudflared" "versa" {\n}\n'),
+            # another name that leads to versa-base's origin would reach it without versa-base's Access
+            ("shared origin", source.replace("      { service = \"http_status:404\" },",
+                                             "      { hostname = local.ssh, service = \"" + EDGE["service"] + "\" },\n"
+                                             "      { service = \"http_status:404\" },"))):
         assert broken != source, label
         progress: dict[str, str] = {}
         refused(lambda: read.edge_declared(broken, progress), "the versa root does not declare")
@@ -657,7 +662,11 @@ def edge_checks(names: list[str]) -> None:
             (["aud_tag"], world(ingress=rule_with(audTag=[audience("another")]))),
             (["aud_tag"], world(ingress=rule_with(audTag=[]))),
             (["ingress_not_one"], world(ingress=lambda rules: [r for r in rules if r["hostname"] != EDGE["name"]])),
-            (["ingress_not_one"], world(ingress=lambda rules: rules + [edge_rule(EDGE["name"])])),
+            (["ingress_not_one", "service_shared"], world(ingress=lambda rules: rules + [edge_rule(EDGE["name"])])),
+            # another hostname leading to the same origin, without Access: the gate's trust is gone, whatever its name
+            (["service_shared"], world(ingress=lambda rules: rules + [{"hostname": "other.roccho.com",
+                                                                       "service": EDGE["service"]}])),
+            (["service_shared"], world(ingress=lambda rules: rules + [{"service": EDGE["service"]}])),
             (["tunnel_not_one"], world(tunnels=[])),
             (["tunnel_not_one"], world(tunnels=[{"id": TUNNEL_ID, "name": EDGE["tunnel"]},
                                                 {"id": secrets.token_hex(16), "name": EDGE["tunnel"]}])),
