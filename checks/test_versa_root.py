@@ -255,10 +255,25 @@ def test_plan() -> None:
     # (init and plan with -lock=false), no apply, no output, no seal, the tree byte-identical, and the plan file gone.
     # Its receipt is addresses, actions and attribute names: a value before or after (a secret among them) never.
     planned = {"resource_changes": [
+        # A change nested in the tunnel's config is its leaf's path: only versa-base's service moves, the rules around it
+        # (and the access block under it) do not, and an id unknown until the apply is its own leaf (N1).
         {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "change": {
-            "actions": ["update"], "after_unknown": {},
-            "before": {"account_id": VALUES["CLOUDFLARE_ACCOUNT_ID"], "config": {"ingress": [{"service": "http://127.0.0.1:7824"}]}},
-            "after": {"account_id": VALUES["CLOUDFLARE_ACCOUNT_ID"], "config": {"ingress": [{"service": "unix:/run/atlas-tunnel/tunnel.sock"}]}}}},
+            "actions": ["update"],
+            "before": {"account_id": VALUES["CLOUDFLARE_ACCOUNT_ID"], "config": {"ingress": [
+                {"hostname": "versa-ssh.example", "service": "ssh://127.0.0.1:22"},
+                {"hostname": "versa-base.example", "service": "http://127.0.0.1:7824",
+                 "origin_request": {"access": {"required": True, "aud_tag": ["aud"]}}},
+                {"service": "http_status:404"}]}},
+            "after": {"account_id": VALUES["CLOUDFLARE_ACCOUNT_ID"], "config": {"ingress": [
+                {"hostname": "versa-ssh.example", "service": "ssh://127.0.0.1:22"},
+                {"hostname": "versa-base.example", "service": "unix:/run/atlas-tunnel/tunnel.sock",
+                 "origin_request": {"access": {"required": True, "aud_tag": ["aud"]}}},
+                {"service": "http_status:404"}]}},
+            "after_unknown": {"config": {"ingress": [{}, {}, {"id": True}]}}}},
+        # A sensitive value nested in a block: its path, never its value.
+        {"address": "cloudflare_zero_trust_tunnel_cloudflared.versa", "change": {
+            "actions": ["update"], "before": {"secret": {"value": CLIENT_SECRET}}, "after": {"secret": {"value": TOKEN}},
+            "before_sensitive": {"secret": {"value": True}}, "after_sensitive": {"secret": {"value": True}}}},
         {"address": "cloudflare_zero_trust_access_service_token.muse", "change": {
             "actions": ["delete", "create"], "before": {"client_secret": CLIENT_SECRET, "name": "muse"},
             "after": {"client_secret": None, "name": "muse"}, "after_unknown": {"client_secret": True}}},
@@ -272,7 +287,9 @@ def test_plan() -> None:
             result = jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
                                     sleep=lambda _: None, progress=progress, plan=True)
         assert result == {"kind": "envs.versaRootPlan.v1", "status": "PASS", "writes": "NONE", "changes": [
-            {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "actions": ["update"], "attributes": ["config"]},
+            {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "actions": ["update"],
+             "attributes": ["config.ingress[1].service", "config.ingress[2].id"]},
+            {"address": "cloudflare_zero_trust_tunnel_cloudflared.versa", "actions": ["update"], "attributes": ["secret.value"]},
             {"address": "cloudflare_zero_trust_access_service_token.muse", "actions": ["delete", "create"],
              "attributes": ["client_secret"]}]}, result
         assert children.steps() == ["init", "plan", "show"], children.steps()
@@ -283,12 +300,14 @@ def test_plan() -> None:
         assert not Path(tofu[1][5][len("-out="):]).exists(), "the plan file outlived the entry"
         assert not any("-auto-approve" in argv or "apply" in argv for argv in tofu), tofu
         assert backend.stopped and snapshot(root) == before, "a plan wrote to the tree"
-        assert not any(value in json.dumps(result) for value in PRIVATE)
+        assert not any(value in json.dumps(result) for value in (*PRIVATE, CLIENT_SECRET, TOKEN, "7824", "tunnel.sock"))
     # Without plan the same entry applies (test_apply): the choice is the caller's, and the default is the apply's
     # entry only when the dispatch names it (the workflow's choice, checks/repository.py).
     # A plan whose action is not one of the closed ones, or whose attribute name is not a name, is refused at show.
     for bad in ({"resource_changes": [{"address": "a.b", "change": {"actions": ["forget"]}}]},
                 {"resource_changes": [{"address": "a.b", "change": {"actions": ["update"], "before": {"x y": 1}, "after": {}}}]},
+                {"resource_changes": [{"address": "a.b", "change": {"actions": ["update"], "before": {"m": {"x@example.invalid": 1}},
+                                                                    "after": {"m": {}}}}]},
                 {"resource_changes": [{"address": "a.b[\"x@example.invalid\"]", "change": {"actions": ["update"]}}]}):
         root, children, backend = retained_root(), Children(ref=0, show=json.dumps(bad).encode()), Backend()
         progress = {}

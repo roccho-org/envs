@@ -2507,8 +2507,36 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
 # its scratch, and the plan file is removed before the entry returns.
 VERSA_PLAN_ACTIONS = ("create", "update", "delete", "read", "no-op")
 PLAN_ADDRESS = re.compile(r'[A-Za-z0-9_.\-\["\]]{1,200}')
-PLAN_ATTRIBUTE = re.compile(r"[a-z0-9_]{1,64}")
+# A changed attribute is named by its leaf's path of key names and list indexes (config.ingress[2].service), so a reader
+# sees which field of a nested block moves. A key outside these letters is refused rather than spelled: a map's key may be
+# data (a name, an address), and the receipt carries names of the schema only.
+PLAN_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
+PLAN_DEPTH = 16
 VERSA_PLAN_FILE = "versa.tfplan"
+
+
+def plan_leaves(before: Any, after: Any, unknown: Any, path: str = "", depth: int = 0) -> set[str]:
+    """The paths of the leaves that differ between before and after, or that are unknown until the apply; no value."""
+    require(depth <= PLAN_DEPTH, "a planned attribute is nested too deep")
+    if isinstance(before, dict) or isinstance(after, dict) or isinstance(unknown, dict):
+        b, a, u = (part if isinstance(part, dict) else {} for part in (before, after, unknown))
+        if unknown is True:
+            return {path}
+        found: set[str] = set()
+        for key in {*b, *a, *u}:
+            require(isinstance(key, str) and PLAN_KEY.fullmatch(key) is not None, "a planned attribute name differs")
+            found |= plan_leaves(b.get(key), a.get(key), u.get(key), f"{path}.{key}" if path else key, depth + 1)
+        return found
+    if isinstance(before, list) or isinstance(after, list) or isinstance(unknown, list):
+        b, a, u = (part if isinstance(part, list) else [] for part in (before, after, unknown))
+        if unknown is True:
+            return {path}
+        found = set()
+        for index in range(max(len(b), len(a), len(u))):
+            pick = lambda items: items[index] if index < len(items) else None
+            found |= plan_leaves(pick(b), pick(a), pick(u), f"{path}[{index}]", depth + 1)
+        return found
+    return {path} if before != after or unknown is True else set()
 
 
 def versa_plan_changes(data: bytes) -> list[dict[str, Any]]:
@@ -2531,9 +2559,8 @@ def versa_plan_changes(data: bytes) -> list[dict[str, Any]]:
                 "a planned address differs")
         before, after, unknown = (change.get(key) if isinstance(change.get(key), dict) else {}
                                   for key in ("before", "after", "after_unknown"))
-        names = sorted(key for key in {*before, *after, *unknown}
-                       if before.get(key) != after.get(key) or bool(unknown.get(key)))
-        require(all(PLAN_ATTRIBUTE.fullmatch(name) is not None for name in names), "a planned attribute name differs")
+        # Sensitive leaves (before_sensitive, after_sensitive) need nothing of their own: no leaf's value is ever kept.
+        names = sorted(plan_leaves(before, after, unknown))
         rows.append({"address": address, "actions": list(actions), "attributes": names})
     return rows
 
