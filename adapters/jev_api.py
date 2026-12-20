@@ -982,7 +982,7 @@ def is_age_identity(value: str) -> bool:
 INPUT_TYPES: dict[str, Callable[[str], bool]] = {
     "opaque": lambda value: True,
     # A service token's lifetime: a whole number of hours, in the one shape the fleet's settings use (fleet.DURATION).
-    "duration_hours": lambda value: fleet.DURATION.fullmatch(value) is not None,
+    "duration_hours": lambda value: source_module("fleet").DURATION.fullmatch(value) is not None,
     "age_identity": is_age_identity,
     "age_recipient_list": lambda value: recipient_items(value) is not None,
     "age_recipient": lambda value: AGE_RECIPIENT.fullmatch(value) is not None,
