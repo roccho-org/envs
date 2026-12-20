@@ -899,7 +899,7 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             "required_variables": entries(
                 ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
                 ("CLOUDFLARE_ZONE_ID", "cloudflare_zone_id", "persistent"),
-                ("VERSA_SERVICE_TOKEN_DURATION", "opaque", "persistent"),
+                ("VERSA_SERVICE_TOKEN_DURATION", "duration_hours", "persistent"),
                 (VERSA_RECIPIENT, "age_recipient", "persistent"),
             ),
         },
@@ -979,8 +979,11 @@ def is_age_identity(value: str) -> bool:
     return len(identities) == 1 and AGE_IDENTITY.fullmatch(identities[0]) is not None
 
 
+# A service token's lifetime: a whole number of hours, the closed shape the fleet's settings use for theirs.
+DURATION_HOURS = re.compile(r"[1-9][0-9]{1,5}h")
 INPUT_TYPES: dict[str, Callable[[str], bool]] = {
     "opaque": lambda value: True,
+    "duration_hours": lambda value: DURATION_HOURS.fullmatch(value) is not None,
     "age_identity": is_age_identity,
     "age_recipient_list": lambda value: recipient_items(value) is not None,
     "age_recipient": lambda value: AGE_RECIPIENT.fullmatch(value) is not None,
@@ -989,6 +992,10 @@ INPUT_TYPES: dict[str, Callable[[str], bool]] = {
     "cloudflare_zone_id": lambda value: CLOUDFLARE_ACCOUNT_ID.fullmatch(value) is not None,
     "cloudflare_api_token_id": lambda value: CLOUDFLARE_TOKEN_ID.fullmatch(value) is not None,
 }
+# Kinds whose value is a non-secret policy in a closed shape: the shape is the whole check, and the live-value scan does
+# not run on them. A short number of hours matches any equal number in the tree (the fleet's own decided lifetime, a
+# test's fixture) without anything having leaked; a secret or an identifier keeps the scan.
+NON_SECRET_TYPES = frozenset({"duration_hours"})
 
 
 def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]]:
@@ -1408,7 +1415,7 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
         require_input(progress, INPUT_TYPES[kind](value), name, "shape", f"{plane}: {name} is not a valid {kind}")
         values[name] = value
     for entry in row["required_variables"]:
-        if entry["name"] not in values:
+        if entry["name"] not in values or entry["type"] in NON_SECRET_TYPES:
             continue
         value = values[entry["name"]]
         live = recipient_items(value) if entry["type"] == "age_recipient_list" else [value]
@@ -1432,11 +1439,6 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
             require_input(progress, plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"],
                           entry["name"], "target", "OpenCode Worker account differs")
             allowed_paths = (BINDINGS.as_posix(), WORKER_GO_HANDOFF.as_posix(), "adapters/jev_api.py")
-        # A service token's lifetime is a number of hours, not a secret, and the fleet's decided one is written in its
-        # settings (the one place and its byte-identical mirror). Versa's own Variable may hold the same lifetime: that
-        # is the same decision, not a value stored by mistake. Any other occurrence stays RED.
-        if entry["name"] == "VERSA_SERVICE_TOKEN_DURATION":
-            allowed_paths = ("contracts/fleet-settings.jsonl", "contracts/fleet-settings.json")
         reject_live_values(root, entry["name"], live or [], allowed_paths, progress=progress)
     return values
 

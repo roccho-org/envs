@@ -51,7 +51,7 @@ VALUES = {
     "VERSA_ACCESS_EMAILS": OWNER,
     "CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
     "CLOUDFLARE_ZONE_ID": secrets.token_hex(16),
-    "VERSA_SERVICE_TOKEN_DURATION": f"{secrets.randbelow(90000) + 10000}h",
+    "VERSA_SERVICE_TOKEN_DURATION": f"{secrets.randbelow(90000) + 10000}h",  # duration_hours
     "VERSA_HANDOFF_AGE_RECIPIENT": RECIPIENT,
     jev.ROOT_STATE_GIT_TOKEN: REF_TOKEN,
 }
@@ -496,30 +496,25 @@ def test_contract() -> None:
         red(lambda root, data=data: ((root / jev.VERSA_CIPHERTEXT).write_bytes(data),
                                      jev.set_dev_active(root, True, (jev.VERSA_PLANE,))))
     root = fresh_root()
-    (root / "contracts/note.txt").write_text(VALUES["VERSA_SERVICE_TOKEN_DURATION"])
+    (root / "contracts/note.txt").write_text(VALUES["VERSA_HANDOFF_AGE_RECIPIENT"])
     children, backend = Children(), Backend()
     assert operate(root, children, backend, VALUES) == (None, "gate") and not children.calls and not backend.spawned
-    # Versa's lifetime may equal the fleet's decided one in its settings (both files); anywhere else it is RED.
+    # The lifetime is a non-secret policy in a closed shape (duration_hours): the shape is checked, and the same number
+    # anywhere in the tree (the fleet's settings, a fixture, a note) is not a stored value.
     root = fresh_root()
-    for name in ("contracts/fleet-settings.jsonl", "contracts/fleet-settings.json"):
-        path = root / name
-        text = path.read_text(encoding="utf-8")
-        assert text.count('"service_token_duration":"') == 1, name
-        path.write_text(re.sub(r'"service_token_duration":"[0-9]+h"',
-                               f'"service_token_duration":"{VALUES["VERSA_SERVICE_TOKEN_DURATION"]}"', text),
-                        encoding="utf-8")
+    (root / "contracts/note.txt").write_text(VALUES["VERSA_SERVICE_TOKEN_DURATION"])
     with fixtures.environment(VALUES):
         jev.gate(root, jev.validate_contracts(root), jev.VERSA_PLANE)
-    (root / "contracts/note.txt").write_text(VALUES["VERSA_SERVICE_TOKEN_DURATION"])
-    progress: dict[str, str] = {}
-    with fixtures.environment(VALUES):
-        try:
-            jev.gate(root, jev.validate_contracts(root), jev.VERSA_PLANE, progress=progress)
-        except jev.EnvsError:
-            pass
-        else:
-            raise AssertionError("the lifetime stored outside the fleet's settings was accepted")
-    assert (progress["input"], progress["reason"]) == ("VERSA_SERVICE_TOKEN_DURATION", "stored"), progress
+    for bad in ("0h", "8760", "8760h ", "1d", "87600000h"):
+        progress: dict[str, str] = {}
+        with fixtures.environment({**VALUES, "VERSA_SERVICE_TOKEN_DURATION": bad}):
+            try:
+                jev.gate(root, jev.validate_contracts(root), jev.VERSA_PLANE, progress=progress)
+            except jev.EnvsError:
+                pass
+            else:
+                raise AssertionError(f"a lifetime outside the closed shape was accepted: {bad!r}")
+        assert (progress["input"], progress["reason"]) == ("VERSA_SERVICE_TOKEN_DURATION", "shape"), (bad, progress)
     # The versa account may be the Workers target's public account, which source already names.
     with fixtures.environment({**VALUES, "CLOUDFLARE_ACCOUNT_ID": jev.WORKER_GO_TARGET["account_id"]}):
         jev.gate(fresh_root(), jev.validate_contracts(fresh_root()), jev.VERSA_PLANE)

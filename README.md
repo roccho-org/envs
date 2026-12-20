@@ -370,7 +370,7 @@ stateDiagram-v2
 | `dev-projection/VERSA_STATE_PASSPHRASE` | secret | opaque | persistent |
 | `dev-projection/VERSA_ACCESS_EMAILS` | secret | opaque | persistent |
 | `dev-projection/CLOUDFLARE_ZONE_ID` | variable | cloudflare_zone_id | persistent |
-| `dev-projection/VERSA_SERVICE_TOKEN_DURATION` | variable | opaque | persistent |
+| `dev-projection/VERSA_SERVICE_TOKEN_DURATION` | variable | duration_hours | persistent |
 | `dev-projection/VERSA_HANDOFF_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-projection/LINODE_API_TOKEN` | secret | opaque | persistent |
 | `stg-projection/JEV_API_KEY` | secret | opaque | persistent |
@@ -904,10 +904,10 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
 
 - Inputs: the account and zone are the environment's coordinates, so the root reads the Environment's shared
   `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID` Variables; there are no `VERSA_`-prefixed copies of them. The service
-  token lifetime is a per-token security policy, so it stays versa's own `VERSA_SERVICE_TOKEN_DURATION` Variable (its value
-  may equal the fleet's decided lifetime in `contracts/fleet-settings.jsonl` and its mirror, the one place the gate allows
-  it besides the Environment) and is
-  not promoted to a shared slot. The Cloudflare token, the state passphrase and the email list are versa's own
+  token lifetime is a per-token security policy, so it stays versa's own `VERSA_SERVICE_TOKEN_DURATION` Variable and is
+  not promoted to a shared slot. Its kind is `duration_hours`: a whole number of hours (`[1-9][0-9]{1,5}h`), checked by
+  that shape alone. A non-secret policy value is not scanned for in the tree, since an equal number elsewhere (the
+  fleet's decided lifetime, a fixture) is not a leak. The state passphrase and the email list are versa's own
   Secrets, and the handoff recipient its own Variable, so the versa credential and storage boundary is not shared with
   Pages, Mail, the OpenCode Worker or rent. The workflow maps each name to itself only (`NAME: ${{ vars.NAME }}` or
   `${{ secrets.NAME }}`), never `A || B`, and the adapter reads only those names: an unset one is RED at `gate`.
