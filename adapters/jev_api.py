@@ -1432,6 +1432,11 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
             require_input(progress, plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"],
                           entry["name"], "target", "OpenCode Worker account differs")
             allowed_paths = (BINDINGS.as_posix(), WORKER_GO_HANDOFF.as_posix(), "adapters/jev_api.py")
+        # A service token's lifetime is a number of hours, not a secret, and the fleet's decided one is written in its
+        # settings (the one place and its byte-identical mirror). Versa's own Variable may hold the same lifetime: that
+        # is the same decision, not a value stored by mistake. Any other occurrence stays RED.
+        if entry["name"] == "VERSA_SERVICE_TOKEN_DURATION":
+            allowed_paths = ("contracts/fleet-settings.jsonl", "contracts/fleet-settings.json")
         reject_live_values(root, entry["name"], live or [], allowed_paths, progress=progress)
     return values
 
