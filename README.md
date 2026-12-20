@@ -885,6 +885,12 @@ dev-projection shared coordinate Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZO
 → ciphertext handoff PR
 ```
 
+The dispatch's `versa_root` choice is `plan` unless it names `apply`. The plan job is read-only on the repository and runs
+`envs-effect versa-root --plan`: the same gate and inputs, `tofu init` and `tofu plan` with `-lock=false` and no state
+ref made, then `tofu show -json`, and a receipt of each changed resource's address, actions and changed attribute
+names (`envs.versaRootPlan.v1`, `writes: NONE`), never a value. Nothing is applied, locked, pushed or sealed, and the plan
+file is removed before the entry returns. The apply job runs only with `versa_root=apply`.
+
 - Inputs: the account and zone are the environment's coordinates, so the root reads the Environment's shared
   `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID` Variables; there are no `VERSA_`-prefixed copies of them. The service
   token lifetime is a per-token security policy, so it stays versa's own `VERSA_SERVICE_TOKEN_DURATION` Variable and is

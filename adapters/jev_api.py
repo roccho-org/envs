@@ -2501,12 +2501,50 @@ def versa_zone_read_token(root: Path = ROOT, *, api: "Api | None" = None, runner
             "state_ref": ZONE_READ_STATE_BACKEND["ref"]}
 
 
+# (versa root plan) What an apply of the versa root would change, written nowhere: no state ref is created, no lock is
+# taken, no state is pushed and nothing is sealed. The receipt carries each changed resource's address, its actions and
+# the names of the attributes that differ, never a value: the plan's values, before or after, stay in this process and
+# its scratch, and the plan file is removed before the entry returns.
+VERSA_PLAN_ACTIONS = ("create", "update", "delete", "read", "no-op")
+PLAN_ADDRESS = re.compile(r'[A-Za-z0-9_.\-\["\]]{1,200}')
+PLAN_ATTRIBUTE = re.compile(r"[a-z0-9_]{1,64}")
+VERSA_PLAN_FILE = "versa.tfplan"
+
+
+def versa_plan_changes(data: bytes) -> list[dict[str, Any]]:
+    try:
+        plan = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise EnvsError("OpenTofu show is not JSON") from None
+    require(isinstance(plan, dict), "OpenTofu show differs")
+    rows: list[dict[str, Any]] = []
+    for item in plan.get("resource_changes") or []:
+        change = item.get("change") if isinstance(item, dict) else None
+        require(isinstance(change, dict), "a planned change differs")
+        actions = change.get("actions")
+        require(isinstance(actions, list) and bool(actions) and all(action in VERSA_PLAN_ACTIONS for action in actions),
+                "a planned action is not one of the closed actions")
+        if actions in (["no-op"], ["read"]):
+            continue
+        address = item.get("address")
+        require(isinstance(address, str) and PLAN_ADDRESS.fullmatch(address) is not None and "@" not in address,
+                "a planned address differs")
+        before, after, unknown = (change.get(key) if isinstance(change.get(key), dict) else {}
+                                  for key in ("before", "after", "after_unknown"))
+        names = sorted(key for key in {*before, *after, *unknown}
+                       if before.get(key) != after.get(key) or bool(unknown.get(key)))
+        require(all(PLAN_ATTRIBUTE.fullmatch(name) is not None for name in names), "a planned attribute name differs")
+        rows.append({"address": address, "actions": list(actions), "attributes": names})
+    return rows
+
+
 def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
                local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
-               progress: dict[str, str] | None = None) -> dict[str, Any]:
+               progress: dict[str, str] | None = None, plan: bool = False) -> dict[str, Any]:
     # Standard OpenTofu applies the versa root on its encrypted, locked GitHub-ref state and seals the credentials
     # output for the one handoff recipient. A rerun converges on the same state and reseals; no destroy, import,
     # unlock or retry. progress["stage"] names how far it got, for a closed failure line.
+    # With plan, the same inputs and state answer what an apply would change, and nothing is written (VERSA_PLAN_FILE).
     progress = {} if progress is None else progress
     progress["stage"] = "gate"
     contracts = validate_contracts(root)
@@ -2529,6 +2567,23 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
         "TF_VAR_service_token_duration": inputs["VERSA_SERVICE_TOKEN_DURATION"],
         "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
     })
+    if plan:
+        # No state ref is made here (a plan on a ref that is not there fails at init), and no lock is taken.
+        progress["stage"] = "backend"
+        process, url, _ = start_root_backend(tools, home, token, spawn, local_get, sleep, VERSA_STATE_BACKEND)
+        planned = work / VERSA_PLAN_FILE
+        try:
+            progress["stage"] = "init"
+            tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=false", *root_backend_config(url))
+            progress["stage"] = "plan"
+            tofu(tools, work, env, runner, "plan", "-input=false", "-no-color", "-lock=false", "-refresh=true",
+                 f"-out={planned}")
+            progress["stage"] = "show"
+            changes = versa_plan_changes(tofu(tools, work, env, runner, "show", "-json", str(planned)))
+        finally:
+            stop(process)
+            planned.unlink(missing_ok=True)
+        return {"kind": "envs.versaRootPlan.v1", "status": "PASS", "writes": "NONE", "changes": changes}
     progress["stage"] = "state_ref"
     ensure_state_ref(root, tools, runner, home, VERSA_STATE_BACKEND)
     progress["stage"] = "backend"
@@ -3685,7 +3740,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("rent-root-migrate")
     sub.add_parser("rent-root-plan")
     # Applies the versa root on its GitHub-ref state and seals its envelope; inputs only from the declared environment.
-    sub.add_parser("versa-root")
+    # --plan says what that apply would change, by addresses, actions and attribute names, and writes nothing.
+    versa_parser = sub.add_parser("versa-root")
+    versa_parser.add_argument("--plan", action="store_true")
     # Applies the small root that issues the read's token and seals it into its own envelope (design plan §3 段 0, (0b)).
     # Run by the issuing dispatch alone, with the issuer token placed for that dispatch.
     sub.add_parser("versa-zone-read-token")
@@ -3783,10 +3840,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             # Only a closed kind and stage leave on failure: never a message, child output or value.
             progress = {}
             try:
-                result = versa_root(root, progress=progress)
+                result = versa_root(root, progress=progress, plan=args.plan)
             except Exception as exc:
                 kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
-                print(f"VERSA_ROOT=RED: {kind} at {progress.get('stage', 'gate')}", file=sys.stderr)
+                label = "VERSA_ROOT_PLAN" if args.plan else "VERSA_ROOT"
+                print(f"{label}=RED: {kind} at {progress.get('stage', 'gate')}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "versa-zone-read-token":

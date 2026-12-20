@@ -121,9 +121,9 @@ class Children:
     # is one answer per `tofu output -json zone_read`, so a root can be made to answer a value twice or not at all.
     def __init__(self, ref: int = 2, fail: str | None = None, output: bytes | None = None,
                  recipient: str | None = None, plan_exit: int = 0,
-                 zone_outputs: list[bytes] | None = None) -> None:
+                 zone_outputs: list[bytes] | None = None, show: bytes = b"{}") -> None:
         self.ref, self.fail, self.output, self.recipient = ref, fail, credentials() if output is None else output, recipient
-        self.plan_exit = plan_exit
+        self.plan_exit, self.show = plan_exit, show
         self.zone_outputs = [] if zone_outputs is None else list(zone_outputs)
         self.calls: list[tuple[list[str], bytes | None, dict[str, str]]] = []
 
@@ -145,7 +145,7 @@ class Children:
             zone = self.zone_outputs.pop(0) if self.zone_outputs else json.dumps({"token": ZONE_TOKEN}).encode() + b"\n"
         else:
             zone = b""
-        body = {"commit-tree": COMMIT.encode() + b"\n",
+        body = {"commit-tree": COMMIT.encode() + b"\n", "show": self.show,
                 "output": self.output if name == "credentials" else zone,
                 "sops": envelope((self.recipient or env.get("SOPS_AGE_RECIPIENTS", ""),),
                                  keys=(jev.VERSA_INGRESS_TOKEN,)
@@ -248,6 +248,59 @@ def test_apply() -> None:
         assert after.pop(jev.VERSA_PLANE)["migration_state"] == "ACTIVE" and before.pop(jev.VERSA_PLANE) and after == before
         assert not any(value.encode() in data for value in PRIVATE for data in snapshot(root).values())
         assert not any(value in json.dumps(result) for value in PRIVATE)
+
+
+def test_plan() -> None:
+    # The plan says what an apply would change and writes nothing: no git child (no state ref made or pushed), no lock
+    # (init and plan with -lock=false), no apply, no output, no seal, the tree byte-identical, and the plan file gone.
+    # Its receipt is addresses, actions and attribute names: a value before or after (a secret among them) never.
+    planned = {"resource_changes": [
+        {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "change": {
+            "actions": ["update"], "after_unknown": {},
+            "before": {"account_id": VALUES["CLOUDFLARE_ACCOUNT_ID"], "config": {"ingress": [{"service": "http://127.0.0.1:7824"}]}},
+            "after": {"account_id": VALUES["CLOUDFLARE_ACCOUNT_ID"], "config": {"ingress": [{"service": "unix:/run/atlas-tunnel/tunnel.sock"}]}}}},
+        {"address": "cloudflare_zero_trust_access_service_token.muse", "change": {
+            "actions": ["delete", "create"], "before": {"client_secret": CLIENT_SECRET, "name": "muse"},
+            "after": {"client_secret": None, "name": "muse"}, "after_unknown": {"client_secret": True}}},
+        {"address": 'cloudflare_dns_record.this["versa-base"]', "change": {"actions": ["no-op"], "before": {}, "after": {}}},
+    ]}
+    for make, ref in ((retained_root, 0), (fresh_root, 2)):
+        root, children, backend = make(), Children(ref=ref, show=json.dumps(planned).encode()), Backend()
+        before = snapshot(root)
+        progress: dict[str, str] = {}
+        with fixtures.environment(VALUES):
+            result = jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
+                                    sleep=lambda _: None, progress=progress, plan=True)
+        assert result == {"kind": "envs.versaRootPlan.v1", "status": "PASS", "writes": "NONE", "changes": [
+            {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "actions": ["update"], "attributes": ["config"]},
+            {"address": "cloudflare_zero_trust_access_service_token.muse", "actions": ["delete", "create"],
+             "attributes": ["client_secret"]}]}, result
+        assert children.steps() == ["init", "plan", "show"], children.steps()
+        tofu = [argv[2:] for argv, _, _ in children.calls]
+        assert tofu[0][:4] == ["init", "-input=false", "-no-color", "-lock=false"], tofu[0]
+        assert tofu[1][:5] == ["plan", "-input=false", "-no-color", "-lock=false", "-refresh=true"] and len(tofu[1]) == 6
+        assert tofu[1][5].startswith("-out=") and tofu[2] == ["show", "-json", tofu[1][5][len("-out="):]]
+        assert not Path(tofu[1][5][len("-out="):]).exists(), "the plan file outlived the entry"
+        assert not any("-auto-approve" in argv or "apply" in argv for argv in tofu), tofu
+        assert backend.stopped and snapshot(root) == before, "a plan wrote to the tree"
+        assert not any(value in json.dumps(result) for value in PRIVATE)
+    # Without plan the same entry applies (test_apply): the choice is the caller's, and the default is the apply's
+    # entry only when the dispatch names it (the workflow's choice, checks/repository.py).
+    # A plan whose action is not one of the closed ones, or whose attribute name is not a name, is refused at show.
+    for bad in ({"resource_changes": [{"address": "a.b", "change": {"actions": ["forget"]}}]},
+                {"resource_changes": [{"address": "a.b", "change": {"actions": ["update"], "before": {"x y": 1}, "after": {}}}]},
+                {"resource_changes": [{"address": "a.b[\"x@example.invalid\"]", "change": {"actions": ["update"]}}]}):
+        root, children, backend = retained_root(), Children(ref=0, show=json.dumps(bad).encode()), Backend()
+        progress = {}
+        with fixtures.environment(VALUES):
+            try:
+                jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
+                               sleep=lambda _: None, progress=progress, plan=True)
+            except jev.EnvsError:
+                pass
+            else:
+                raise AssertionError(f"a plan that is not closed was accepted: {bad}")
+        assert progress["stage"] == "show" and backend.stopped, progress
 
 
 def test_emails() -> None:
@@ -1040,6 +1093,7 @@ def main() -> None:
     try:
         jev.validate_contracts(ROOT)
         test_apply()
+        test_plan()
         test_emails()
         test_red()
         test_contract()

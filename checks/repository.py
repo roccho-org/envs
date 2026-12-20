@@ -291,7 +291,12 @@ RENT_INSPECT_GATE = RELOCATION_GATE
 # versa root the day its token is placed, and an apply would issue a token it never asked for.
 VERSA_APPLY_GATE = RELOCATION_GATE.replace(
     " && github.sha == inputs.expected_source_sha",
-    " && inputs.issue_zone_read_token == 'no' && github.sha == inputs.expected_source_sha")
+    " && inputs.issue_zone_read_token == 'no' && inputs.versa_root == 'apply' && github.sha == inputs.expected_source_sha")
+# The versa root's plan is the dispatch's default and the apply its explicit choice: the plan job's gate is the apply's
+# with the other choice, and the job is read-only on the repository, so its state child cannot push a state or a lock.
+VERSA_PLAN_GATE = VERSA_APPLY_GATE.replace("inputs.versa_root == 'apply'", "inputs.versa_root == 'plan'")
+VERSA_PLAN_STEPS = ["Checkout exact canonical revision", "Obtain provided effect artifact", "Record effect toolchain identity",
+                    "Plan the versa root and write nothing"]
 VERSA_ISSUING_GATE = RELOCATION_GATE.replace(
     " && github.sha == inputs.expected_source_sha",
     " && inputs.issue_zone_read_token == 'yes' && github.sha == inputs.expected_source_sha")
@@ -1199,16 +1204,32 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     # keeps only its closed receipt; the apply job runs the same read after itself, and nothing runs in front of it.
     versa = texts["project-dev-versa-tunnel.yml"]
     versa_jobs = versa[versa.find("\njobs:\n"):]
-    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa_jobs) == ["project", "issue-zone-read-token", "drift"],
-            "versa workflow must hold the apply job, then the issuing job, then the ingress read's job")
-    project_job = versa_jobs[versa_jobs.index("\n  project:\n"):versa_jobs.index("\n  issue-zone-read-token:\n")]
+    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa_jobs) == ["project", "plan", "issue-zone-read-token", "drift"],
+            "versa workflow must hold the apply job, then its plan, then the issuing job, then the ingress read's job")
+    project_job = versa_jobs[versa_jobs.index("\n  project:\n"):versa_jobs.index("\n  plan:\n")]
+    plan_job = versa_jobs[versa_jobs.index("\n  plan:\n"):versa_jobs.index("\n  issue-zone-read-token:\n")]
+    require("      versa_root:\n" in versa and "        options: ['plan', 'apply']\n        default: 'plan'\n" in versa,
+            "the versa dispatch must plan unless it names the apply")
+    require(plan_job.count(VERSA_PLAN_GATE) == 1
+            and plan_job.find(VERSA_PLAN_GATE) < plan_job.find("    runs-on:")
+            < plan_job.find("    environment: dev-projection\n")
+            < plan_job.find("    permissions:\n      actions: read\n      contents: read\n    steps:\n")
+            and re.findall(r"(?m)^      - name: (.+)$", plan_job) == VERSA_PLAN_STEPS
+            and plan_job.count(f"run: '{EFFECT_ENTRY} versa-root --plan'\n") == 1
+            and plan_job.count("GITHUB_TOKEN") == 1
+            and not any(token in plan_job for token in ("tool/git", "tool/gh", "upload-artifact", "actions/cache",
+                                                        "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "ZONE_READ",
+                                                        "CLOUDFLARE_TOKEN_ISSUER"))
+            and {name for _, name in declared_inputs(environments["dev.versa-root"])}
+            <= set(re.findall(r"(?m)^ {10}([A-Za-z_][A-Za-z0-9_-]*):", plan_job)),
+            "the versa plan job must be read-only, gated on its own choice, and run the plan entry alone")
     issuing_job = versa_jobs[versa_jobs.index("\n  issue-zone-read-token:\n"):versa_jobs.index("\n  drift:\n")]
     drift = versa_jobs[versa_jobs.index("\n  drift:\n"):]
     require(project_job.count(VERSA_APPLY_GATE) == 1
             and project_job.find(VERSA_APPLY_GATE) < project_job.find("    runs-on:")
             < project_job.find("    environment: dev-projection\n")
             and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", versa)) == {"expected_source_sha",
-                                                                              "issue_zone_read_token"}
+                                                                              "issue_zone_read_token", "versa_root"}
             and versa.count(f"run: '{EFFECT_ENTRY} versa-root'\n") == 1
             and project_job.count("GITHUB_TOKEN") == 1 and "          GITHUB_TOKEN: ${{ github.token }}\n" in project_job
             and project_job.find("GITHUB_TOKEN") < project_job.find(f"{EFFECT_ENTRY} versa-root")
