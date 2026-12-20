@@ -1380,7 +1380,8 @@ def reject_live_values(root: Path, name: str, values: list[str],
         relative = path.relative_to(root).as_posix()
         data = path.read_bytes()
         if relative in {WORKER_GO_CIPHER.as_posix(), CIPHERTEXT.as_posix(), RENT_CIPHERTEXT.as_posix(), CLIENT_CIPHERTEXT.as_posix(),
-                        VERSA_CIPHERTEXT.as_posix(), *(path.as_posix() for path in OCI_CIPHERTEXTS.values())}:
+                        VERSA_CIPHERTEXT.as_posix(), ZONE_READ_CIPHERTEXT.as_posix(),
+                        *(path.as_posix() for path in OCI_CIPHERTEXTS.values())}:
             data = without_recipient_metadata(data.decode("utf-8", errors="replace")).encode()
         for value in values:
             if value.encode() in data:

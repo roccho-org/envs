@@ -629,6 +629,25 @@ def test_zone_read_token_gate_names_the_input() -> None:
     assert progress == {"input": "CLOUDFLARE_ACCOUNT_ID", "reason": "target"}, progress
 
 
+def test_zone_read_token_gate_second_issue() -> None:
+    # The first issue after the envelope's handoff stopped at `ZONE_READ_AGE_RECIPIENT stored`: the envelope the issue before
+    # sealed names its one recipient in its metadata, as every envelope here does, and the gate read that line as the value
+    # stored in Git. The recipient line of the read's own envelope is metadata; the same value anywhere else is still stored.
+    recipient = ZONE_VALUES[jev.ZONE_READ_RECIPIENT]
+    root = fresh_root()
+    (root / jev.ZONE_READ_CIPHERTEXT).write_bytes(envelope((recipient,), keys=("VERSA_ZONE_READ_TOKEN",)))
+    jev.reject_live_values(root, jev.ZONE_READ_RECIPIENT, [recipient])
+    (root / jev.ZONE_READ_CIPHERTEXT).write_bytes(envelope((recipient,), keys=("VERSA_ZONE_READ_TOKEN",), data=recipient))
+    progress: dict[str, str] = {}
+    try:
+        jev.reject_live_values(root, jev.ZONE_READ_RECIPIENT, [recipient], progress=progress)
+    except jev.EnvsError:
+        pass
+    else:
+        raise AssertionError("the recipient stored in the envelope's body was accepted")
+    assert progress == {"input": jev.ZONE_READ_RECIPIENT, "reason": "stored"}, progress
+
+
 def test_seal_names_its_check() -> None:
     # The seal's refusals carry which check it was, from a closed set, and never a value, a recipient or a plaintext:
     # the line says `at seal: metadata`, the way the gate's says `at gate: NAME reason`. This is the stage the fifth
@@ -1033,6 +1052,7 @@ def main() -> None:
         test_zone_read_token_gate()
         test_zone_read_token_gate_account_home()
         test_zone_read_token_gate_names_the_input()
+        test_zone_read_token_gate_second_issue()
         test_main()
         if args.tools is None:
             print("real versa roundtrip: NOT RUN (the check workflow runs it with --tools and --age-keygen)")
