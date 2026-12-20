@@ -46,7 +46,6 @@ LISTS = {
 }
 VALUES = {
     "ENVS_EFFECT_TOOLCHAIN": fixtures.MANIFEST,
-    "VERSA_CLOUDFLARE_API_TOKEN": "cf-" + secrets.token_urlsafe(24),
     "VERSA_STATE_PASSPHRASE": secrets.token_hex(32),
     "VERSA_ACCESS_EMAILS": OWNER,
     "CLOUDFLARE_ACCOUNT_ID": fixtures.ACCOUNT_ID,
@@ -71,9 +70,31 @@ ZONE_TOKEN = "cf-" + secrets.token_urlsafe(30)
 TOKEN = secrets.token_urlsafe(180)
 CLIENT_ID = secrets.token_hex(16) + ".access"
 CLIENT_SECRET = secrets.token_hex(32)
+# The fleet's apply token, which the versa root takes from that token root's state: no Environment value.
+FLEET_TOKEN = "cf-" + secrets.token_urlsafe(30)
 PRIVATE = [*(VALUES[name] for name in jev.VERSA_SECRETS), *INVITED, REF_TOKEN, TOKEN, CLIENT_ID, CLIENT_SECRET,
-           ZONE_TOKEN, ZONE_VALUES[jev.ZONE_READ_ISSUER], ZONE_VALUES["VERSA_STATE_PASSPHRASE"]]
+           ZONE_TOKEN, FLEET_TOKEN, ZONE_VALUES[jev.ZONE_READ_ISSUER], ZONE_VALUES["VERSA_STATE_PASSPHRASE"]]
 COMMIT = secrets.token_hex(20)
+
+
+def held(token: str | None = FLEET_TOKEN, declared: list[str] | None = None) -> bytes:
+    # What the fleet's token root answers to `tofu output -json`: the token and the declaration it was issued for.
+    words = list(jev.FLEET_TOKEN_DECLARED) if declared is None else declared
+    return json.dumps({"fleet_apply": {"sensitive": True, "type": "object",
+                                       "value": {"token": token, "declared": words}}}).encode()
+
+
+class FleetApi:
+    # The fleet token's own GETs (verify, then each route): one status for every route, or one route refused.
+    def __init__(self, status: int = 200, refuse: str | None = None) -> None:
+        self.status, self.refuse, self.calls = status, refuse, []
+
+    def __call__(self, method: str, path: str, token: str, body: object) -> tuple[int, object]:
+        self.calls.append((method, path, token))
+        assert method == "GET" and body is None and token == FLEET_TOKEN, (method, path)
+        if self.refuse is not None and self.refuse in path:
+            return self.status, {}
+        return 200, {"success": True, "result": {"status": "active"} if path == "/user/tokens/verify" else []}
 
 
 def credentials() -> bytes:
@@ -119,11 +140,14 @@ def snapshot(root: Path) -> dict[str, bytes]:
 class Children:
     # Fake git, OpenTofu and sops. ref is the ls-remote exit; fail names one step that returns non-zero; zone_outputs
     # is one answer per `tofu output -json zone_read`, so a root can be made to answer a value twice or not at all.
+    # fleet is the fleet token root's whole output; nth is which occurrence of the failing step fails (the fleet token
+    # root's init comes before the versa root's).
     def __init__(self, ref: int = 2, fail: str | None = None, output: bytes | None = None,
                  recipient: str | None = None, plan_exit: int = 0,
-                 zone_outputs: list[bytes] | None = None, show: bytes = b"{}") -> None:
+                 zone_outputs: list[bytes] | None = None, show: bytes = b"{}", fleet: bytes | None = None,
+                 nth: int = 1) -> None:
         self.ref, self.fail, self.output, self.recipient = ref, fail, credentials() if output is None else output, recipient
-        self.plan_exit, self.show = plan_exit, show
+        self.plan_exit, self.show, self.fleet, self.nth = plan_exit, show, held() if fleet is None else fleet, nth
         self.zone_outputs = [] if zone_outputs is None else list(zone_outputs)
         self.calls: list[tuple[list[str], bytes | None, dict[str, str]]] = []
 
@@ -137,11 +161,14 @@ class Children:
         assert not any(value in item for value in PRIVATE for item in argv), argv
         assert jev.ROOT_STATE_GIT_TOKEN not in env, "the ref principal reached a non-backend child"
         step = self.step(argv)
-        code = self.ref if step == "ls-remote" else 1 if step == self.fail else 0
+        seen = sum(1 for call, _, _ in self.calls if self.step(call) == step)
+        code = self.ref if step == "ls-remote" else 1 if step == self.fail and seen == self.nth else 0
         if step == "plan":
             code = self.plan_exit
-        name = argv[4] if argv[0] == TOOLS["tofu"] and argv[2] == "output" else ""
-        if step == "output" and name != "credentials":
+        name = argv[4] if argv[0] == TOOLS["tofu"] and argv[2] == "output" and len(argv) > 4 else ""
+        if step == "output" and len(argv) == 4:
+            zone = self.fleet
+        elif step == "output" and name != "credentials":
             zone = self.zone_outputs.pop(0) if self.zone_outputs else json.dumps({"token": ZONE_TOKEN}).encode() + b"\n"
         else:
             zone = b""
@@ -159,8 +186,9 @@ class Children:
 
 class Backend:
     # A fake loopback upstream child: its GET reply decides PRESENT/ABSENT/UNKNOWN; stop is recorded.
-    def __init__(self, reply: tuple[int, bytes] = (204, b"")) -> None:
-        self.reply, self.spawned, self.gets, self.stopped = reply, [], [], False
+    # skip: how many GETs answer (204, b"") before reply does (the fleet token root's backend starts first).
+    def __init__(self, reply: tuple[int, bytes] = (204, b""), skip: int = 0) -> None:
+        self.reply, self.skip, self.spawned, self.gets, self.stopped = reply, skip, [], [], False
 
     def spawn(self, argv, env):
         self.spawned.append((list(argv), dict(env)))
@@ -182,16 +210,17 @@ class Backend:
 
     def get(self, url):
         self.gets.append(url)
-        return self.reply
+        return (204, b"") if len(self.gets) <= self.skip else self.reply
 
 
-def operate(root: Path, children: Children, backend: Backend, values: dict[str, str]) -> tuple[dict | None, str]:
+def operate(root: Path, children: Children, backend: Backend, values: dict[str, str],
+            api: FleetApi | None = None) -> tuple[dict | None, str]:
     progress: dict[str, str] = {}
     result = None
     with fixtures.environment(values):
         try:
             result = jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
-                                    sleep=lambda _: None, progress=progress)
+                                    sleep=lambda _: None, api=FleetApi() if api is None else api, progress=progress)
         except jev.EnvsError as exc:
             assert not any(value in str(exc) for value in PRIVATE), str(exc)
     assert not {"import", "destroy", "force-unlock"} & set(children.steps()), children.steps()
@@ -202,15 +231,16 @@ def operate(root: Path, children: Children, backend: Backend, values: dict[str, 
 def test_apply() -> None:
     # First handoff and a later one, on a missing and an existing state ref: the same converging operation.
     for make, ref in ((fresh_root, 2), (retained_root, 2), (fresh_root, 0), (retained_root, 0)):
-        root, children, backend, api = make(), Children(ref=ref), Backend(), ZoneApi()
+        root, children, backend, api = make(), Children(ref=ref), Backend(), FleetApi()
         before = {row["id"]: row for row in jev.load_jsonl(root / jev.ENVIRONMENTS)}
-        result, stage = operate(root, children, backend, VALUES)
+        result, stage = operate(root, children, backend, VALUES, api)
         assert result == {"kind": "envs.versaRootResult.v1", "status": "PASS",
                           "ciphertext": jev.VERSA_CIPHERTEXT.as_posix(), "recipient_count": 1,
                           "target_apply": "NOT_RUN", "client_access": "UNPROVED"}, result
         assert stage == "write"
         created = ["commit-tree", "push"] if ref == 2 else []
-        assert children.steps() == ["ls-remote", *created, "init", "apply", "output", "sops"], children.steps()
+        assert children.steps() == ["init", "output", "ls-remote", *created, "init", "apply", "output", "sops"], \
+            children.steps()
         git = [call for call in children.calls if call[0][0] == TOOLS["git"]]
         url = "https://github.com/roccho-org/envs.git"
         assert git[0][0][1:] == ["-C", str(root), "ls-remote", "--exit-code", url, "refs/heads/tofu-state"]
@@ -220,13 +250,27 @@ def test_apply() -> None:
                                      f"{COMMIT}:refs/heads/tofu-state"]
         for _, _, env in git:
             assert set(env) - {"TMPDIR", "LANG", "LC_ALL", "CI"} == {"PATH", "HOME", *jev.STATE_REF_AUTHOR}, sorted(env)
-        # Only the backend child holds the ref principal, and it serves the versa state path.
-        (argv, env), = backend.spawned
+        # Only the backend children hold the ref principal: the fleet token root's state first, then the versa state path.
+        fleet_backend, (argv, env) = backend.spawned
+        assert fleet_backend[1][jev.ROOT_STATE_GIT_TOKEN] == REF_TOKEN
+        assert "state=state%2Fdev-fleet-token.json" in backend.gets[0], backend.gets[0]
+        backend.gets.pop(0)
         assert argv[:2] == [TOOLS["terraform_backend_git"], "--address"] and env[jev.ROOT_STATE_GIT_TOKEN] == REF_TOKEN
         assert set(env) - {"TMPDIR", "LANG", "LC_ALL", "CI"} == {"PATH", "HOME", "GIT_USERNAME", jev.ROOT_STATE_GIT_TOKEN}
         assert backend.gets[0].startswith(f"http://{argv[2]}/?type=git&repository=https%3A%2F%2Fgithub.com%2Froccho-org"
                                           "%2Fenvs.git&ref=tofu-state&state=state%2Fdev-versa-cloudflare.json")
         tofu = [call for call in children.calls if call[0][0] == TOOLS["tofu"]]
+        # The fleet's token root answers by init and output alone, under its own key and with no Cloudflare token.
+        fleet, tofu = tofu[:2], tofu[2:]
+        assert [argv[2:4] for argv, _, _ in fleet] == [["init", "-input=false"], ["output", "-json"]], fleet
+        assert "-lock=true" in fleet[0][0] and len(fleet[1][0]) == 4
+        for _, stdin, env in fleet:
+            assert stdin is None and set(env) - {"TMPDIR", "LANG", "LC_ALL", "CI"} == {
+                "PATH", "HOME", "TF_ENCRYPTION", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
+            assert env["TF_ENCRYPTION"] == jev.encryption_config(jev.FLEET_TOKEN_ROOT_KEY, VALUES["VERSA_STATE_PASSPHRASE"])
+        assert [path for _, path, _ in api.calls] == ["/user/tokens/verify", *(
+            path.format(account=VALUES["CLOUDFLARE_ACCOUNT_ID"], zone=VALUES["CLOUDFLARE_ZONE_ID"])
+            for _, path in jev.FLEET_TOKEN_ROUTES)], api.calls
         assert tofu[0][0][3:] == ["-input=false", "-no-color", "-lock=true", *jev.root_backend_config(backend.gets[0])]
         assert tofu[1][0][3:] == ["-input=false", "-auto-approve", "-no-color", "-lock=true"]
         assert tofu[2][0][3:] == ["-json", "credentials"]
@@ -235,6 +279,7 @@ def test_apply() -> None:
                 "PATH", "HOME", "CLOUDFLARE_API_TOKEN", "TF_ENCRYPTION", "TF_VAR_account_id", "TF_VAR_zone_id",
                 "TF_VAR_access_emails", "TF_VAR_service_token_duration", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
             assert env["TF_ENCRYPTION"] == jev.encryption_config("k0", VALUES["VERSA_STATE_PASSPHRASE"])
+            assert env["CLOUDFLARE_API_TOKEN"] == FLEET_TOKEN
             assert env["TF_VAR_access_emails"] == json.dumps([OWNER])
             # The shared coordinates and the own token lifetime reach OpenTofu under their native names, from one name.
             assert (env["TF_VAR_account_id"], env["TF_VAR_zone_id"], env["TF_VAR_service_token_duration"]) == (
@@ -285,15 +330,19 @@ def test_plan() -> None:
         progress: dict[str, str] = {}
         with fixtures.environment(VALUES):
             result = jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
-                                    sleep=lambda _: None, progress=progress, plan=True)
+                                    sleep=lambda _: None, api=FleetApi(), progress=progress, plan=True)
         assert result == {"kind": "envs.versaRootPlan.v1", "status": "PASS", "writes": "NONE", "changes": [
             {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "actions": ["update"],
              "attributes": ["config.ingress[1].service", "config.ingress[2].id"]},
             {"address": "cloudflare_zero_trust_tunnel_cloudflared.versa", "actions": ["update"], "attributes": ["secret.value"]},
             {"address": "cloudflare_zero_trust_access_service_token.muse", "actions": ["delete", "create"],
              "attributes": ["client_secret"]}]}, result
-        assert children.steps() == ["init", "plan", "show"], children.steps()
+        assert children.steps() == ["init", "output", "init", "plan", "show"], children.steps()
         tofu = [argv[2:] for argv, _, _ in children.calls]
+        # The fleet token root's init takes no lock either, and its output is the whole state's, read and not planned.
+        assert tofu[0][:4] == ["init", "-input=false", "-no-color", "-lock=false"] and tofu[1] == ["output", "-json"], tofu
+        assert children.calls[2][2]["CLOUDFLARE_API_TOKEN"] == FLEET_TOKEN
+        tofu = tofu[2:]
         assert tofu[0][:4] == ["init", "-input=false", "-no-color", "-lock=false"], tofu[0]
         assert tofu[1][:5] == ["plan", "-input=false", "-no-color", "-lock=false", "-refresh=true"] and len(tofu[1]) == 6
         assert tofu[1][5].startswith("-out=") and tofu[2] == ["show", "-json", tofu[1][5][len("-out="):]]
@@ -314,7 +363,7 @@ def test_plan() -> None:
         with fixtures.environment(VALUES):
             try:
                 jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
-                               sleep=lambda _: None, progress=progress, plan=True)
+                               sleep=lambda _: None, api=FleetApi(), progress=progress, plan=True)
             except jev.EnvsError:
                 pass
             else:
@@ -328,7 +377,7 @@ def test_emails() -> None:
         root, children, backend = fresh_root(), Children(ref=0), Backend()
         result, stage = operate(root, children, backend, {**VALUES, "VERSA_ACCESS_EMAILS": raw})
         assert result is not None and result["status"] == "PASS" and stage == "write", (label, stage)
-        tofu = [env for argv, _, env in children.calls if argv[0] == TOOLS["tofu"]]
+        tofu = [env for argv, _, env in children.calls if argv[0] == TOOLS["tofu"] and "TF_VAR_access_emails" in env]
         assert len(tofu) == 3 and all(env["TF_VAR_access_emails"] == json.dumps(expected) for env in tofu), label
         assert json.loads(tofu[0]["TF_VAR_access_emails"]) == expected, label
         assert not any(value.encode() in data for value in [raw, *expected] for data in snapshot(root).values()), label
@@ -365,6 +414,10 @@ def test_emails() -> None:
                 raise AssertionError("an invited email stored in Git was accepted")
 
 
+# What every run takes first: the fleet token root's init and output.
+TOOK = ["init", "output"]
+
+
 def test_red() -> None:
     # Every refusal names its stage, stops the backend it started and leaves envelope and plane state unchanged.
     cases = (
@@ -375,16 +428,24 @@ def test_red() -> None:
         ({"VERSA_STATE_PASSPHRASE": "z" * 64}, Children(), Backend(), "gate", []),
         ({"VERSA_HANDOFF_AGE_RECIPIENT": RECIPIENT + "," + RECIPIENT}, Children(), Backend(), "gate", []),
         ({jev.ROOT_STATE_GIT_TOKEN: ""}, Children(), Backend(), "gate", []),
-        ({}, Children(ref=128), Backend(), "state_ref", ["ls-remote"]),
-        ({}, Children(fail="push"), Backend(), "state_ref", ["ls-remote", "commit-tree", "push"]),
-        ({}, Children(), Backend((500, b"")), "backend", ["ls-remote", "commit-tree", "push"]),
-        ({}, Children(ref=0, fail="init"), Backend(), "init", ["ls-remote", "init"]),
+        # The fleet's apply token: its state's backend, init and output, then the token itself, each stop before the
+        # versa root is touched (no state ref, no lock, nothing sealed).
+        ({}, Children(), Backend((500, b"")), "token_backend", []),
+        ({}, Children(fail="init"), Backend(), "token_init", ["init"]),
+        ({}, Children(fleet=b"{}"), Backend(), "token", ["init", "output"]),
+        ({}, Children(fleet=held(token=None)), Backend(), "token", ["init", "output"]),
+        ({}, Children(fleet=held(declared=list(jev.FLEET_TOKEN_DECLARED)[:-1])), Backend(), "token", ["init", "output"]),
+        ({}, Children(ref=128), Backend(), "state_ref", [*TOOK, "ls-remote"]),
+        ({}, Children(fail="push"), Backend(), "state_ref", [*TOOK, "ls-remote", "commit-tree", "push"]),
+        ({}, Children(), Backend((500, b""), skip=1), "backend", [*TOOK, "ls-remote", "commit-tree", "push"]),
+        ({}, Children(ref=0, fail="init", nth=2), Backend(), "init", [*TOOK, "ls-remote", "init"]),
         # A held lock (or any apply failure) refuses; nothing is unlocked or retried.
-        ({}, Children(ref=0, fail="apply"), Backend(), "apply", ["ls-remote", "init", "apply"]),
-        ({}, Children(ref=0, output=b'{"tunnel_token":"x"}'), Backend(), "output", ["ls-remote", "init", "apply", "output"]),
-        ({}, Children(ref=0, fail="sops"), Backend(), "seal", ["ls-remote", "init", "apply", "output", "sops"]),
+        ({}, Children(ref=0, fail="apply"), Backend(), "apply", [*TOOK, "ls-remote", "init", "apply"]),
+        ({}, Children(ref=0, output=b'{"tunnel_token":"x"}'), Backend(), "output",
+         [*TOOK, "ls-remote", "init", "apply", "output"]),
+        ({}, Children(ref=0, fail="sops"), Backend(), "seal", [*TOOK, "ls-remote", "init", "apply", "output", "sops"]),
         ({}, Children(ref=0, recipient=fixtures.OCI_OTHER), Backend(), "seal",
-         ["ls-remote", "init", "apply", "output", "sops"]),
+         [*TOOK, "ls-remote", "init", "apply", "output", "sops"]),
     )
     for make in (fresh_root, retained_root):
         for overrides, children, backend, stage, steps in cases:
@@ -392,10 +453,28 @@ def test_red() -> None:
             before = snapshot(root)
             children.calls.clear()
             backend.spawned.clear()
+            backend.gets.clear()
             backend.stopped = False
             result, actual = operate(root, children, backend, {**VALUES, **overrides})
             assert result is None and actual == stage and children.steps() == steps, (stage, actual, children.steps())
             assert snapshot(root) == before, f"a refusal at {stage} changed a data file"
+    # A token a route refuses stops the run at that route's closed reason, for the apply and for the plan alike.
+    for route, status in (("verify", 401), ("access/service_tokens", 403), ("dns_records", 404)):
+        for plan in (False, True):
+            root, children, backend = retained_root(), Children(ref=0), Backend()
+            before = snapshot(root)
+            progress: dict[str, str] = {}
+            with fixtures.environment(VALUES):
+                try:
+                    jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
+                                   sleep=lambda _: None, api=FleetApi(status, route), progress=progress, plan=plan)
+                except jev.EnvsError:
+                    pass
+                else:
+                    raise AssertionError(f"a token refused at {route} was used")
+            label = {"verify": "verify", "access/service_tokens": "service_tokens", "dns_records": "dns"}[route]
+            assert progress["stage"] == f"cloudflare_{label}_{jev.ROOT_CLOUDFLARE_HTTP[status]}", progress
+            assert children.steps() == TOOK and backend.stopped and snapshot(root) == before, children.steps()
 
 
 def test_contract() -> None:
@@ -805,7 +884,7 @@ def test_shared_variables() -> None:
                  "VERSA_SERVICE_TOKEN_DURATION": "1h"}[declared]
         result, stage = operate(root, children, backend, {**VALUES, other: decoy})
         assert result is not None and result["status"] == "PASS" and stage == "write", declared
-        tofu = [env for argv, _, env in children.calls if argv[0] == TOOLS["tofu"]]
+        tofu = [env for argv, _, env in children.calls if argv[0] == TOOLS["tofu"] and "TF_VAR_access_emails" in env]
         assert tofu and all(env[NATIVE[declared]] == VALUES[declared] and other not in env for env in tofu), declared
     # The shared account may be the OpenCode Worker's public account already in source, for versa as for that plane;
     # any other occurrence of the value in a tracked file stays RED.

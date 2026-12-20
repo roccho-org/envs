@@ -1334,7 +1334,11 @@ def main() -> None:
     expect_red(replace_text(versa, "VERSA_ACCESS_EMAILS: ${{ secrets.VERSA_ACCESS_EMAILS }}",
                             "VERSA_ACCESS_EMAIL: ${{ secrets.VERSA_ACCESS_EMAIL }}"))
     expect_red(mutate_plane("dev.versa-root", lambda row: row["required_secrets"][-1].update({"name": "VERSA_ACCESS_EMAIL"})))
-    expect_red(replace_text(versa, "${{ secrets.VERSA_CLOUDFLARE_API_TOKEN }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
+    # Neither versa job maps a Cloudflare token or the issuer: the token is the fleet's, from its state.
+    for step in ("Apply the versa root and seal its envelope", "Plan the versa root and write nothing"):
+        for name in ("VERSA_CLOUDFLARE_API_TOKEN", "RENT_CLOUDFLARE_API_TOKEN", "CLOUDFLARE_TOKEN_ISSUER"):
+            expect_red(replace_text(versa, f"      - name: {step}\n        env:\n",
+                                    f"      - name: {step}\n        env:\n          {name}: ${{{{ secrets.{name} }}}}\n"))
     # The read's token's own root (design plan §3 段 0, (0b)): the separation from the versa root, the permission name it
     # declares, and the issuing job that is the only place the issuer is read are each RED when broken.
     zone_read_root = "providers/dev-zone-read-token/main.tf"

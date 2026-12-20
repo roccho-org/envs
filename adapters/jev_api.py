@@ -137,7 +137,8 @@ VERSA_PLANE = "dev.versa-root"
 VERSA_CONFIG = Path("providers/dev-versa-cloudflare/main.tf")
 VERSA_CIPHERTEXT = Path("ciphertexts/dev-versa-cloudflare.sops.yaml")
 VERSA_KEYS = ("VERSA_TUNNEL_TOKEN", "MUSE_ACCESS_CLIENT_ID", "MUSE_ACCESS_CLIENT_SECRET")
-VERSA_SECRETS = ("VERSA_CLOUDFLARE_API_TOKEN", "VERSA_STATE_PASSPHRASE", "VERSA_ACCESS_EMAILS")
+# The versa root holds no Cloudflare token of its own: it applies with the fleet's apply token (`fleet_apply_token`).
+VERSA_SECRETS = ("VERSA_STATE_PASSPHRASE", "VERSA_ACCESS_EMAILS")
 # The ingress read's own plane (a read-only probe plane, as the Linode one is): it holds the age key that opens the
 # read's envelope and the two coordinates, and the apply's plane does not carry the read's token.
 INGRESS_READ_PLANE = "dev.ingress-read"
@@ -888,8 +889,9 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             ),
         },
         # The versa root reads the dev-projection environment's two shared Cloudflare coordinates (the account is the
-        # one CLOUDFLARE_ACCOUNT_ID already declared above, and the zone); its token, state passphrase and email list
-        # stay its own VERSA_* Secrets (the email is a Secret so the public run log masks it), and its service token
+        # one CLOUDFLARE_ACCOUNT_ID already declared above, and the zone); its state passphrase and email list stay its
+        # own VERSA_* Secrets (the email is a Secret so the public run log masks it), its Cloudflare token is none of
+        # them (the fleet's apply token, from that token root's state), and its service token
         # lifetime (a per-token security policy) and handoff recipient (its storage boundary) its own Variables. Each
         # is one declared name: no fallback to another slot.
         VERSA_PLANE: {
@@ -2567,7 +2569,7 @@ def versa_plan_changes(data: bytes) -> list[dict[str, Any]]:
 
 def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
                local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
-               progress: dict[str, str] | None = None, plan: bool = False) -> dict[str, Any]:
+               api: "Api | None" = None, progress: dict[str, str] | None = None, plan: bool = False) -> dict[str, Any]:
     # Standard OpenTofu applies the versa root on its encrypted, locked GitHub-ref state and seals the credentials
     # output for the one handoff recipient. A rerun converges on the same state and reseals; no destroy, import,
     # unlock or retry. progress["stage"] names how far it got, for a closed failure line.
@@ -2584,10 +2586,20 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
         # Each email is refused on its own as well, so one invited address in a tracked file is RED too.
         reject_live_values(root, name, [inputs[name], *emails] if name == VERSA_EMAILS else [inputs[name]])
     token = root_ref_principal(root)
+    # The Cloudflare token is no Environment value: the versa root's resources are the fleet root's kinds (a tunnel and
+    # its config, a DNS record, an Access service token, policy and application), so it applies with the fleet's apply
+    # token, taken from that token root's encrypted state by `init` and `output` alone (no issuer, no plan of that root,
+    # and no lock for a plan), and proven against each route those resources use before anything here is planned or
+    # applied. A state without the token, or with one issued for another declaration, stops at `token`: the fleet's own
+    # issuing dispatch makes it right. Replacing or removing that token stops this root as well.
+    cloudflare = fleet_apply_token(root, tools, inputs["VERSA_STATE_PASSPHRASE"], token, runner, spawn, local_get, sleep,
+                                   progress, lock=not plan)
+    fleet_token_reach(cloudflare, inputs["CLOUDFLARE_ACCOUNT_ID"], inputs["CLOUDFLARE_ZONE_ID"],
+                      default_api if api is None else api, progress)
     home, work = root_scratch("envs-versa-root-")
     (work / "main.tf").write_bytes((root / VERSA_CONFIG).read_bytes())
     env = clean_env(tools, {
-        "CLOUDFLARE_API_TOKEN": inputs["VERSA_CLOUDFLARE_API_TOKEN"],
+        "CLOUDFLARE_API_TOKEN": cloudflare,
         "TF_ENCRYPTION": encryption_config(ROOT_KEY_NAME, inputs["VERSA_STATE_PASSPHRASE"]),
         "TF_VAR_account_id": inputs["CLOUDFLARE_ACCOUNT_ID"], "TF_VAR_zone_id": inputs["CLOUDFLARE_ZONE_ID"],
         "TF_VAR_access_emails": json.dumps(emails),
@@ -2739,10 +2751,10 @@ def fleet_token_output(tools: Mapping[str, str], work: Path, env: Mapping[str, s
 
 def fleet_apply_token(root: Path, tools: Mapping[str, str], passphrase: str, principal: str, runner: Runner,
                       spawn: Spawn, local_get: LocalGet, sleep: Callable[[float], None],
-                      progress: dict[str, str]) -> str:
+                      progress: dict[str, str], lock: bool = True) -> str:
     """The fleet's apply token, for a step that holds no issuer: the state's value, by `init` and `output` alone.
 
-    The one way the apply and the sweep get the token. Nothing is planned and no provider is asked, so the issuer is not
+    The one way the fleet's apply, its sweep and the versa root (its apply, and its plan with no lock) get the token. Nothing is planned and no provider is asked, so the issuer is not
     needed and is not here; a state without the token, or with one issued for another declaration, stops at `token`
     (the step before, `fleet-token`, is where it is issued and where the missing issuer is named).
     """
@@ -2751,7 +2763,8 @@ def fleet_apply_token(root: Path, tools: Mapping[str, str], passphrase: str, pri
     process, url, _ = start_root_backend(tools, home, principal, spawn, local_get, sleep, FLEET_TOKEN_STATE_BACKEND)
     try:
         progress["stage"] = "token_init"
-        tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=true", *root_backend_config(url))
+        tofu(tools, work, env, runner, "init", "-input=false", "-no-color", f"-lock={'true' if lock else 'false'}",
+             *root_backend_config(url))
         progress["stage"] = "token_output"
         token, same = fleet_token_output(tools, work, env, runner)
     finally:

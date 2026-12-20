@@ -367,7 +367,6 @@ stateDiagram-v2
 | `dev-projection/SOPS_AGE_KEY` | secret | age_identity | persistent |
 | `dev-projection/ZONE_READ_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-projection/CLOUDFLARE_TOKEN_ISSUER` | secret | opaque | transient |
-| `dev-projection/VERSA_CLOUDFLARE_API_TOKEN` | secret | opaque | persistent |
 | `dev-projection/VERSA_STATE_PASSPHRASE` | secret | opaque | persistent |
 | `dev-projection/VERSA_ACCESS_EMAILS` | secret | opaque | persistent |
 | `dev-projection/CLOUDFLARE_ZONE_ID` | variable | cloudflare_zone_id | persistent |
@@ -383,7 +382,8 @@ stateDiagram-v2
 
 A host is not a GitHub Environment. The dev stage keeps two functional Environments, `dev-authoring` and `dev-projection`; rent's stage ingress lives in `dev-projection` beside Pages, Mail and Linode, and no host-specific `dev-rent-tunnel`, `dev-rent-client` or `dev-rent-access-probe` Environment is selected or declared. Rent never reads the Pages/Mail `CLOUDFLARE_API_TOKEN`/`CLOUDFLARE_ACCOUNT_ID` slots: its Cloudflare inputs are the distinct `RENT_CLOUDFLARE_API_TOKEN` and `RENT_CLOUDFLARE_ACCOUNT_ID` slots, which the adapter hands to its OpenTofu/API children only under the provider-native names; the zone is the one shared `CLOUDFLARE_ZONE_ID` (one zone, one name). No equality of value or scope between the two token slots is assumed, and no combined token exists. Sharing one Environment is the chosen stage trust boundary: each job maps only its own inputs, which limits exposure but is not job-level secret isolation.
 
-The versa root takes the opposite choice for its two environment coordinates only: it reads the Environment's shared Variables `CLOUDFLARE_ACCOUNT_ID` (the one already declared for Pages, Mail and the OpenCode Worker, not a second copy) and `CLOUDFLARE_ZONE_ID`. Everything else stays its own: the Secrets `VERSA_CLOUDFLARE_API_TOKEN`, `VERSA_STATE_PASSPHRASE` and `VERSA_ACCESS_EMAILS`, the Variable `VERSA_SERVICE_TOKEN_DURATION` (a service token lifetime is a per-token security policy, not an environment coordinate) and the Variable `VERSA_HANDOFF_AGE_RECIPIENT` (its storage boundary). Every one of these is a single declared name with no fallback to another slot; an unset one is RED at `gate` before any child.
+The versa root takes the opposite choice for its two environment coordinates only: it reads the Environment's shared Variables `CLOUDFLARE_ACCOUNT_ID` (the one already declared for Pages, Mail and the OpenCode Worker, not a second copy) and `CLOUDFLARE_ZONE_ID`. Everything else stays its own: the Secrets `VERSA_STATE_PASSPHRASE` and `VERSA_ACCESS_EMAILS`, the Variable `VERSA_SERVICE_TOKEN_DURATION` (a service token lifetime is a per-token security policy, not an environment coordinate) and the Variable `VERSA_HANDOFF_AGE_RECIPIENT` (its storage boundary). Every one of these is a single declared name with no fallback to another slot; an unset one is RED at `gate` before any child. Its Cloudflare token is no Environment value at all: it is the fleet's
+apply token, taken from that token root's state (see the versa root's plan and apply below).
 
 `dev-projection` carries the rent planes: the standalone tunnel token GET (`dev.rent-tunnel`, no workflow) and the persistent root (`dev.rent-root`), which the hard-inactive workflow would run and which reads every rent input above except `RENT_TUNNEL_ID`. `RENT_TUNNEL_ID` stays declared for that standalone entry only; nothing creates or invents its value. `opaque` inputs are checked only for presence and for not appearing in the repository; OpenTofu and the provider decide whether a hostname, origin service or duration is valid, so this document names inputs and never their values.
 
@@ -785,7 +785,7 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   on a second dispatch, and the result's `token_source` says whether the value came from the state (`STATE`) or had to be
   taken from a replaced token (`REPLACED`). Before the envelope is written, the entry reads the read's own two GETs with the issued token: a scope too
   narrow fails closed there (`..._http_auth`), so the read never runs with a token that cannot do its job. The read opens
-  the envelope with the Environment's `SOPS_AGE_KEY` and never maps the apply's `VERSA_CLOUDFLARE_API_TOKEN`. A refusal
+  the envelope with the Environment's `SOPS_AGE_KEY` and never maps an apply's token. A refusal
   at the entry's inputs says which input it was and one closed reason — `VERSA_ZONE_READ_TOKEN=RED: envs at gate:
   CLOUDFLARE_TOKEN_ISSUER missing`, with `missing`, `shape` (not the form its plane declares), `stored` (the value is in a
   tracked file) or `target` (a well-formed account that is not its binding's) — and carries no value, part of one or its
@@ -861,7 +861,7 @@ The same Tunnel also carries rent's two SSH paths, with no connector on rent: `r
 `ssh://rent.home.arpa:2224` and `rent-sandbox.roccho.com` → `ssh://rent.home.arpa:2223` (no `origin_request`),
 each with a proxied CNAME and its own self-hosted Access application (`rent-oci`, `rent-sandbox`) that
 shares the reusable `ssh` Service Auth policy, so the one `muse` token admits all three SSH names. `rent.home.arpa` is
-declared in `/etc/hosts` by mono's `versapro.nix`, so no LAN address is in this repository. The seven `dev-projection`
+declared in `/etc/hosts` by mono's `versapro.nix`, so no LAN address is in this repository. The six `dev-projection`
 inputs below and the three-key handoff envelope are unchanged by these routes.
 
 All four public names are one label directly under `roccho.com` of the form `<端末名>-<論理名>.roccho.com` (host, then
@@ -870,12 +870,14 @@ the entry's logical name; http or ssh is declared by the ingress, not the name):
 
 ```text
 dev-projection shared coordinate Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZONE_ID
-+ dev-projection versa-only boundary: Secrets VERSA_CLOUDFLARE_API_TOKEN, VERSA_STATE_PASSPHRASE, VERSA_ACCESS_EMAILS;
++ dev-projection versa-only boundary: Secrets VERSA_STATE_PASSPHRASE, VERSA_ACCESS_EMAILS;
   Variables VERSA_SERVICE_TOKEN_DURATION, VERSA_HANDOFF_AGE_RECIPIENT + the job's GITHUB_TOKEN
 → project-dev-versa-tunnel (manual; one dispatch by roccho-dev on the accepted proposals SHA) → envs-effect versa-root
-→ gate: each of the seven declared names must be set and well-formed (no fallback name); CLOUDFLARE_ACCOUNT_ID,
+→ gate: each of the six declared names must be set and well-formed (no fallback name); CLOUDFLARE_ACCOUNT_ID,
    CLOUDFLARE_ZONE_ID, VERSA_SERVICE_TOKEN_DURATION → TF_VAR_account_id, TF_VAR_zone_id, TF_VAR_service_token_duration;
    VERSA_ACCESS_EMAILS (one email, or a comma/newline list) → TF_VAR_access_emails (JSON list, environment only)
+→ the fleet's apply token from its token root's state (state/dev-fleet-token.json: tofu init and output only, no
+   issuer), then GET verify and each route the fleet's resources use; a missing or refused token stops here
 → refs/heads/tofu-state created once if missing (one empty orphan commit, create-only push)
 → loopback terraform-backend-git (only it gets GITHUB_TOKEN) → tofu init -lock=true → tofu apply
    state/dev-versa-cloudflare.json on that ref, encrypted by TF_ENCRYPTION from VERSA_STATE_PASSPHRASE (k0);
@@ -890,6 +892,15 @@ The dispatch's `versa_root` choice is `plan` unless it names `apply`. The plan j
 ref made, then `tofu show -json`, and a receipt of each changed resource's address, actions and the path of each changed leaf
 (`config.ingress[1].service`; `envs.versaRootPlan.v1`, `writes: NONE`), never a value. Nothing is applied, locked, pushed or sealed, and the plan
 file is removed before the entry returns. The apply job runs only with `versa_root=apply`.
+
+Neither job maps a Cloudflare secret. The versa root's resources are the fleet root's kinds, so both take the fleet's
+apply token (declared in `providers/dev-fleet-token`, issued by the fleet's own dispatch while `CLOUDFLARE_TOKEN_ISSUER`
+is placed) from that root's encrypted state with `VERSA_STATE_PASSPHRASE`, the passphrase both states already use; the
+plan takes it with `-lock=false`. Before anything is planned or applied the token answers `verify` and each route the
+fleet's resources use: a missing token, one issued for another declaration, or one a route refuses stops the run at
+`token` or `cloudflare_<route>_<reason>`. Replacing or removing the fleet's token therefore stops the versa root too,
+until the fleet's dispatch issues it again. That token can write: the plan's "writes nothing" is held by the code (no
+apply, lock, ref or seal) and by the job's `contents: read`, not by the token's scope.
 
 - Inputs: the account and zone are the environment's coordinates, so the root reads the Environment's shared
   `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID` Variables; there are no `VERSA_`-prefixed copies of them. The service
