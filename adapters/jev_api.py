@@ -2666,13 +2666,14 @@ def versa_plan_changes(data: bytes) -> list[dict[str, Any]]:
 # when every change is one of VERSA_ACTIONS: nothing the root holds is deleted or replaced (a rotation that needs a
 # replace names its address in its own change).
 VERSA_ACTIONS = (["no-op"], ["read"], ["create"], ["update"])
-# The token inventory versa_muse reads (the ingress read does not take it).
+# The token inventory versa_token_ids reads (the ingress read does not take it), and the names it finds there.
 VERSA_TOKEN_ROUTE = "/accounts/{account}/access/service_tokens"
+VERSA_TOKEN_NAMES = ("muse", "dots")
 
 
-def versa_muse(token: str, coordinates: Mapping[str, str], api: Api, progress: dict[str, str]) -> str:
-    """muse's service token id, found by name in the account's whole token inventory (exactly one, else RED at stage
-    muse with missing, ambiguous or identifier)."""
+def versa_token_ids(token: str, coordinates: Mapping[str, str], api: Api, progress: dict[str, str]) -> dict[str, str]:
+    """Each VERSA_TOKEN_NAMES token's id, found by name in the account's whole token inventory, read once (stage muse):
+    exactly one each, else RED at the stage of that name with missing, ambiguous or identifier."""
     module = source_module("versa_ingress_read")
     progress["stage"] = "muse"
     try:
@@ -2680,16 +2681,19 @@ def versa_muse(token: str, coordinates: Mapping[str, str], api: Api, progress: d
                                   token, api, progress)
     except module.IngressError as exc:
         raise EnvsError(str(exc)) from None
-    progress["stage"] = "muse"
-    rows = [row for row in tokens if isinstance(row, dict) and row.get("name") == "muse"]
-    if len(rows) != 1:
-        progress["reason"] = "ambiguous" if rows else "missing"
-        raise EnvsError(f"muse's service token is {progress['reason']}")
-    value = rows[0].get("id")
-    if not (isinstance(value, str) and module.IDENTIFIER.fullmatch(value)):
-        progress["reason"] = "identifier"
-        raise EnvsError("muse's service token id differs")
-    return value
+    ids = {}
+    for name in VERSA_TOKEN_NAMES:
+        progress["stage"] = name
+        rows = [row for row in tokens if isinstance(row, dict) and row.get("name") == name]
+        if len(rows) != 1:
+            progress["reason"] = "ambiguous" if rows else "missing"
+            raise EnvsError(f"{name}'s service token is {progress['reason']}")
+        value = rows[0].get("id")
+        if not (isinstance(value, str) and module.IDENTIFIER.fullmatch(value)):
+            progress["reason"] = "identifier"
+            raise EnvsError(f"{name}'s service token id differs")
+        ids[name] = value
+    return ids
 
 
 def versa_refused(changes: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -2757,9 +2761,11 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     })
     coordinates = {"account": inputs["CLOUDFLARE_ACCOUNT_ID"], "zone": inputs["CLOUDFLARE_ZONE_ID"]}
     api = default_api if api is None else api
-    # muse's token is never managed here (managing it would rotate its secret): it is found by name, exactly one, and its id
-    # reaches OpenTofu as an input only, never source, a log or the receipt.
-    env["TF_VAR_muse_token_id"] = versa_muse(cloudflare, coordinates, api, progress)
+    # muse's and dots' tokens are never managed here (managing muse's would rotate its secret; dots' secret was shown once,
+    # to the User who placed it on the Dots VM): each is found by name, exactly one, and its id reaches OpenTofu as an
+    # input only, never source, a log or the receipt.
+    ids = versa_token_ids(cloudflare, coordinates, api, progress)
+    env["TF_VAR_muse_token_id"], env["TF_VAR_dots_token_id"] = ids["muse"], ids["dots"]
     planned = work / VERSA_PLAN_FILE
     if plan:
         # No state ref is made here (a plan on a ref that is not there fails at init), and no lock is taken.

@@ -1,7 +1,8 @@
 # The versa Cloudflare root: one named Tunnel for versa with its four public names, their DNS records, a self-hosted
 # Access application for each name; muse's service token is an input, not managed. versa-ssh and the two rent SSH names
 # (rent-oci, rent-sandbox) share one reusable Service Auth policy that admits that token; versa-base admits
-# only the bound email list, and cloudflared also requires that application's Access JWT. The rent names reach rent's two
+# the bound email list and, by a second policy, dots' service token (an input as well, made by the User and never
+# managed), and cloudflared also requires that application's Access JWT. The rent names reach rent's two
 # LAN relays through versa; rent itself runs no connector.
 #
 # Applied only by the effect entry `versa-root` from the manual project-dev-versa-tunnel workflow; CI only validates it.
@@ -62,6 +63,13 @@ variable "service_token_duration" {
 # here: managing it would set a secret version it has never had in state, which rotates its secret and cuts muse's SSH;
 # the muse rotation gate declares it again.
 variable "muse_token_id" {
+  type      = string
+  sensitive = true
+}
+
+# dots' service token id (the Dots VM's), found by name (exactly one) by the entry and bound at deployment. The User
+# made it in the dashboard and placed its secret on the VM; it is never managed here, so its secret is in no state.
+variable "dots_token_id" {
   type      = string
   sensitive = true
 }
@@ -144,6 +152,14 @@ resource "cloudflare_zero_trust_access_policy" "http" {
   include    = [for e in var.access_emails : { email = { email = e } }]
 }
 
+# versa-base for the Dots VM: its one service token, no identity (#924 ②). The page lets it read and place requests.
+resource "cloudflare_zero_trust_access_policy" "dots" {
+  account_id = var.account_id
+  name       = "versa-base-dots"
+  decision   = "non_identity"
+  include    = [{ service_token = { token_id = var.dots_token_id } }]
+}
+
 resource "cloudflare_zero_trust_access_application" "ssh" {
   account_id = var.account_id
   name       = "versa-ssh"
@@ -191,7 +207,10 @@ resource "cloudflare_zero_trust_access_application" "http" {
   name       = "versa-base"
   domain     = local.http
   type       = "self_hosted"
-  policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 },
+    { id = cloudflare_zero_trust_access_policy.dots.id, precedence = 2 },
+  ]
 
   # Cloudflare's own defaults, declared so an adopted application plans no change.
   auto_redirect_to_identity = false

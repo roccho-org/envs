@@ -566,10 +566,11 @@ VERSA_ACCESS_INCLUDE = "  include    = [for e in var.access_emails : { email = {
 
 
 def check_versa_access(source: str) -> None:
+    # Three include lines: the ssh policy's (muse), versa-base's emails, and versa-base-dots' one token.
     text = re.sub(r"(?m)[ \t]*(#|//).*$", "", re.sub(r"(?s)/\*.*?\*/", "", source))
     includes = re.findall(r"(?m)^[ \t]*include[ \t]*=.*$", text)
     require(text.count(VERSA_ACCESS_VARIABLE) == 1 and text.count('variable "access_') == 1
-            and text.count(VERSA_ACCESS_INCLUDE) == 1 and len(includes) == 2
+            and text.count(VERSA_ACCESS_INCLUDE) == 1 and len(includes) == 3
             and text.count("var.access_emails") == 3 and "@" not in text,
             "versa root must admit only the sensitive, non-empty access_emails list, one email rule per entry")
 
@@ -595,6 +596,13 @@ VERSA_RENT_ROUTES = ('      { hostname = local.rent.oci, service = "ssh://rent.h
 # muse's token is an input (its id, found by the entry), never managed or read, until the muse rotation gate declares it
 # again.
 VERSA_MUSE_INPUT = 'variable "muse_token_id" {\n  type      = string\n  sensitive = true\n}\n'
+# dots' token (the Dots VM's, #924 ②) is an input too: the User made it, and only versa-base's dots policy names it.
+VERSA_DOTS_INPUT = 'variable "dots_token_id" {\n  type      = string\n  sensitive = true\n}\n'
+VERSA_DOTS_POLICY = ('resource "cloudflare_zero_trust_access_policy" "dots" {\n  account_id = var.account_id\n'
+                     '  name       = "versa-base-dots"\n  decision   = "non_identity"\n'
+                     '  include    = [{ service_token = { token_id = var.dots_token_id } }]\n}\n')
+VERSA_HTTP_POLICIES = ('  policies = [\n    { id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 },\n'
+                       '    { id = cloudflare_zero_trust_access_policy.dots.id, precedence = 2 },\n  ]\n')
 VERSA_SSH_INCLUDE_KEPT = ('  include    = [{ service_token = { token_id = var.muse_token_id } }]\n\n'
                           '  lifecycle {\n    ignore_changes = [include]\n  }\n}\n')
 # Cloudflare's own defaults on every application, declared so an adopted application plans no change.
@@ -637,7 +645,10 @@ def check_versa_routes(source: str) -> None:
             "versa-base must reach the tunnel socket only with Access required for versa-base's own aud")
     require("  for_each = toset(concat([local.ssh, local.ssh_relay, local.http], values(local.rent)))\n" in text,
             "every versa and rent name must have its DNS record")
-    require(VERSA_RENT_APP in text and text.count("resource \"cloudflare_zero_trust_access_policy\"") == 2
+    require(text.count(VERSA_DOTS_INPUT) == 1 and text.count("var.dots_token_id") == 1 and VERSA_DOTS_POLICY in text
+            and VERSA_HTTP_APP + "  type       = \"self_hosted\"\n" + VERSA_HTTP_POLICIES in text,
+            "versa-base admits the Dots VM by one non_identity policy on dots' token id, an input, at precedence 2")
+    require(VERSA_RENT_APP in text and text.count("resource \"cloudflare_zero_trust_access_policy\"") == 3
             and text.count("resource \"cloudflare_zero_trust_access_service_token\"") == 0,
             "the rent Access applications must share the one muse-only ssh policy")
     require(VERSA_HTTP_NAME in text and VERSA_HTTP_POLICY in text and VERSA_HTTP_APP in text
