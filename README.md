@@ -946,6 +946,13 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
   stays as it is and no handoff branch is pushed. Rotating the muse token and the Tunnel token, whose old values are
   in the retained state of this public repository, encrypted, is a gate of its own. Once a plan after the adopting
   apply is empty, a change removes `VERSA_ADOPT`.
+- What the adopt keeps as the world has it (`lifecycle { ignore_changes }`, and nothing else, checked by
+  `checks/repository.py`): muse's `client_secret_version` (an adopted token has none in the state, and setting one
+  rotates its secret; the muse rotation gate sets it on purpose and removes the ignore), and the ssh policy's
+  `include` list, which in the world also admits one undeclared service token (`includes: [other, muse]`). The adopt
+  admits that list only as read (`VERSA_ADOPT_INCLUDES`); the receipt adds, per non-muse token, `expired` and
+  `seen_recently` (7 days) as closed facts, never a name or a time. Once the token's owner is known, one change
+  declares or removes it and removes the ignore.
 - The owner opens the envelope with the identity of `VERSA_HANDOFF_AGE_RECIPIENT` (`sops --decrypt --extract
   '["VERSA_TUNNEL_TOKEN"]'`, and the two `MUSE_ACCESS_*` keys) and places each value out of band.
 - `checks/test_versa_root.py` proves the order, scoped environments, refusals and closed output with fakes, and the

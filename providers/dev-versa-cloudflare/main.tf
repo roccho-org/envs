@@ -116,6 +116,12 @@ resource "cloudflare_zero_trust_access_service_token" "muse" {
   account_id = var.account_id
   name       = "muse"
   duration   = var.service_token_duration
+
+  # The adopted token has no secret version in the state; setting one would rotate its secret and cut muse's SSH.
+  # Kept until the rotation gate, which sets the version on purpose and removes this.
+  lifecycle {
+    ignore_changes = [client_secret_version]
+  }
 }
 
 # Service Auth for exactly the muse token; no identity, bypass or any-token rule.
@@ -124,6 +130,12 @@ resource "cloudflare_zero_trust_access_policy" "ssh" {
   name       = "versa-ssh"
   decision   = "non_identity"
   include    = [{ service_token = { token_id = cloudflare_zero_trust_access_service_token.muse.id } }]
+
+  # The world's policy also admits one undeclared token (the adopt's receipt: includes other, muse). It is kept as it
+  # is until its owner is known; then one change declares or removes it and removes this.
+  lifecycle {
+    ignore_changes = [include]
+  }
 }
 
 # Exactly the bound emails, one include rule each (Access ORs include rules: any listed email is admitted); no group,

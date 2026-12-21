@@ -1388,6 +1388,9 @@ def main() -> None:
     expect_red(replace_text(versa_root, "    state {\n      enforced = true\n    }\n", ""))
     expect_red(replace_text(versa_root, 'output "credentials" {\n  sensitive = true\n', 'output "credentials" {\n'))
     expect_red(replace_text(versa_root, "  duration   = var.service_token_duration\n", '  duration   = "1h"\n'))
+    # The adopt keeps exactly two live things; widening either is RED.
+    expect_red(replace_text(versa_root, "    ignore_changes = [client_secret_version]\n", "    ignore_changes = [client_secret_version, duration]\n"))
+    expect_red(replace_text(versa_root, "    ignore_changes = [include]\n", "    ignore_changes = all\n"))
     expect_red(replace_text(versa_root, "  type      = list(string)\n  sensitive = true\n", "  type      = list(string)\n"))
     expect_red(replace_text(versa_root, "  type      = list(string)\n  sensitive = true\n", "  type      = string\n  sensitive = true\n"))
     expect_red(replace_text(versa_root, "length(var.access_emails) > 0 && ", ""))

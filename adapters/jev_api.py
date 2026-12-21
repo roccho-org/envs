@@ -2667,6 +2667,9 @@ VERSA_ADOPT_LEAVES = {"cloudflare_zero_trust_tunnel_cloudflared_config.versa": {
 # longer has, or a rule that is not a service token.
 VERSA_INCLUDE_WORDS = ("muse", "rent", "fleet", "other", "gone", "not_token")
 VERSA_SSH_POLICY = "cloudflare_zero_trust_access_policy.ssh"
+# The ssh policy's includes as the second adopt plan read them (run 50754322411): one undeclared token, then muse. The
+# root keeps that list as it is; an adopt that finds any other list is refused, so nothing is adopted unread.
+VERSA_ADOPT_INCLUDES = ("other", "muse")
 RENT_ROOT_NAME = re.compile(r'(?ms)^locals\s*\{[^}]*?^\s*name\s*=\s*"([^"\n]+)"')
 # The two account inventories the ingress read does not take; the others are its own routes.
 VERSA_ADOPT_ROUTES = {"access_policies": "/accounts/{account}/access/policies",
@@ -2765,6 +2768,9 @@ def versa_adopt_refused(changes: Sequence[Mapping[str, Any]]) -> list[str]:
         allowed = address in adopt and (actions == ["no-op"] or (
             actions == ["update"] and bool(kinds)
             and all(path in leaves.get(kind, frozenset()) for path, kind in kinds.items())))
+        # The ssh policy's include list is kept as the world has it (main.tf ignore_changes): only the two the adopt read.
+        if address == VERSA_SSH_POLICY and change.get("includes") != list(VERSA_ADOPT_INCLUDES):
+            allowed = False
         if not allowed:
             refused.append(address)
     return refused
@@ -2794,33 +2800,55 @@ def versa_plan(tools: Mapping[str, str], work: Path, env: Mapping[str, str], run
         for row in changes:
             if row["address"] == VERSA_SSH_POLICY:
                 muse = found["cloudflare_zero_trust_access_service_token.muse"]
-                row["includes"] = versa_include_words(shown, muse, inventories["service_tokens"], rent_name)
+                row["includes"], row["include_facts"] = versa_include_words(
+                    shown, muse, inventories["service_tokens"], rent_name)
     return changes, versa_adopt_refused(changes) if VERSA_ADOPT else [], imports
 
 
-def versa_include_words(shown: bytes, muse: str, tokens: Sequence[Any], rent_name: str) -> list[str]:
-    """What each include of the ssh policy as the world has it admits, one VERSA_INCLUDE_WORDS word each."""
+def token_time(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def versa_include_words(shown: bytes, muse: str, tokens: Sequence[Any], rent_name: str,
+                        now: datetime | None = None) -> tuple[list[str], list[dict[str, Any] | None]]:
+    """What each include of the ssh policy as the world has it admits, one VERSA_INCLUDE_WORDS word each, and for a
+    token other than muse two closed facts: whether it has expired, and whether it was seen in the last seven days
+    (None where the account does not say). Never a name, an id or a time."""
+    now = datetime.now(timezone.utc) if now is None else now
     plan = json.loads(shown)
     rows = [item for item in plan.get("resource_changes") or []
             if isinstance(item, dict) and item.get("address") == VERSA_SSH_POLICY]
     before = rows[0].get("change", {}).get("before") if len(rows) == 1 else None
     include = before.get("include") if isinstance(before, dict) else None
-    names = {row.get("id"): row.get("name") for row in tokens if isinstance(row, dict)}
-    words = []
+    known = {row.get("id"): row for row in tokens if isinstance(row, dict)}
+    words: list[str] = []
+    facts: list[dict[str, Any] | None] = []
     for rule in include if isinstance(include, list) else []:
         token = rule.get("service_token") if isinstance(rule, dict) else None
         identity = token.get("token_id") if isinstance(token, dict) else None
+        fact = None
         if not isinstance(identity, str):
             words.append("not_token")
         elif identity == muse:
             words.append("muse")
-        elif identity not in names:
+        elif identity not in known:
             words.append("gone")
         else:
-            name = names[identity]
+            row = known[identity]
+            name = row.get("name")
             words.append("rent" if rent_name and name == rent_name else "fleet" if isinstance(name, str)
                          and name.startswith("fleet-") else "other")
-    return words
+            expires, seen = token_time(row.get("expires_at")), token_time(row.get("last_seen_at"))
+            fact = {"expired": None if expires is None else expires <= now,
+                    "seen_recently": None if seen is None else (now - seen).total_seconds() <= 7 * 86400}
+        facts.append(fact)
+    return words, facts
 
 
 def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
