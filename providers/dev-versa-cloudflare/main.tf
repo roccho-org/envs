@@ -6,9 +6,8 @@
 #
 # Applied only by the effect entry `versa-root` from the manual project-dev-versa-tunnel workflow; CI only validates it.
 # Its state holds the Tunnel token, encrypted (muse's token is not managed, so its secret is not in it). The first state of
-# this root was sealed under a passphrase nobody holds; it is retained, never read, and the entry adopts the objects it
-# recorded into a new state with import blocks written in its own scratch (adapters/jev_api.py VERSA_ADOPT). Nothing
-# here moves a resource.
+# this root was sealed under a passphrase nobody holds; it is retained, never read, and the objects it recorded were
+# adopted into a new state (README, "Adopted"). Nothing here moves a resource.
 
 terraform {
   required_providers {
@@ -129,7 +128,7 @@ resource "cloudflare_zero_trust_access_policy" "ssh" {
   decision   = "non_identity"
   include    = [{ service_token = { token_id = var.muse_token_id } }]
 
-  # The world's policy also admits one undeclared token (the adopt's receipt: includes other, muse). It is kept as it
+  # The world's policy also admits one undeclared token besides muse's (the adopt read it). It is kept as it
   # is until its owner is known; then one change declares or removes it and removes this.
   lifecycle {
     ignore_changes = [include]
