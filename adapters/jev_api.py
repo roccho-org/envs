@@ -1985,6 +1985,18 @@ def tofu(tools: Mapping[str, str], work: Path, env: Mapping[str, str], runner: R
                        label=f"OpenTofu {args[0]}").stdout
 
 
+def tofu_reasoned(tools: Mapping[str, str], work: Path, env: Mapping[str, str], runner: Runner,
+                  progress: dict[str, str], *args: str) -> bytes:
+    # `tofu`, for a step whose refusal the failure line should explain: the captured output is classified in memory by
+    # `failure_cause` into one closed word (decryption, encryption, credential, unauthorized, access_denied, unknown),
+    # recorded as the reason, and never printed.
+    result = runner([tools["tofu"], f"-chdir={work}", *args], None, env)
+    if result.returncode != 0:
+        progress["reason"] = failure_cause(result)
+        raise EnvsError(f"OpenTofu {args[0]} failed")
+    return result.stdout
+
+
 def output(tools: Mapping[str, str], work: Path, env: Mapping[str, str], runner: Runner, name: str,
            keys: Sequence[str]) -> dict[str, Any]:
     try:
@@ -2627,10 +2639,11 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
         planned = work / VERSA_PLAN_FILE
         try:
             progress["stage"] = "init"
-            tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=false", *root_backend_config(url))
+            tofu_reasoned(tools, work, env, runner, progress, "init", "-input=false", "-no-color", "-lock=false",
+                          *root_backend_config(url))
             progress["stage"] = "plan"
-            tofu(tools, work, env, runner, "plan", "-input=false", "-no-color", "-lock=false", "-refresh=true",
-                 f"-out={planned}")
+            tofu_reasoned(tools, work, env, runner, progress, "plan", "-input=false", "-no-color", "-lock=false",
+                          "-refresh=true", f"-out={planned}")
             progress["stage"] = "show"
             changes = versa_plan_changes(tofu(tools, work, env, runner, "show", "-json", str(planned)))
         finally:
@@ -2643,9 +2656,11 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     process, url, _ = start_root_backend(tools, home, token, spawn, local_get, sleep, VERSA_STATE_BACKEND)
     try:
         progress["stage"] = "init"
-        tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=true", *root_backend_config(url))
+        tofu_reasoned(tools, work, env, runner, progress, "init", "-input=false", "-no-color", "-lock=true",
+                      *root_backend_config(url))
         progress["stage"] = "apply"
-        tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true")
+        tofu_reasoned(tools, work, env, runner, progress, "apply", "-input=false", "-auto-approve", "-no-color",
+                      "-lock=true")
         progress["stage"] = "output"
         value = output(tools, work, env, runner, "credentials", PROBE_CREDENTIALS)
     finally:
@@ -3900,7 +3915,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
                 label = "VERSA_ROOT_PLAN" if args.plan else "VERSA_ROOT"
                 # For a refused input, its declared name and one closed reason: never its value, a part or a length.
-                refused = f": {progress['input']} {progress['reason']}" if "input" in progress else ""
+                # For a refused OpenTofu step, the closed word its captured output was classified into.
+                refused = (f": {progress['input']} {progress['reason']}" if "input" in progress
+                           else f": {progress['reason']}" if "reason" in progress else "")
                 print(f"{label}=RED: {kind} at {progress.get('stage', 'contracts')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))

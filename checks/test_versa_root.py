@@ -145,7 +145,8 @@ class Children:
     def __init__(self, ref: int = 2, fail: str | None = None, output: bytes | None = None,
                  recipient: str | None = None, plan_exit: int = 0,
                  zone_outputs: list[bytes] | None = None, show: bytes = b"{}", fleet: bytes | None = None,
-                 nth: int = 1) -> None:
+                 nth: int = 1, stderr: bytes = b"synthetic") -> None:
+        self.stderr = stderr
         self.ref, self.fail, self.output, self.recipient = ref, fail, credentials() if output is None else output, recipient
         self.plan_exit, self.show, self.fleet, self.nth = plan_exit, show, held() if fleet is None else fleet, nth
         self.zone_outputs = [] if zone_outputs is None else list(zone_outputs)
@@ -178,7 +179,7 @@ class Children:
                                  keys=(jev.VERSA_INGRESS_TOKEN,)
                                  if input_data and jev.VERSA_INGRESS_TOKEN.encode() in input_data
                                  else jev.VERSA_KEYS)}.get(step, b"")
-        return subprocess.CompletedProcess(argv, code, stdout=body if code == 0 else b"", stderr=b"synthetic")
+        return subprocess.CompletedProcess(argv, code, stdout=body if code == 0 else b"", stderr=self.stderr)
 
     def steps(self) -> list[str]:
         return [self.step(argv) for argv, _, _ in self.calls]
@@ -918,6 +919,31 @@ def test_shared_variables() -> None:
             raise AssertionError("the shared account stored outside its declared places was accepted")
 
 
+def test_tofu_reason() -> None:
+    # A refused init, plan or apply names one closed word for why, from the captured output, which is never printed:
+    # a state the passphrase cannot open says `decryption`, anything unrecognised `unknown`.
+    words = ((b"Error: decrypting the state failed: cipher: message authentication failed", "decryption"),
+             (b"Error: something else entirely", "unknown"))
+    for plan, step in ((True, "init"), (True, "plan"), (False, "init"), (False, "apply")):
+        for stderr, word in words:
+            root, backend = retained_root(), Backend()
+            # A plan step answers by plan_exit (a plan with changes exits 0 here), so its refusal is set there.
+            children = Children(ref=0, fail=step, nth=2 if step == "init" else 1, stderr=stderr,
+                                plan_exit=1 if step == "plan" else 0)
+            progress: dict[str, str] = {}
+            with fixtures.environment(VALUES):
+                try:
+                    jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
+                                   sleep=lambda _: None, api=FleetApi(), progress=progress, plan=plan)
+                except jev.EnvsError:
+                    pass
+                else:
+                    raise AssertionError(f"a refused {step} was accepted")
+            assert (progress["stage"], progress["reason"]) == (step, word), (plan, step, progress)
+            assert "input" not in progress and backend.stopped, progress
+
+
+
 def test_main() -> None:
     # The entry prints only a closed kind and stage on failure.
     root = fresh_root()
@@ -1231,6 +1257,7 @@ def main() -> None:
         test_zone_read_token_gate_account_home()
         test_zone_read_token_gate_names_the_input()
         test_zone_read_token_gate_second_issue()
+        test_tofu_reason()
         test_main()
         if args.tools is None:
             print("real versa roundtrip: NOT RUN (the check workflow runs it with --tools and --age-keygen)")
