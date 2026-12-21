@@ -2017,6 +2017,13 @@ DIAGNOSTIC_WORDS = {
     b"Invalid import id argument": "import_id",
     b"Missing required argument": "missing_argument",
     b"Invalid Attribute Combination": "attribute_combination",
+    b"Provider produced invalid plan": "invalid_plan",
+    b"Provider produced inconsistent result after apply": "inconsistent_result",
+    b"Provider produced null object": "null_object",
+    b"Unsupported argument": "unsupported_argument",
+    b"Invalid combination of arguments": "argument_combination",
+    b"No value for required variable": "variable_missing",
+    b"Invalid value for input variable": "variable_value",
 }
 DIAGNOSTIC_SUMMARY = re.compile(rb"(?m)^[\s\xe2\x94\x82]*Error: ([^\r\n]+?)\s*$")
 
@@ -2685,10 +2692,6 @@ VERSA_ADOPT: tuple[tuple[str, str, str, str, str], ...] = (
     ("cloudflare_zero_trust_access_application.http", "access_apps", "versa-base", "versa-base.roccho.com",
      "accounts/{account}/{id}"),
 )
-# Found as the others (exactly one, by name) and never imported: muse's token, which the root reads (managing it would
-# rotate its secret). The ssh policy's include words need its id.
-VERSA_MUSE = "data.cloudflare_zero_trust_access_service_token.muse"
-VERSA_ADOPT_READ: tuple[tuple[str, str, str, str, str], ...] = ((VERSA_MUSE, "service_tokens", "muse", "", ""),)
 # By kind (PLAN_KINDS): what each address may change, and what the provider may fill in after its import. versa-base is
 # the tunnel's second rule in the order the world serves it.
 VERSA_ADOPT_LEAVES = {"cloudflare_zero_trust_tunnel_cloudflared_config.versa": {
@@ -2732,12 +2735,12 @@ def adopt_matches(module: Any, scope: str, row: Any, name: str, host: str) -> bo
 
 def versa_adopt_found(token: str, coordinates: Mapping[str, str], api: Api,
                       progress: dict[str, str]) -> tuple[dict[str, str], dict[str, list[Any]]]:
-    """Each VERSA_ADOPT and VERSA_ADOPT_READ address's object id in the world: one inventory per kind, read whole, exactly one match each."""
+    """Each VERSA_ADOPT address's object id in the world: one inventory per kind, read whole, exactly one match each."""
     module = source_module("versa_ingress_read")
     routes = {**dict(module.ROUTES), "tunnel": module.EDGE_TUNNELS, **VERSA_ADOPT_ROUTES}
     inventories: dict[str, list[Any]] = {}
     found: dict[str, str] = {}
-    for address, scope, name, host, _ in (*VERSA_ADOPT, *VERSA_ADOPT_READ):
+    for address, scope, name, host, _ in VERSA_ADOPT:
         if scope not in inventories:
             progress["stage"] = f"adopt_{scope}"
             try:
@@ -2753,6 +2756,28 @@ def versa_adopt_found(token: str, coordinates: Mapping[str, str], api: Api,
             raise adopt_refused(progress, "identifier", address)
         found[address] = value
     return found, inventories
+
+
+def versa_muse(token: str, coordinates: Mapping[str, str], api: Api, progress: dict[str, str]) -> tuple[str, list[Any]]:
+    """muse's service token id, found by name in the account's whole token inventory (exactly one, else RED at stage
+    muse with missing, ambiguous or identifier), and that inventory, which names the ssh policy's includes."""
+    module = source_module("versa_ingress_read")
+    progress["stage"] = "muse"
+    try:
+        tokens = module.inventory("service_tokens", VERSA_ADOPT_ROUTES["service_tokens"], {**coordinates, "tunnel": "versa"},
+                                  token, api, progress)
+    except module.IngressError as exc:
+        raise EnvsError(str(exc)) from None
+    progress["stage"] = "muse"
+    rows = [row for row in tokens if isinstance(row, dict) and row.get("name") == "muse"]
+    if len(rows) != 1:
+        progress["reason"] = "ambiguous" if rows else "missing"
+        raise EnvsError(f"muse's service token is {progress['reason']}")
+    value = rows[0].get("id")
+    if not (isinstance(value, str) and module.IDENTIFIER.fullmatch(value)):
+        progress["reason"] = "identifier"
+        raise EnvsError("muse's service token id differs")
+    return value, tokens
 
 
 def versa_state_ids(data: bytes) -> dict[str, Any]:
@@ -2810,13 +2835,14 @@ def versa_adopt_refused(changes: Sequence[Mapping[str, Any]]) -> list[str]:
 
 def versa_plan(tools: Mapping[str, str], work: Path, env: Mapping[str, str], runner: Runner, token: str,
                coordinates: Mapping[str, str], api: Api, progress: dict[str, str], lock: bool,
-               planned: Path, rent_name: str = "") -> tuple[list[dict[str, Any]], list[str], int]:
+               planned: Path, rent_name: str = "", muse: tuple[str, Sequence[Any]] = ("", ())
+               ) -> tuple[list[dict[str, Any]], list[str], int]:
     """After init: the adopt's import blocks (while VERSA_ADOPT holds rows), the saved plan, its changes and refusals."""
     imports = 0
     if VERSA_ADOPT:
         progress["stage"] = "state"
         held = versa_state_ids(tofu(tools, work, env, runner, "show", "-json"))
-        found, inventories = versa_adopt_found(token, coordinates, api, progress)
+        found, _ = versa_adopt_found(token, coordinates, api, progress)
         progress["stage"] = "adopt"
         text = versa_adopt_imports(found, held, coordinates, progress)
         imports = text.count("import {")
@@ -2831,9 +2857,7 @@ def versa_plan(tools: Mapping[str, str], work: Path, env: Mapping[str, str], run
     if VERSA_ADOPT:
         for row in changes:
             if row["address"] == VERSA_SSH_POLICY:
-                muse = found[VERSA_MUSE]
-                row["includes"], row["include_facts"] = versa_include_words(
-                    shown, muse, inventories["service_tokens"], rent_name)
+                row["includes"], row["include_facts"] = versa_include_words(shown, muse[0], muse[1], rent_name)
     return changes, versa_adopt_refused(changes) if VERSA_ADOPT else [], imports
 
 
@@ -2936,6 +2960,10 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     # rent's own token is named by its root's locals, so the ssh policy's words can say an include is rent's.
     rent_names = RENT_ROOT_NAME.findall((root / "providers/dev-rent-cloudflare/main.tf").read_text(encoding="utf-8"))
     rent_name = rent_names[0] if len(rent_names) == 1 else ""
+    # muse's token is never managed here (managing it would rotate its secret): it is found by name, exactly one, and its id
+    # reaches OpenTofu as an input only, never source, a log or the receipt.
+    muse = versa_muse(cloudflare, coordinates, api, progress)
+    env["TF_VAR_muse_token_id"] = muse[0]
     planned = work / VERSA_PLAN_FILE
     if plan:
         # No state ref is made here (a plan on a ref that is not there fails at init), and no lock is taken.
@@ -2946,7 +2974,7 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
             tofu_reasoned(tools, work, env, runner, progress, "init", "-input=false", "-no-color", "-lock=false",
                           *root_backend_config(url))
             changes, refused, imports = versa_plan(tools, work, env, runner, cloudflare, coordinates, api, progress,
-                                                   False, planned, rent_name)
+                                                   False, planned, rent_name, muse)
         finally:
             stop(process)
             planned.unlink(missing_ok=True)
@@ -2966,7 +2994,7 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
                       *root_backend_config(url))
         # The apply applies the plan this run read and refused or let through, never a second one it did not read.
         _, refused, _ = versa_plan(tools, work, env, runner, cloudflare, coordinates, api, progress, True, planned,
-                                  rent_name)
+                                  rent_name, muse)
         if refused:
             progress["stage"], progress["reason"] = "refuse", f"change {refused[0]}"
             raise EnvsError("the versa root's plan holds a change the adopt does not admit")

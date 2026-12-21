@@ -592,10 +592,10 @@ VERSA_RENT_ROUTES = ('      { hostname = local.rent.oci, service = "ssh://rent.h
                      '      { hostname = local.rent.sandbox, service = "ssh://rent.home.arpa:2223" },\n'
                      '      { hostname = local.ssh_relay, service = "http://127.0.0.1:2280" },\n'
                      '      { service = "http_status:404" },\n    ]\n')
-# muse's token is read by its name, never managed, until the muse rotation gate declares it again.
-VERSA_MUSE_READ = ('data "cloudflare_zero_trust_access_service_token" "muse" {\n  account_id = var.account_id\n'
-                   '  filter     = { name = "muse" }\n}\n')
-VERSA_SSH_INCLUDE_KEPT = ('  include    = [{ service_token = { token_id = data.cloudflare_zero_trust_access_service_token.muse.id } }]\n\n'
+# muse's token is an input (its id, found by the entry), never managed or read, until the muse rotation gate declares it
+# again.
+VERSA_MUSE_INPUT = 'variable "muse_token_id" {\n  type      = string\n  sensitive = true\n}\n'
+VERSA_SSH_INCLUDE_KEPT = ('  include    = [{ service_token = { token_id = var.muse_token_id } }]\n\n'
                           '  lifecycle {\n    ignore_changes = [include]\n  }\n}\n')
 # Cloudflare's own defaults on every application, declared so an adopted application plans no change.
 VERSA_APP_DEFAULTS = ('  auto_redirect_to_identity = false\n  enable_binding_cookie     = false\n'
@@ -624,12 +624,13 @@ def check_versa_routes(source: str) -> None:
             "versa ingress must be versa's SSH and versa-base, rent's two relays by rent.home.arpa, the SSH relay, then the "
             "catch-all")
     # The adopt keeps the ssh policy's include list as the world has it (one undeclared token until its owner is known),
-    # and nothing else; muse's token is read, and its secret never reaches the state or the credentials.
+    # and nothing else; muse's token is an input, and neither its client id nor its secret reaches the credentials.
     require(text.count("lifecycle {") == 1 and text.count("ignore_changes") == 1 and VERSA_SSH_INCLUDE_KEPT in text,
             "the versa root ignores only the ssh policy's include")
-    require(text.count(VERSA_MUSE_READ) == 1 and text.count('"cloudflare_zero_trust_access_service_token"') == 1
-            and "    service_token_value = null\n" in text and "client_secret" not in text,
-            "the versa root reads muse's token by name and manages no service token")
+    require(text.count(VERSA_MUSE_INPUT) == 1 and text.count("var.muse_token_id") == 1
+            and "cloudflare_zero_trust_access_service_token" not in text
+            and "    service_token_id    = null\n    service_token_value = null\n" in text and "client_secret" not in text,
+            "the versa root takes muse's token id as an input and neither manages nor reads a service token")
     require(text.count("\n\n" + VERSA_APP_DEFAULTS) == text.count('resource "cloudflare_zero_trust_access_application"') == 4,
             "every versa Access application must declare Cloudflare's three defaults")
     require(VERSA_HTTP_ROUTE in text,

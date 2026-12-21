@@ -1,11 +1,11 @@
 # The versa Cloudflare root: one named Tunnel for versa with its four public names, their DNS records, a self-hosted
-# Access application for each name; muse's service token is read, not managed. versa-ssh and the two rent SSH names
+# Access application for each name; muse's service token is an input, not managed. versa-ssh and the two rent SSH names
 # (rent-oci, rent-sandbox) share one reusable Service Auth policy that admits that token; versa-base admits
 # only the bound email list, and cloudflared also requires that application's Access JWT. The rent names reach rent's two
 # LAN relays through versa; rent itself runs no connector.
 #
 # Applied only by the effect entry `versa-root` from the manual project-dev-versa-tunnel workflow; CI only validates it.
-# Its state holds the Tunnel token, encrypted (muse's token is read, so its secret is not in it). The first state of
+# Its state holds the Tunnel token, encrypted (muse's token is not managed, so its secret is not in it). The first state of
 # this root was sealed under a passphrase nobody holds; it is retained, never read, and the entry adopts the objects it
 # recorded into a new state with import blocks written in its own scratch (adapters/jev_api.py VERSA_ADOPT). Nothing
 # here moves a resource.
@@ -54,9 +54,17 @@ variable "access_emails" {
 }
 
 # The service token's lifetime is a deployment decision (rotation and delivery are later gates); no default. Unused while
-# muse's token is read: the muse rotation gate declares the token again with this lifetime.
+# muse's token is an input: the muse rotation gate declares the token again with this lifetime.
 variable "service_token_duration" {
   type = string
+}
+
+# muse's service token id, found by name (exactly one) by the entry and bound at deployment. The token is never managed
+# here: managing it would set a secret version it has never had in state, which rotates its secret and cuts muse's SSH;
+# the muse rotation gate declares it again.
+variable "muse_token_id" {
+  type      = string
+  sensitive = true
 }
 
 locals {
@@ -114,19 +122,12 @@ resource "cloudflare_dns_record" "versa" {
   ttl      = 1
 }
 
-# muse's token, read by its name (exactly one, else the plan fails). Managing it would set a secret version the adopted
-# token has never had in state, which rotates its secret and cuts muse's SSH; the muse rotation gate declares it again.
-data "cloudflare_zero_trust_access_service_token" "muse" {
-  account_id = var.account_id
-  filter     = { name = "muse" }
-}
-
 # Service Auth for the muse token; no identity, bypass or any-token rule (the world's list is kept, below).
 resource "cloudflare_zero_trust_access_policy" "ssh" {
   account_id = var.account_id
   name       = "versa-ssh"
   decision   = "non_identity"
-  include    = [{ service_token = { token_id = data.cloudflare_zero_trust_access_service_token.muse.id } }]
+  include    = [{ service_token = { token_id = var.muse_token_id } }]
 
   # The world's policy also admits one undeclared token (the adopt's receipt: includes other, muse). It is kept as it
   # is until its owner is known; then one change declares or removes it and removes this.
@@ -208,7 +209,7 @@ output "credentials" {
   sensitive = true
   value = {
     tunnel_token        = data.cloudflare_zero_trust_tunnel_cloudflared_token.versa.token
-    service_token_id    = data.cloudflare_zero_trust_access_service_token.muse.client_id
+    service_token_id    = null
     service_token_value = null
   }
 }
