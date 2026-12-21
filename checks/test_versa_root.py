@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,7 +100,16 @@ def world_rows() -> dict[str, list[dict]]:
                                         "aud": secrets.token_hex(32)})
         elif scope != "tunnel":
             rows[scope].append({"id": secrets.token_hex(16), "name": name})
+    # The undeclared token the world's ssh policy also admits (the second adopt plan's `other`).
+    rows["service_tokens"].append({"id": secrets.token_hex(16), "name": "other-" + secrets.token_hex(4)})
     return rows
+
+
+def ssh_includes(world: dict[str, list[dict]], *names: str) -> list[dict]:
+    # The ssh policy's include list as the world has it: one service-token rule per token, by name.
+    ids = {row["name"]: row["id"] for row in world["service_tokens"]}
+    other = next(name for name in ids if name.startswith("other-"))
+    return [{"service_token": {"token_id": ids[other if name == "other" else name]}, "email": None} for name in names]
 
 
 def world_ids(world: dict[str, list[dict]]) -> dict[str, str]:
@@ -398,11 +408,12 @@ def test_plan() -> None:
                    "cloudflare_zero_trust_access_service_token.muse"]
         assert result == {"kind": "envs.versaRootPlan.v1", "status": "RED", "writes": "NONE", "changes": [
             {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "actions": ["update"],
-             "attributes": ["config.ingress[1].service", "config.ingress[2].id"], "import": False},
+             "attributes": ["config.ingress[1].service", "config.ingress[2].id"], "import": False,
+             "kinds": {"config.ingress[1].service": "changed", "config.ingress[2].id": "computed"}},
             {"address": "cloudflare_zero_trust_tunnel_cloudflared.versa", "actions": ["update"], "attributes": ["secret.value"],
-             "import": False},
+             "import": False, "kinds": {"secret.value": "changed"}},
             {"address": "cloudflare_zero_trust_access_service_token.muse", "actions": ["delete", "create"],
-             "attributes": ["client_secret"], "import": False}],
+             "attributes": ["client_secret"], "import": False, "kinds": {"client_secret": "computed"}}],
             "adopt": {"imports": len(jev.VERSA_ADOPT), "refused": refused}}, result
         assert children.steps() == ["init", "output", "init", "show", "plan", "show"], children.steps()
         tofu = [argv[2:] for argv, _, _ in children.calls]
@@ -444,17 +455,24 @@ def test_plan() -> None:
 
 def adopted_plan(world: dict[str, list[dict]], extra: list[dict] | None = None, leaf: str = "service") -> bytes:
     # The plan of a first adopting run: every address imported and unchanged, but the tunnel's configuration, whose
-    # versa-base rule (ingress[2]) moves its origin; the import ids are the world's, so a receipt that kept one would show.
+    # versa-base rule (ingress[1], in the order the world serves) moves its origin, and the provider fills in the three
+    # leaves it computes; the import ids are the world's, so a receipt that kept one would show.
     ids = world_ids(world)
     changes = []
     for address, *_ in jev.VERSA_ADOPT:
         change = {"actions": ["no-op"], "before": {"id": ids[address]}, "after": {"id": ids[address]},
                   "importing": {"id": f"{VALUES['CLOUDFLARE_ACCOUNT_ID']}/{ids[address]}"}}
         if address == "cloudflare_zero_trust_tunnel_cloudflared_config.versa":
-            rules = [{"service": "ssh://127.0.0.1:22"}, {"service": "http://127.0.0.1:2280"}, {"service": "x"}]
+            rules = [{"service": "ssh://127.0.0.1:22"}, {"service": "x"}, {"service": "http://127.0.0.1:2280"}]
             moved = [dict(rule) for rule in rules]
-            moved[2][leaf] = "unix:/run/atlas-tunnel/tunnel.sock"
-            change.update(actions=["update"], before={"config": {"ingress": rules}}, after={"config": {"ingress": moved}})
+            moved[1][leaf] = "unix:/run/atlas-tunnel/tunnel.sock"
+            before = {"config": {"ingress": rules}, "created_at": "t", "source": "cloudflare", "version": 3}
+            change.update(actions=["update"], before=before, after={"config": {"ingress": moved}},
+                          after_unknown={"created_at": True, "source": True, "version": True})
+        if address == "cloudflare_zero_trust_access_policy.ssh":
+            # Kept as the world has it (ignore_changes): the undeclared token, then muse.
+            include = ssh_includes(world, "other", "muse")
+            change.update(before={"id": ids[address], "include": include}, after={"id": ids[address], "include": include})
         changes.append({"address": address, "change": change})
     return json.dumps({"resource_changes": [*changes, *(extra or [])]}).encode()
 
@@ -525,7 +543,10 @@ def test_adopt() -> None:
         "imports": len(addresses), "refused": []}, result
     assert [row["import"] for row in result["changes"]] == [True] * len(addresses)
     assert [row["attributes"] for row in result["changes"]
-            if row["actions"] == ["update"]] == [["config.ingress[2].service"]], result
+            if row["actions"] == ["update"]] == [["config.ingress[1].service", "created_at", "source", "version"]], result
+    update, = [row for row in result["changes"] if row["actions"] == ["update"]]
+    assert update["kinds"] == {"config.ingress[1].service": "changed", "created_at": "computed", "source": "computed",
+                               "version": "computed"}, update
     ids = list(world_ids(api.world).values())
     for text in (json.dumps(result), json.dumps(progress)):
         assert not any(value in text for value in (*ids, VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"]))
@@ -554,6 +575,62 @@ def test_adopt() -> None:
         assert snapshot(root) == before
         result, _ = adopt_run(retained_root(), Children(ref=0, show=show), FleetApi(world=api.world), plan=True)
         assert result is not None and result["status"] == "RED" and address in result["adopt"]["refused"], result
+    # A leaf the adopt lets the provider compute is refused when it is a change instead: `source` moving to another value
+    # is not `source` filled in after the import.
+    world = world_rows()
+    plan = json.loads(adopted_plan(world))
+    config, = [item for item in plan["resource_changes"]
+               if item["address"] == "cloudflare_zero_trust_tunnel_cloudflared_config.versa"]
+    config["change"]["after"]["source"] = "local"
+    del config["change"]["after_unknown"]["source"]
+    result, _ = adopt_run(retained_root(), Children(ref=0, show=json.dumps(plan).encode()), FleetApi(world=world),
+                          plan=True)
+    assert result is not None and result["adopt"]["refused"] == [config["address"]], result
+    row, = [row for row in result["changes"] if row["address"] == config["address"]]
+    assert row["kinds"]["source"] == "changed", row
+    # The ssh policy's includes as the world has them, one closed word each and never a name or an id: muse, rent's own
+    # token (its root's locals name), a fleet terminal's, one of another name, one the account no longer has, and a rule
+    # that is not a service token. The policy is refused all the same: the adopt drops nothing.
+    world = world_rows()
+    muse = world_ids(world)["cloudflare_zero_trust_access_service_token.muse"]
+    rent, fleet, other, gone = (secrets.token_hex(16) for _ in range(4))
+    # Of another name: expired a day ago, last seen an hour ago (two closed facts, never the times).
+    hour = 3600
+    stamp = lambda seconds: datetime.fromtimestamp(time.time() + seconds, timezone.utc).isoformat().replace("+00:00", "Z")
+    world["service_tokens"] += [{"id": rent, "name": "windows-rent-ssh"}, {"id": fleet, "name": "fleet-a1"},
+                                {"id": other, "name": "someone-" + secrets.token_hex(4),
+                                 "expires_at": stamp(-24 * hour), "last_seen_at": stamp(-hour)}]
+    include = [{"service_token": {"token_id": value}, "email": None} for value in (rent, muse, fleet, other, gone)]
+    policy = {"address": "cloudflare_zero_trust_access_policy.ssh", "change": {
+        "actions": ["update"], "before": {"include": [*include, {"service_token": None, "email": {"email": "x"}}]},
+        "after": {"include": [{"service_token": {"token_id": muse}, "email": None}]},
+        "importing": {"id": "x"}}}
+    plan = json.loads(adopted_plan(world))
+    plan["resource_changes"] = [policy if item["address"] == policy["address"] else item
+                                for item in plan["resource_changes"]]
+    result, _ = adopt_run(retained_root(), Children(ref=0, show=json.dumps(plan).encode()), FleetApi(world=world),
+                          plan=True)
+    row, = [row for row in result["changes"] if row["address"] == policy["address"]]
+    assert row["includes"] == ["rent", "muse", "fleet", "other", "gone", "not_token"], row
+    assert row["include_facts"] == [{"expired": None, "seen_recently": None}, None,
+                                    {"expired": None, "seen_recently": None},
+                                    {"expired": True, "seen_recently": True}, None, None], row
+    assert result["adopt"]["refused"] == [policy["address"]], result
+    assert not any(value in json.dumps(result) for value in (rent, muse, fleet, other, gone, "windows-rent-ssh", "fleet-a1",
+                                                              world["service_tokens"][-1]["expires_at"][:10]))
+    # The ssh policy is kept as the world has it only while that is the list the adopt read: the undeclared token, then
+    # muse. Any other list (one more, one less, another order) is refused, so nothing is adopted unread.
+    world = world_rows()
+    for names, admitted in ((("other", "muse"), True), (("muse",), False), (("muse", "other"), False),
+                            (("other", "other", "muse"), False)):
+        plan = json.loads(adopted_plan(world))
+        for item in plan["resource_changes"]:
+            if item["address"] == "cloudflare_zero_trust_access_policy.ssh":
+                item["change"]["before"]["include"] = item["change"]["after"]["include"] = ssh_includes(world, *names)
+        result, _ = adopt_run(retained_root(), Children(ref=0, show=json.dumps(plan).encode()), FleetApi(world=world),
+                              plan=True)
+        assert result is not None and (result["adopt"]["refused"] == []) == admitted, (names, result["adopt"])
+        assert result["status"] == ("PASS" if admitted else "RED"), (names, result["status"])
     # A state that holds some of the objects already (an adopt that stopped half way): only the others get a block, and
     # one the state holds under another id than the world's is refused before any plan.
     world = world_rows()

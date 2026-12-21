@@ -950,12 +950,20 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
   `missing`, `ambiguous` or `identifier` — and writes an import block into its scratch for each one the state does
   not hold; the ids reach OpenTofu there and nowhere else. An object the state holds under another id is `moved` and
   RED. The plan is admitted only when every change is an import that changes nothing or versa-base's origin
-  (`config.ingress[2].service`, envs#244); anything else is RED at `refuse` (the plan's receipt is `RED` and names
+  (`config.ingress[1].service`, envs#244; the provider may also compute
+  `created_at`, `source` and `version` after the import); anything else is RED at `refuse` (the plan's receipt is `RED` and names
   the addresses under `adopt.refused`), and the apply applies exactly the plan it read. An adopted service token has
   no secret in the state, so that apply seals nothing (`ciphertext: KEPT`), the handoff that carried the muse token
   stays as it is and no handoff branch is pushed. Rotating the muse token and the Tunnel token, whose old values are
   in the retained state of this public repository, encrypted, is a gate of its own. Once a plan after the adopting
   apply is empty, a change removes `VERSA_ADOPT`.
+- What the adopt keeps as the world has it (`lifecycle { ignore_changes }`, and nothing else, checked by
+  `checks/repository.py`): muse's `client_secret_version` (an adopted token has none in the state, and setting one
+  rotates its secret; the muse rotation gate sets it on purpose and removes the ignore), and the ssh policy's
+  `include` list, which in the world also admits one undeclared service token (`includes: [other, muse]`). The adopt
+  admits that list only as read (`VERSA_ADOPT_INCLUDES`); the receipt adds, per non-muse token, `expired` and
+  `seen_recently` (7 days) as closed facts, never a name or a time. Once the token's owner is known, one change
+  declares or removes it and removes the ignore.
 - The owner opens the envelope with the identity of `VERSA_HANDOFF_AGE_RECIPIENT` (`sops --decrypt --extract
   '["VERSA_TUNNEL_TOKEN"]'`, and the two `MUSE_ACCESS_*` keys) and places each value out of band.
 - `checks/test_versa_root.py` proves the order, scoped environments, refusals and closed output with fakes, and the

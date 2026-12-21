@@ -575,10 +575,10 @@ def check_versa_access(source: str) -> None:
             "versa root must admit only the sensitive, non-empty access_emails list, one email rule per entry")
 
 
-# The versa Tunnel's ingress, in order: its own two origins, rent's two LAN relays by the versapro.nix hosts name (never
-# a LAN address), then the catch-all.
-VERSA_INGRESS = ["ssh://127.0.0.1:22", "http://127.0.0.1:2280", "unix:/run/atlas-tunnel/tunnel.sock",
-                 "ssh://rent.home.arpa:2224", "ssh://rent.home.arpa:2223", "http_status:404"]
+# The versa Tunnel's ingress, in the order the world serves it: versa's SSH and versa-base, rent's two LAN relays by the
+# versapro.nix hosts name (never a LAN address), the SSH relay (added after the others), then the catch-all.
+VERSA_INGRESS = ["ssh://127.0.0.1:22", "unix:/run/atlas-tunnel/tunnel.sock", "ssh://rent.home.arpa:2224",
+                 "ssh://rent.home.arpa:2223", "http://127.0.0.1:2280", "http_status:404"]
 # versa-base reaches atlas only through the tunnel socket (mono services.atlas.tunnel), and only with an Access JWT for
 # versa-base's own application: atlas reads the subject from that JWT without checking its signature.
 VERSA_HTTP_ROUTE = ('        hostname = local.http\n'
@@ -591,11 +591,20 @@ VERSA_RENT_NAMES = ('  rent = {\n    oci     = "rent-oci.roccho.com"\n'
                     '    sandbox = "rent-sandbox.roccho.com"\n  }\n')
 VERSA_RENT_ROUTES = ('      { hostname = local.rent.oci, service = "ssh://rent.home.arpa:2224" },\n'
                      '      { hostname = local.rent.sandbox, service = "ssh://rent.home.arpa:2223" },\n'
+                     '      { hostname = local.ssh_relay, service = "http://127.0.0.1:2280" },\n'
                      '      { service = "http_status:404" },\n    ]\n')
+VERSA_MUSE_KEPT = ('  name       = "muse"\n  duration   = var.service_token_duration\n\n'
+                   '  lifecycle {\n    ignore_changes = [client_secret_version]\n  }\n}\n')
+VERSA_SSH_INCLUDE_KEPT = ('  include    = [{ service_token = { token_id = cloudflare_zero_trust_access_service_token.muse.id } }]\n\n'
+                          '  lifecycle {\n    ignore_changes = [include]\n  }\n}\n')
+# Cloudflare's own defaults on every application, declared so an adopted application plans no change.
+VERSA_APP_DEFAULTS = ('  auto_redirect_to_identity = false\n  enable_binding_cookie     = false\n'
+                      '  options_preflight_bypass  = false\n}\n')
 VERSA_RENT_APP = ('resource "cloudflare_zero_trust_access_application" "rent" {\n  for_each   = local.rent\n'
                   '  account_id = var.account_id\n  name       = "rent-${each.key}"\n  domain     = each.value\n'
                   '  type       = "self_hosted"\n'
-                  '  policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n}\n')
+                  '  policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n\n'
+                  + VERSA_APP_DEFAULTS)
 # versa's HTTP entry is <host>-<logical name>.roccho.com like the other three; the bare host name is never published,
 # and its Access application and policy carry the same versa-base name.
 VERSA_HTTP_NAME = '  http      = "versa-base.roccho.com"\n'
@@ -612,7 +621,15 @@ def check_versa_routes(source: str) -> None:
     text = re.sub(r"(?m)^[ \t]*#.*\n", "", source)
     require(re.findall(r'(?m)^ +(?:\{ (?:hostname = [^,]+, )?)?service += "([^"]+)"', text) == VERSA_INGRESS
             and VERSA_RENT_NAMES in text and VERSA_RENT_ROUTES in text and text.count("origin_request") == 1,
-            "versa ingress must be its two origins, then rent's two relays by rent.home.arpa, then the catch-all")
+            "versa ingress must be versa's SSH and versa-base, rent's two relays by rent.home.arpa, the SSH relay, then the "
+            "catch-all")
+    # The adopt keeps two live things as they are, and nothing else: muse's secret version (setting it rotates the secret)
+    # and the ssh policy's include list (it holds one undeclared token until its owner is known).
+    require(text.count("lifecycle {") == 2 and text.count("ignore_changes") == 2
+            and VERSA_MUSE_KEPT in text and VERSA_SSH_INCLUDE_KEPT in text,
+            "the versa root ignores only muse's client_secret_version and the ssh policy's include")
+    require(text.count("\n\n" + VERSA_APP_DEFAULTS) == text.count('resource "cloudflare_zero_trust_access_application"') == 4,
+            "every versa Access application must declare Cloudflare's three defaults")
     require(VERSA_HTTP_ROUTE in text,
             "versa-base must reach the tunnel socket only with Access required for versa-base's own aud")
     require("  for_each = toset(concat([local.ssh, local.ssh_relay, local.http], values(local.rent)))\n" in text,

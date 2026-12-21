@@ -77,9 +77,10 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "versa" {
   account_id = var.account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.versa.id
   config = {
+    # In the order the world serves them (ssh-relay was added after the others); hostnames do not overlap, so the order
+    # changes no route, and the catch-all stays last.
     ingress = [
       { hostname = local.ssh, service = "ssh://127.0.0.1:22" },
-      { hostname = local.ssh_relay, service = "http://127.0.0.1:2280" },
       {
         hostname = local.http
         service  = "unix:/run/atlas-tunnel/tunnel.sock"
@@ -95,6 +96,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "versa" {
       # appears here. Each port is a relay on rent: 2224 to rent.oci's sshd, 2223 to rent.sandbox's sshd.
       { hostname = local.rent.oci, service = "ssh://rent.home.arpa:2224" },
       { hostname = local.rent.sandbox, service = "ssh://rent.home.arpa:2223" },
+      { hostname = local.ssh_relay, service = "http://127.0.0.1:2280" },
       { service = "http_status:404" },
     ]
   }
@@ -114,6 +116,12 @@ resource "cloudflare_zero_trust_access_service_token" "muse" {
   account_id = var.account_id
   name       = "muse"
   duration   = var.service_token_duration
+
+  # The adopted token has no secret version in the state; setting one would rotate its secret and cut muse's SSH.
+  # Kept until the rotation gate, which sets the version on purpose and removes this.
+  lifecycle {
+    ignore_changes = [client_secret_version]
+  }
 }
 
 # Service Auth for exactly the muse token; no identity, bypass or any-token rule.
@@ -122,6 +130,12 @@ resource "cloudflare_zero_trust_access_policy" "ssh" {
   name       = "versa-ssh"
   decision   = "non_identity"
   include    = [{ service_token = { token_id = cloudflare_zero_trust_access_service_token.muse.id } }]
+
+  # The world's policy also admits one undeclared token (the adopt's receipt: includes other, muse). It is kept as it
+  # is until its owner is known; then one change declares or removes it and removes this.
+  lifecycle {
+    ignore_changes = [include]
+  }
 }
 
 # Exactly the bound emails, one include rule each (Access ORs include rules: any listed email is admitted); no group,
@@ -139,6 +153,11 @@ resource "cloudflare_zero_trust_access_application" "ssh" {
   domain     = local.ssh
   type       = "self_hosted"
   policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]
+
+  # Cloudflare's own defaults, declared so an adopted application plans no change.
+  auto_redirect_to_identity = false
+  enable_binding_cookie     = false
+  options_preflight_bypass  = false
 }
 
 # Pure-HTTP (GET/POST) SSH relay for clients behind gateways that block WebSocket Upgrade; reuses the muse-only ssh policy.
@@ -148,6 +167,11 @@ resource "cloudflare_zero_trust_access_application" "ssh_relay" {
   domain     = local.ssh_relay
   type       = "self_hosted"
   policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]
+
+  # Cloudflare's own defaults, declared so an adopted application plans no change.
+  auto_redirect_to_identity = false
+  enable_binding_cookie     = false
+  options_preflight_bypass  = false
 }
 
 # The rent SSH names reuse the versa-ssh Service Auth policy: the same single muse token, no new policy or token.
@@ -158,6 +182,11 @@ resource "cloudflare_zero_trust_access_application" "rent" {
   domain     = each.value
   type       = "self_hosted"
   policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]
+
+  # Cloudflare's own defaults, declared so an adopted application plans no change.
+  auto_redirect_to_identity = false
+  enable_binding_cookie     = false
+  options_preflight_bypass  = false
 }
 
 resource "cloudflare_zero_trust_access_application" "http" {
@@ -166,6 +195,11 @@ resource "cloudflare_zero_trust_access_application" "http" {
   domain     = local.http
   type       = "self_hosted"
   policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]
+
+  # Cloudflare's own defaults, declared so an adopted application plans no change.
+  auto_redirect_to_identity = false
+  enable_binding_cookie     = false
+  options_preflight_bypass  = false
 }
 
 data "cloudflare_zero_trust_tunnel_cloudflared_token" "versa" {
