@@ -939,7 +939,8 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
   `missing`, `ambiguous` or `identifier` — and writes an import block into its scratch for each one the state does
   not hold; the ids reach OpenTofu there and nowhere else. An object the state holds under another id is `moved` and
   RED. The plan is admitted only when every change is an import that changes nothing or versa-base's origin
-  (`config.ingress[2].service`, envs#244); anything else is RED at `refuse` (the plan's receipt is `RED` and names
+  (`config.ingress[1].service`, envs#244; the provider may also compute
+  `created_at`, `source` and `version` after the import); anything else is RED at `refuse` (the plan's receipt is `RED` and names
   the addresses under `adopt.refused`), and the apply applies exactly the plan it read. An adopted service token has
   no secret in the state, so that apply seals nothing (`ciphertext: KEPT`), the handoff that carried the muse token
   stays as it is and no handoff branch is pushed. Rotating the muse token and the Tunnel token, whose old values are

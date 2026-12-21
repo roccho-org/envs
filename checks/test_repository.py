@@ -1454,16 +1454,16 @@ def main() -> None:
                             '        "TF_VAR_service_token_duration": inputs["RENT_SERVICE_TOKEN_DURATION"],',
                             '        "TF_VAR_hostname": "rent.roccho.com",\n'
                             '        "TF_VAR_service_token_duration": inputs["RENT_SERVICE_TOKEN_DURATION"],'))
-    expect_red(replace_text(versa_root, 'policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"',
-                            'policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]\n}\n\nresource "cloudflare_zero_trust_access_application" "http"'))
+    expect_red(replace_text(versa_root, 'policies   = [{ id = cloudflare_zero_trust_access_policy.ssh.id, precedence = 1 }]\n\n  # Cloudflare\'s own defaults, declared so an adopted application plans no change.\n  auto_redirect_to_identity = false\n  enable_binding_cookie     = false\n  options_preflight_bypass  = false\n}\n\nresource "cloudflare_zero_trust_access_application" "http"',
+                            'policies   = [{ id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 }]\n\n  # Cloudflare\'s own defaults, declared so an adopted application plans no change.\n  auto_redirect_to_identity = false\n  enable_binding_cookie     = false\n  options_preflight_bypass  = false\n}\n\nresource "cloudflare_zero_trust_access_application" "http"'))
     # versa's HTTP entry keeps the <host>-<logical name> form: no bare versa.roccho.com, no Access name back to versa,
     # and no second locals block: the names are one declaration, and the read refuses a root that splits them.
     expect_red(replace_text(versa_root, '  http      = "versa-base.roccho.com"\n', '  http      = "versa.roccho.com"\n'))
     # A second `locals` block splits the declaration, and the read refuses a root whose names are not one block; the
     # oracle holds the same rule, so such a tree is RED here whatever it holds (a name, or nothing at all).
-    expect_red(replace_text(versa_root, 'precedence = 1 }]\n}\n\ndata ', 'precedence = 1 }]\n}\n\n'
+    expect_red(replace_text(versa_root, 'options_preflight_bypass  = false\n}\n\ndata ', 'options_preflight_bypass  = false\n}\n\n'
                             'locals {\n  legacy = "versa.roccho.com"\n}\n\ndata '))
-    expect_red(replace_text(versa_root, 'precedence = 1 }]\n}\n\ndata ', 'precedence = 1 }]\n}\n\n'
+    expect_red(replace_text(versa_root, 'options_preflight_bypass  = false\n}\n\ndata ', 'options_preflight_bypass  = false\n}\n\n'
                             'locals {\n  legacy = 1\n}\n\ndata '))
     expect_red(replace_text(rent_path, 'locals {\n', 'locals {\n  legacy = 1\n}\n\nlocals {\n'))
     expect_red(replace_text(versa_root, 'resource "cloudflare_zero_trust_access_policy" "http" {\n  account_id = var.account_id\n'
