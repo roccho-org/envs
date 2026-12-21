@@ -1196,6 +1196,20 @@ def test_main() -> None:
             assert (code, out.getvalue(), err.getvalue()) == (1, "", expected), (code, err.getvalue(), expected)
             assert not raw or raw not in err.getvalue()
     note.unlink()
+    # A plan receipt the adopt refuses is printed whole and the run is red: the addresses are read from it.
+    original = jev.versa_root
+    for status, code in (("RED", 1), ("PASS", 0)):
+        receipt = {"kind": "envs.versaRootPlan.v1", "status": status, "writes": "NONE", "changes": [],
+                   "adopt": {"imports": 0, "refused": ["a.b"] if status == "RED" else []}}
+        jev.versa_root = lambda root, progress, plan, receipt=receipt: receipt
+        try:
+            out, err = io.StringIO(), io.StringIO()
+            with fixtures.environment(VALUES), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                actual = jev.main(["--root", str(root), "versa-root", "--plan"])
+        finally:
+            jev.versa_root = original
+        assert (actual, json.loads(out.getvalue())) == (code, receipt), (actual, out.getvalue())
+        assert err.getvalue() == ("VERSA_ROOT_PLAN=RED: refused at adopt\n" if code else ""), err.getvalue()
 
 
 class GitServer(http.server.BaseHTTPRequestHandler):

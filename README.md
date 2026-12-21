@@ -928,7 +928,9 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
   tracked file. Every Variable value is RED likewise; the account may equal the Workers target account already in
   source.
 - Failure prints `VERSA_ROOT=RED: <kind> at <stage>` only (`gate`, `state_ref`, `backend`, `init`, `state`,
-  `adopt_<inventory>`, `adopt`, `plan`, `show`, `refuse`, `apply`, `output`, `seal`, `write`). Before `write` no file changes. A held lock refuses at `apply`; nothing is unlocked, destroyed,
+  `adopt_<inventory>` while an inventory is read and `<inventory>_<reason>` when its read is refused, `adopt`,
+  `plan`, `show`, `refuse`, `apply`, `output`, `seal`, `write`). A plan the adopt refuses prints its receipt and
+  `VERSA_ROOT_PLAN=RED: refused at adopt`, and exits 1. Before `write` no file changes. A held lock refuses at `apply`; nothing is unlocked, destroyed,
   imported by `tofu import` or retried. A rerun converges on the same state and reseals the envelope.
 - Adopt (one time): the root's first state, `state/dev-versa-cloudflare.json` (2026-12-04), was sealed by a hand-run
   apply under a passphrase nobody holds. It stays on the ref, retained and never read. The state starts again on

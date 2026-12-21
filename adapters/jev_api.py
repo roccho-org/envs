@@ -2656,8 +2656,7 @@ def versa_adopt_found(token: str, coordinates: Mapping[str, str], api: Api,
                       progress: dict[str, str]) -> dict[str, str]:
     """Each VERSA_ADOPT address's object id in the world: one inventory per kind, read whole, exactly one match each."""
     module = source_module("versa_ingress_read")
-    routes = {"tunnel": module.EDGE_TUNNELS, "dns": module.ROUTES[1][1], "access_apps": module.ROUTES[0][1],
-              **VERSA_ADOPT_ROUTES}
+    routes = {**dict(module.ROUTES), "tunnel": module.EDGE_TUNNELS, **VERSA_ADOPT_ROUTES}
     inventories: dict[str, list[Any]] = {}
     found: dict[str, str] = {}
     for address, scope, name, host, _ in VERSA_ADOPT:
@@ -4102,6 +4101,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"{label}=RED: {kind} at {progress.get('stage', 'contracts')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
+            # A plan the adopt does not admit is a receipt worth reading, and a red run: the addresses are in it.
+            if result.get("status") == "RED":
+                print("VERSA_ROOT_PLAN=RED: refused at adopt", file=sys.stderr)
+                return 1
         elif args.command == "versa-zone-read-token":
             # Only a closed kind, stage and, when an input is the one that was refused, its declared name and one closed
             # reason leave on failure: never a message, child output, value, part of one or its length.
