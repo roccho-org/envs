@@ -522,8 +522,9 @@ def check_shape(root: Path) -> None:
             f"unexpected provider files (state or lock files are never committed): {providers}")
     for retired in RETIRED_PATHS:
         require(not (root / retired).exists(), f"retired probe/state-proof path survives: {retired}")
-    for config in (RENT_CONFIG, VERSA_CONFIG):
-        check_root_config((root / config).read_text(encoding="utf-8"))
+    check_root_config((root / RENT_CONFIG).read_text(encoding="utf-8"))
+    # versa keeps the required lifetime input with no assignment while muse's token is read (the rotation gate uses it).
+    check_root_config((root / VERSA_CONFIG).read_text(encoding="utf-8"), "")
     # The fleet's lifetime is a decided value: the settings', read by the root, and no input of anyone's.
     check_root_config((root / FLEET_CONFIG).read_text(encoding="utf-8"), "local.settings.service_token_duration")
     check_versa_access((root / VERSA_CONFIG).read_text(encoding="utf-8"))
@@ -551,7 +552,7 @@ def check_root_config(source: str, duration: str = "var.service_token_duration")
     # Every remaining duration assignment line (horizontal whitespace only).
     durations = [value.strip() for value in re.findall(r"(?m)^[ \t]*duration[ \t]*=[ \t]*(.*)$", text)]
     declared = 'variable "service_token_duration" {\n  type = string\n}\n' in text
-    require(durations == [duration] and declared == (duration == "var.service_token_duration")
+    require(durations == ([duration] if duration else []) and declared == (duration in ("var.service_token_duration", ""))
             and ('variable "service_token_duration"' in text) == declared,
             "the service-token duration must be a required input with no default, or the fleet's settings' value")
 
@@ -591,9 +592,10 @@ VERSA_RENT_ROUTES = ('      { hostname = local.rent.oci, service = "ssh://rent.h
                      '      { hostname = local.rent.sandbox, service = "ssh://rent.home.arpa:2223" },\n'
                      '      { hostname = local.ssh_relay, service = "http://127.0.0.1:2280" },\n'
                      '      { service = "http_status:404" },\n    ]\n')
-VERSA_MUSE_KEPT = ('  name       = "muse"\n  duration   = var.service_token_duration\n\n'
-                   '  lifecycle {\n    ignore_changes = [client_secret_version]\n  }\n}\n')
-VERSA_SSH_INCLUDE_KEPT = ('  include    = [{ service_token = { token_id = cloudflare_zero_trust_access_service_token.muse.id } }]\n\n'
+# muse's token is read by its name, never managed, until the muse rotation gate declares it again.
+VERSA_MUSE_READ = ('data "cloudflare_zero_trust_access_service_token" "muse" {\n  account_id = var.account_id\n'
+                   '  filter     = { name = "muse" }\n}\n')
+VERSA_SSH_INCLUDE_KEPT = ('  include    = [{ service_token = { token_id = data.cloudflare_zero_trust_access_service_token.muse.id } }]\n\n'
                           '  lifecycle {\n    ignore_changes = [include]\n  }\n}\n')
 # Cloudflare's own defaults on every application, declared so an adopted application plans no change.
 VERSA_APP_DEFAULTS = ('  auto_redirect_to_identity = false\n  enable_binding_cookie     = false\n'
@@ -621,11 +623,13 @@ def check_versa_routes(source: str) -> None:
             and VERSA_RENT_NAMES in text and VERSA_RENT_ROUTES in text and text.count("origin_request") == 1,
             "versa ingress must be versa's SSH and versa-base, rent's two relays by rent.home.arpa, the SSH relay, then the "
             "catch-all")
-    # The adopt keeps two live things as they are, and nothing else: muse's secret version (setting it rotates the secret)
-    # and the ssh policy's include list (it holds one undeclared token until its owner is known).
-    require(text.count("lifecycle {") == 2 and text.count("ignore_changes") == 2
-            and VERSA_MUSE_KEPT in text and VERSA_SSH_INCLUDE_KEPT in text,
-            "the versa root ignores only muse's client_secret_version and the ssh policy's include")
+    # The adopt keeps the ssh policy's include list as the world has it (one undeclared token until its owner is known),
+    # and nothing else; muse's token is read, and its secret never reaches the state or the credentials.
+    require(text.count("lifecycle {") == 1 and text.count("ignore_changes") == 1 and VERSA_SSH_INCLUDE_KEPT in text,
+            "the versa root ignores only the ssh policy's include")
+    require(text.count(VERSA_MUSE_READ) == 1 and text.count('"cloudflare_zero_trust_access_service_token"') == 1
+            and "    service_token_value = null\n" in text and "client_secret" not in text,
+            "the versa root reads muse's token by name and manages no service token")
     require(text.count("\n\n" + VERSA_APP_DEFAULTS) == text.count('resource "cloudflare_zero_trust_access_application"') == 4,
             "every versa Access application must declare Cloudflare's three defaults")
     require(VERSA_HTTP_ROUTE in text,
@@ -633,7 +637,7 @@ def check_versa_routes(source: str) -> None:
     require("  for_each = toset(concat([local.ssh, local.ssh_relay, local.http], values(local.rent)))\n" in text,
             "every versa and rent name must have its DNS record")
     require(VERSA_RENT_APP in text and text.count("resource \"cloudflare_zero_trust_access_policy\"") == 2
-            and text.count("resource \"cloudflare_zero_trust_access_service_token\"") == 1,
+            and text.count("resource \"cloudflare_zero_trust_access_service_token\"") == 0,
             "the rent Access applications must share the one muse-only ssh policy")
     require(VERSA_HTTP_NAME in text and VERSA_HTTP_POLICY in text and VERSA_HTTP_APP in text
             and '"versa.roccho.com"' not in text,

@@ -2643,7 +2643,6 @@ VERSA_ADOPT: tuple[tuple[str, str, str, str, str], ...] = (
     *((f'cloudflare_dns_record.versa["{host}"]', "dns", "", host, "{zone}/{id}")
       for host in ("versa-ssh.roccho.com", "ssh-relay.roccho.com", "versa-base.roccho.com", "rent-oci.roccho.com",
                    "rent-sandbox.roccho.com")),
-    ("cloudflare_zero_trust_access_service_token.muse", "service_tokens", "muse", "", "accounts/{account}/{id}"),
     ("cloudflare_zero_trust_access_policy.ssh", "access_policies", "versa-ssh", "", "{account}/{id}"),
     ("cloudflare_zero_trust_access_policy.http", "access_policies", "versa-base", "", "{account}/{id}"),
     ("cloudflare_zero_trust_access_application.ssh", "access_apps", "versa-ssh", "versa-ssh.roccho.com",
@@ -2657,12 +2656,16 @@ VERSA_ADOPT: tuple[tuple[str, str, str, str, str], ...] = (
     ("cloudflare_zero_trust_access_application.http", "access_apps", "versa-base", "versa-base.roccho.com",
      "accounts/{account}/{id}"),
 )
+# Found as the others (exactly one, by name) and never imported: muse's token, which the root reads (managing it would
+# rotate its secret). The ssh policy's include words need its id.
+VERSA_MUSE = "data.cloudflare_zero_trust_access_service_token.muse"
+VERSA_ADOPT_READ: tuple[tuple[str, str, str, str, str], ...] = ((VERSA_MUSE, "service_tokens", "muse", "", ""),)
 # By kind (PLAN_KINDS): what each address may change, and what the provider may fill in after its import. versa-base is
 # the tunnel's second rule in the order the world serves it.
 VERSA_ADOPT_LEAVES = {"cloudflare_zero_trust_tunnel_cloudflared_config.versa": {
     "changed": frozenset({"config.ingress[1].service"}),
     "computed": frozenset({"created_at", "source", "version"})}}
-# What the ssh policy's includes admit, each in one closed word and never a name or an id: the adopted muse token, rent's
+# What the ssh policy's includes admit, each in one closed word and never a name or an id: muse's read token, rent's
 # own token (its root's locals name), a fleet terminal's (`fleet-<id>`), a token of another name, one the account no
 # longer has, or a rule that is not a service token.
 VERSA_INCLUDE_WORDS = ("muse", "rent", "fleet", "other", "gone", "not_token")
@@ -2700,12 +2703,12 @@ def adopt_matches(module: Any, scope: str, row: Any, name: str, host: str) -> bo
 
 def versa_adopt_found(token: str, coordinates: Mapping[str, str], api: Api,
                       progress: dict[str, str]) -> tuple[dict[str, str], dict[str, list[Any]]]:
-    """Each VERSA_ADOPT address's object id in the world: one inventory per kind, read whole, exactly one match each."""
+    """Each VERSA_ADOPT and VERSA_ADOPT_READ address's object id in the world: one inventory per kind, read whole, exactly one match each."""
     module = source_module("versa_ingress_read")
     routes = {**dict(module.ROUTES), "tunnel": module.EDGE_TUNNELS, **VERSA_ADOPT_ROUTES}
     inventories: dict[str, list[Any]] = {}
     found: dict[str, str] = {}
-    for address, scope, name, host, _ in VERSA_ADOPT:
+    for address, scope, name, host, _ in (*VERSA_ADOPT, *VERSA_ADOPT_READ):
         if scope not in inventories:
             progress["stage"] = f"adopt_{scope}"
             try:
@@ -2799,7 +2802,7 @@ def versa_plan(tools: Mapping[str, str], work: Path, env: Mapping[str, str], run
     if VERSA_ADOPT:
         for row in changes:
             if row["address"] == VERSA_SSH_POLICY:
-                muse = found["cloudflare_zero_trust_access_service_token.muse"]
+                muse = found[VERSA_MUSE]
                 row["includes"], row["include_facts"] = versa_include_words(
                     shown, muse, inventories["service_tokens"], rent_name)
     return changes, versa_adopt_refused(changes) if VERSA_ADOPT else [], imports

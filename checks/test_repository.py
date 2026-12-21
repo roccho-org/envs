@@ -1387,9 +1387,15 @@ def main() -> None:
     expect_red(replace_text(versa_root, '  backend "http" {}\n', '  backend "local" {}\n'))
     expect_red(replace_text(versa_root, "    state {\n      enforced = true\n    }\n", ""))
     expect_red(replace_text(versa_root, 'output "credentials" {\n  sensitive = true\n', 'output "credentials" {\n'))
-    expect_red(replace_text(versa_root, "  duration   = var.service_token_duration\n", '  duration   = "1h"\n'))
-    # The adopt keeps exactly two live things; widening either is RED.
-    expect_red(replace_text(versa_root, "    ignore_changes = [client_secret_version]\n", "    ignore_changes = [client_secret_version, duration]\n"))
+    # muse's token is read, never managed, and its secret never reaches the credentials; the lifetime input stays bound.
+    expect_red(replace_text(versa_root, "    service_token_value = null\n",
+                            "    service_token_value = data.cloudflare_zero_trust_access_service_token.muse.client_secret\n"))
+    expect_red(replace_text(versa_root, "  filter     = { name = \"muse\" }\n}\n",
+                            "  filter     = { name = \"muse\" }\n}\n\nresource \"cloudflare_zero_trust_access_service_token\" \"muse2\" {\n"
+                            "  account_id = var.account_id\n  name       = \"muse2\"\n  duration   = var.service_token_duration\n}\n"))
+    expect_red(replace_text(versa_root, 'variable "service_token_duration" {\n  type = string\n}\n',
+                            'variable "service_token_duration" {\n  type    = string\n  default = "1h"\n}\n'))
+    # The adopt keeps exactly the ssh policy's include list; widening it is RED.
     expect_red(replace_text(versa_root, "    ignore_changes = [include]\n", "    ignore_changes = all\n"))
     expect_red(replace_text(versa_root, "  type      = list(string)\n  sensitive = true\n", "  type      = list(string)\n"))
     expect_red(replace_text(versa_root, "  type      = list(string)\n  sensitive = true\n", "  type      = string\n  sensitive = true\n"))

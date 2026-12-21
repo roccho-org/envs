@@ -87,11 +87,11 @@ def held(token: str | None = FLEET_TOKEN, declared: list[str] | None = None) -> 
 
 
 def world_rows() -> dict[str, list[dict]]:
-    # The objects the first apply made, one per VERSA_ADOPT row, each under its own generated id, per inventory.
+    # The objects the first apply made, one per VERSA_ADOPT and VERSA_ADOPT_READ row, each under its own generated id.
     tunnel = secrets.token_hex(16)
     rows: dict[str, list[dict]] = {"tunnel": [{"id": tunnel, "name": "versa"}], "dns": [], "access_apps": [],
                                    "access_policies": [], "service_tokens": []}
-    for _, scope, name, host, _ in jev.VERSA_ADOPT:
+    for _, scope, name, host, _ in (*jev.VERSA_ADOPT, *jev.VERSA_ADOPT_READ):
         if scope == "dns":
             rows["dns"].append({"id": secrets.token_hex(16), "name": host, "type": "CNAME",
                                 "content": f"{tunnel}.cfargotunnel.com"})
@@ -113,9 +113,9 @@ def ssh_includes(world: dict[str, list[dict]], *names: str) -> list[dict]:
 
 
 def world_ids(world: dict[str, list[dict]]) -> dict[str, str]:
-    # What each VERSA_ADOPT address is in that world, found as the entry finds it.
+    # What each VERSA_ADOPT and VERSA_ADOPT_READ address is in that world, found as the entry finds it.
     found = {}
-    for address, scope, name, host, _ in jev.VERSA_ADOPT:
+    for address, scope, name, host, _ in (*jev.VERSA_ADOPT, *jev.VERSA_ADOPT_READ):
         found[address], = [row["id"] for row in world[scope]
                            if (row.get("name") == name if scope in ("tunnel", "service_tokens", "access_policies")
                                else row["name"] == host if scope == "dns"
@@ -520,11 +520,15 @@ def test_adopt() -> None:
         else:
             expected.append(f"{kind}.{name}")
     assert sorted(addresses) == sorted(expected) and len(addresses) == len(set(addresses)), (addresses, expected)
+    # And the one token it reads instead: found as the others, never imported, never a resource.
+    reads = [f"data.{kind}.{name}" for kind, name in re.findall(r'(?m)^data "([a-z_]+)" "([a-z_]+)" \{', source)]
+    assert [row[0] for row in jev.VERSA_ADOPT_READ] == [jev.VERSA_MUSE] and jev.VERSA_MUSE in reads, reads
+    assert jev.VERSA_MUSE.removeprefix("data.") not in addresses
     for _, scope, name, host, _ in jev.VERSA_ADOPT:
         assert host == "" or host in hosts, host
         assert name == "" or f'"{name}"' in source or (name.startswith("rent-") and '"rent-${each.key}"' in source), name
     # The admitted plan: every import unchanged, versa-base's origin moved. The apply applies that plan; the muse token,
-    # adopted, has no secret in the state, so nothing is sealed and the envelope a handoff left stays byte for byte.
+    # read and never managed, has no secret in the state, so nothing is sealed and the envelope a handoff left stays byte for byte.
     for secret in (None, ""):
         root, api = retained_root(), FleetApi()
         before = snapshot(root)
@@ -562,12 +566,8 @@ def test_adopt() -> None:
         root, api = retained_root(), FleetApi()
         before = snapshot(root)
         if show is None:
-            show = adopted_plan(api.world, [extra] if address.endswith("extra") else [])
-            if address.endswith("muse"):
-                plan = json.loads(show)
-                plan["resource_changes"] = [replace if item["address"] == address else item
-                                            for item in plan["resource_changes"]]
-                show = json.dumps(plan).encode()
+            # muse's token is read, not adopted: a plan that manages it at all (here, replacing it) is refused.
+            show = adopted_plan(api.world, [extra] if address.endswith("extra") else [replace])
         children = Children(ref=0, show=show)
         result, progress = adopt_run(root, children, api)
         assert result is None and progress["stage"] == "refuse" and progress["reason"] == f"change {address}", progress
@@ -592,7 +592,7 @@ def test_adopt() -> None:
     # token (its root's locals name), a fleet terminal's, one of another name, one the account no longer has, and a rule
     # that is not a service token. The policy is refused all the same: the adopt drops nothing.
     world = world_rows()
-    muse = world_ids(world)["cloudflare_zero_trust_access_service_token.muse"]
+    muse = world_ids(world)[jev.VERSA_MUSE]
     rent, fleet, other, gone = (secrets.token_hex(16) for _ in range(4))
     # Of another name: expired a day ago, last seen an hour ago (two closed facts, never the times).
     hour = 3600
@@ -653,9 +653,9 @@ def test_adopt() -> None:
         return value
     cases = (
         (lambda w: w["dns"].pop(1), "missing", 'cloudflare_dns_record.versa["ssh-relay.roccho.com"]'),
-        (lambda w: w["service_tokens"].clear(), "missing", "cloudflare_zero_trust_access_service_token.muse"),
+        (lambda w: w["service_tokens"].clear(), "missing", jev.VERSA_MUSE),
         (lambda w: w["service_tokens"].__setitem__(0, {**w["service_tokens"][0], "name": "muse-old"}), "missing",
-         "cloudflare_zero_trust_access_service_token.muse"),
+         jev.VERSA_MUSE),
         (lambda w: w["tunnel"].append({"id": secrets.token_hex(16), "name": "versa"}), "ambiguous",
          "cloudflare_zero_trust_tunnel_cloudflared.versa"),
         (lambda w: w["tunnel"].__setitem__(0, {**w["tunnel"][0], "deleted_at": "2026-01-01T00:00:00Z"}), "missing",
@@ -1381,6 +1381,15 @@ def real_versa_root(tools: dict[str, str], work: Path, home: Path) -> None:
     (root / jev.VERSA_IMPORTS_FILE).write_text(jev.versa_adopt_imports(found, {}, coordinates, {}), encoding="utf-8")
     jev.tofu(tools, root, env, jev.default_runner, "validate", "-no-color")
     (root / jev.VERSA_IMPORTS_FILE).unlink()
+    # muse's token is a data source read at plan time, which cannot be read offline: for the closed plans only, this
+    # scratch copy reads it from a local value of the same two attributes (the root itself is validated as it is, above).
+    read = 'data "cloudflare_zero_trust_access_service_token" "muse" {\n  account_id = var.account_id\n  filter     = { name = "muse" }\n}\n'
+    stubbed = source.replace('  backend "http" {}\n', "")
+    assert stubbed.count(read) == 1
+    stubbed = stubbed.replace(read, 'locals {\n  muse = { id = "%s", client_id = "%s" }\n}\n' % (
+        secrets.token_hex(16), secrets.token_hex(16))).replace("data.cloudflare_zero_trust_access_service_token.muse.",
+                                                               "local.muse.")
+    (root / "main.tf").write_text(stubbed, encoding="utf-8")
     lock = (root / ".terraform.lock.hcl").read_text(encoding="utf-8")
     assert 'provider "registry.opentofu.org/cloudflare/cloudflare" {\n  version     = "5.21.1"' in lock, "provider is not 5.21.1"
     for label, (_, expected) in LISTS.items():
