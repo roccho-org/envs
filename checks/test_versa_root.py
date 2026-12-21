@@ -1251,6 +1251,26 @@ def test_tofu_reason() -> None:
                     raise AssertionError(f"a refused {step} was accepted")
             assert (progress["stage"], progress["reason"]) == (step, word), (plan, step, progress)
             assert "input" not in progress and backend.stopped, progress
+    # An unknown failure that ends in one of the known error summaries (with or without the diagnostic box) is named by
+    # it; the attribute, the value and any other summary never leave.
+    secret = secrets.token_hex(16)
+    for stderr, word in (
+            ("│ Error: Provider produced invalid object\n│\n│ .service_token_id: was null, but now "
+             f'cty.StringVal("{secret}").\n'.encode(), "diagnostic_invalid_object"),
+            (f"Error: failed to find exactly one result\n\n  with data.x.muse,\n2 found {secret}\n".encode(),
+             "diagnostic_not_one"),
+            (f"Error: Provider produced invalid object {secret}\n".encode(), "unknown")):
+        root, backend = retained_root(), Backend()
+        children = Children(ref=0, fail="plan", nth=1, stderr=stderr, plan_exit=1)
+        progress = {}
+        with fixtures.environment(VALUES):
+            try:
+                jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
+                               sleep=lambda _: None, api=FleetApi(), progress=progress, plan=True)
+            except jev.EnvsError:
+                pass
+        assert (progress["stage"], progress["reason"]) == ("plan", word), progress
+        assert secret not in json.dumps(progress) and "service_token_id" not in json.dumps(progress), progress
 
 
 

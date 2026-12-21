@@ -1991,13 +1991,42 @@ def tofu(tools: Mapping[str, str], work: Path, env: Mapping[str, str], runner: R
 def tofu_reasoned(tools: Mapping[str, str], work: Path, env: Mapping[str, str], runner: Runner,
                   progress: dict[str, str], *args: str) -> bytes:
     # `tofu`, for a step whose refusal the failure line should explain: the captured output is classified in memory by
-    # `failure_cause` into one closed word (decryption, encryption, credential, unauthorized, access_denied, unknown),
-    # recorded as the reason, and never printed.
+    # `failure_cause` into one closed word (decryption, encryption, credential, unauthorized, access_denied, unknown;
+    # an unknown one that ends in a known error summary is `diagnostic_<word>`), recorded as the reason, never printed.
     result = runner([tools["tofu"], f"-chdir={work}", *args], None, env)
     if result.returncode != 0:
         progress["reason"] = failure_cause(result)
+        if progress["reason"] == "unknown":
+            progress["reason"] = diagnostic_word(result)
         raise EnvsError(f"OpenTofu {args[0]} failed")
     return result.stdout
+
+
+# OpenTofu's and the cloudflare provider's own error summaries that a failed plan may end in, each as one closed word;
+# the summary line is matched whole and never printed, so no value, id or path leaves (any other summary is `unknown`).
+DIAGNOSTIC_WORDS = {
+    b"Provider produced invalid object": "invalid_object",
+    b"failed to find exactly one result": "not_one",
+    b"failed to make http request": "http",
+    b"failed to deserialize http request": "deserialize",
+    b"failed to unmarshal http request": "unmarshal",
+    b"Unsupported attribute": "unsupported_attribute",
+    b"Invalid reference": "invalid_reference",
+    b"Reference to undeclared resource": "undeclared",
+    b"Cannot import non-existent remote object": "import_missing",
+    b"Invalid import id argument": "import_id",
+    b"Missing required argument": "missing_argument",
+    b"Invalid Attribute Combination": "attribute_combination",
+}
+DIAGNOSTIC_SUMMARY = re.compile(rb"(?m)^[\s\xe2\x94\x82]*Error: ([^\r\n]+?)\s*$")
+
+
+def diagnostic_word(result: subprocess.CompletedProcess[bytes]) -> str:
+    # The first error summary that is one of DIAGNOSTIC_WORDS, as `diagnostic_<word>`; else `unknown`.
+    for summary in DIAGNOSTIC_SUMMARY.findall(result.stderr + result.stdout):
+        if summary in DIAGNOSTIC_WORDS:
+            return f"diagnostic_{DIAGNOSTIC_WORDS[summary]}"
+    return "unknown"
 
 
 def output(tools: Mapping[str, str], work: Path, env: Mapping[str, str], runner: Runner, name: str,
