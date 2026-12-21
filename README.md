@@ -879,9 +879,12 @@ dev-projection shared coordinate Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZO
 → the fleet's apply token from its token root's state (state/dev-fleet-token.json: tofu init and output only, no
    issuer), then GET verify and each route the fleet's resources use; a missing or refused token stops here
 → refs/heads/tofu-state created once if missing (one empty orphan commit, create-only push)
-→ loopback terraform-backend-git (only it gets GITHUB_TOKEN) → tofu init -lock=true → tofu apply
-   state/dev-versa-cloudflare.json on that ref, encrypted by TF_ENCRYPTION from VERSA_STATE_PASSPHRASE (k0);
-   lock ref refs/heads/locks/state/dev-versa-cloudflare.json while an operation holds it
+→ loopback terraform-backend-git (only it gets GITHUB_TOKEN) → tofu init -lock=true → tofu show -json (the state)
+   → while VERSA_ADOPT holds rows: GET each declared object by its name (exactly one each) and write import blocks
+   into the scratch for the ones the state lacks → tofu plan -out → tofu show -json → refuse what the adopt does not
+   admit → tofu apply <that plan>
+   state/dev-versa-cloudflare-v2.json on that ref, encrypted by TF_ENCRYPTION from VERSA_STATE_PASSPHRASE (k0);
+   lock ref refs/heads/locks/state/dev-versa-cloudflare-v2.json while an operation holds it
 → tofu output -json credentials, in memory → VERSA_TUNNEL_TOKEN, MUSE_ACCESS_CLIENT_ID, MUSE_ACCESS_CLIENT_SECRET
    sealed to VERSA_HANDOFF_AGE_RECIPIENT → ciphertexts/dev-versa-cloudflare.sops.yaml + dev.versa-root ACTIVE
 → ciphertext handoff PR
@@ -924,9 +927,24 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
   written in source. The whole Secret and each of its emails on its own are RED before any child if they appear in a
   tracked file. Every Variable value is RED likewise; the account may equal the Workers target account already in
   source.
-- Failure prints `VERSA_ROOT=RED: <kind> at <stage>` only (`gate`, `state_ref`, `backend`, `init`, `apply`, `output`,
-  `seal`, `write`). Before `write` no file changes. A held lock refuses at `apply`; nothing is unlocked, destroyed,
-  imported or retried. A rerun converges on the same state and reseals the envelope.
+- Failure prints `VERSA_ROOT=RED: <kind> at <stage>` only (`gate`, `state_ref`, `backend`, `init`, `state`,
+  `adopt_<inventory>` while an inventory is read and `<inventory>_<reason>` when its read is refused, `adopt`,
+  `plan`, `show`, `refuse`, `apply`, `output`, `seal`, `write`). A plan the adopt refuses prints its receipt and
+  `VERSA_ROOT_PLAN=RED: refused at adopt`, and exits 1. Before `write` no file changes. A held lock refuses at `apply`; nothing is unlocked, destroyed,
+  imported by `tofu import` or retried. A rerun converges on the same state and reseals the envelope.
+- Adopt (one time): the root's first state, `state/dev-versa-cloudflare.json` (2026-12-04), was sealed by a hand-run
+  apply under a passphrase nobody holds. It stays on the ref, retained and never read. The state starts again on
+  `state/dev-versa-cloudflare-v2.json`: while `VERSA_ADOPT` (adapters/jev_api.py) holds rows, each run finds every
+  declared object by its declared name with GETs only — exactly one each, else RED at `adopt` with the address and
+  `missing`, `ambiguous` or `identifier` — and writes an import block into its scratch for each one the state does
+  not hold; the ids reach OpenTofu there and nowhere else. An object the state holds under another id is `moved` and
+  RED. The plan is admitted only when every change is an import that changes nothing or versa-base's origin
+  (`config.ingress[2].service`, envs#244); anything else is RED at `refuse` (the plan's receipt is `RED` and names
+  the addresses under `adopt.refused`), and the apply applies exactly the plan it read. An adopted service token has
+  no secret in the state, so that apply seals nothing (`ciphertext: KEPT`), the handoff that carried the muse token
+  stays as it is and no handoff branch is pushed. Rotating the muse token and the Tunnel token, whose old values are
+  in the retained state of this public repository, encrypted, is a gate of its own. Once a plan after the adopting
+  apply is empty, a change removes `VERSA_ADOPT`.
 - The owner opens the envelope with the identity of `VERSA_HANDOFF_AGE_RECIPIENT` (`sops --decrypt --extract
   '["VERSA_TUNNEL_TOKEN"]'`, and the two `MUSE_ACCESS_*` keys) and places each value out of band.
 - `checks/test_versa_root.py` proves the order, scoped environments, refusals and closed output with fakes, and the

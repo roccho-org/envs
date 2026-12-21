@@ -64,7 +64,8 @@ Api = Callable[[str, str, str, Any], "tuple[int, Any]"]
 
 # A refusal's stage is `<scope>_<reason>`, both from these closed sets: the run's line and the receipt carry the pair and
 # nothing about what was read. A reason is never a value, a name, a part of either or a length.
-SCOPES = ("declaration", "token", "access_apps", "dns", "tunnel", "tunnel_config", "access_policies")
+# `service_tokens` is the versa root's adopt's (adapters/jev_api.py VERSA_ADOPT), which reads its inventories here.
+SCOPES = ("declaration", "token", "access_apps", "dns", "tunnel", "tunnel_config", "access_policies", "service_tokens")
 
 # versa-base's edge (the gate's [edge_drift] ③): the named tunnel, its configuration, and the policies of one Access
 # application. Apart from ROUTES, which the sweep also takes for the inventories it removes from.
