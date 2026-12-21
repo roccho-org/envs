@@ -97,6 +97,9 @@ def stand_in(applications: list[dict], records: list[dict], calls: list[str] | N
             return page_of(edge.get("tunnels", [{"id": TUNNEL_ID, "name": EDGE["tunnel"], "deleted_at": None}]), path)
         if "/policies?" in path:
             return page_of(edge.get("policies", [{"decision": "allow", "include": [{"email": {"email": "a@example.com"}}],
+                                                  "exclude": [], "require": []},
+                                                 {"decision": "non_identity",
+                                                  "include": [{"service_token": {"token_id": "0" * 32}}],
                                                   "exclude": [], "require": []}]), path)
         if "/access/apps" in path:
             return page_of(applications, path)
@@ -600,6 +603,12 @@ def edge_checks(names: list[str]) -> None:
             ("policy exclude", source.replace('  decision   = "allow"\n', '  decision   = "allow"\n  exclude    = []\n')),
             ("policy everyone", source.replace("include    = [for e in var.access_emails : { email = { email = e } }]",
                                                "include    = [{ everyone = {} }]")),
+            ("dots everyone", source.replace("include    = [{ service_token = { token_id = var.dots_token_id } }]",
+                                             "include    = [{ everyone = {} }]")),
+            ("dots allow", source.replace('  decision   = "non_identity"\n  include    = [{ service_token = { token_id = var.dots',
+                                          '  decision   = "allow"\n  include    = [{ service_token = { token_id = var.dots')),
+            ("no dots policy", source.replace("cloudflare_zero_trust_access_policy.dots.id, precedence = 2",
+                                              "cloudflare_zero_trust_access_policy.http.id, precedence = 2")),
             ("application", source.replace("  domain     = local.http\n", "  domain     = \"x.roccho.com\"\n")),
             ("two tunnels", source + '\nresource "cloudflare_zero_trust_tunnel_cloudflared" "versa" {\n}\n'),
             # another name that leads to versa-base's origin would reach it without versa-base's Access
@@ -654,6 +663,9 @@ def edge_checks(names: list[str]) -> None:
 
     other = "unix:/run/other.sock" if EDGE["service"] != "unix:/run/other.sock" else "http://127.0.0.1:1"
     allow = {"decision": "allow", "include": [{"email": {"email": "a@example.com"}}]}
+    dots = {"decision": "non_identity", "include": [{"service_token": {"token_id": "0" * 32}}]}
+    # The two policies in either order are the declaration.
+    assert edge_of(world(policies=[dots, allow]))["status"] == "GREEN"
     for expected, api in (
             (["service"], world(ingress=rule_with(service=other))),
             (["access_required"], world(ingress=rule_with(required=False))),
@@ -670,13 +682,19 @@ def edge_checks(names: list[str]) -> None:
             (["tunnel_not_one"], world(tunnels=[])),
             (["tunnel_not_one"], world(tunnels=[{"id": TUNNEL_ID, "name": EDGE["tunnel"]},
                                                 {"id": secrets.token_hex(16), "name": EDGE["tunnel"]}])),
-            (["policy_not_one"], world(policies=[])),
-            (["policy_not_one"], world(policies=[allow, allow])),
-            (["policy_decision"], world(policies=[{**allow, "decision": "bypass"}])),
-            (["policy_include"], world(policies=[{**allow, "include": [{"everyone": {}}]}])),
-            (["policy_include"], world(policies=[{**allow, "include": []}])),
-            (["policy_rules"], world(policies=[{**allow, "require": [{"email": {"email": "b@example.com"}}]}])),
-            (["policy_rules"], world(policies=[{**allow, "exclude": [{"ip": {"ip": "192.0.2.0/24"}}]}]))):
+            (["policy_count"], world(policies=[])),
+            (["policy_count"], world(policies=[allow])),
+            (["policy_count"], world(policies=[allow, dots, dots])),
+            (["policy_decision"], world(policies=[allow, allow])),
+            (["policy_decision"], world(policies=[{**allow, "decision": "bypass"}, dots])),
+            (["policy_decision"], world(policies=[allow, {**dots, "decision": "bypass"}])),
+            (["policy_include"], world(policies=[{**allow, "include": [{"everyone": {}}]}, dots])),
+            (["policy_include"], world(policies=[{**allow, "include": []}, dots])),
+            (["policy_include"], world(policies=[allow, {**dots, "include": [{"everyone": {}}]}])),
+            (["policy_include"], world(policies=[allow, {**dots, "include": dots["include"] * 2}])),
+            (["policy_include"], world(policies=[allow, {**dots, "include": []}])),
+            (["policy_rules"], world(policies=[{**allow, "require": [{"email": {"email": "b@example.com"}}]}, dots])),
+            (["policy_rules"], world(policies=[allow, {**dots, "exclude": [{"ip": {"ip": "192.0.2.0/24"}}]}]))):
         value = edge_of(api)
         assert value["status"] == "RED" and value["difference"] == expected, (expected, value)
         assert set(value["difference"]) <= set(read.EDGE_DIFFERENCES), value
