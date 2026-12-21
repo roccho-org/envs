@@ -87,13 +87,14 @@ def held(token: str | None = FLEET_TOKEN, declared: list[str] | None = None) -> 
 
 
 def world_rows() -> dict[str, list[dict]]:
-    # The account's service tokens as the entry reads them: muse's, and one of another name.
+    # The account's service tokens as the entry reads them: muse's, dots', and one of another name.
     return {"service_tokens": [{"id": secrets.token_hex(16), "name": "muse"},
+                               {"id": secrets.token_hex(16), "name": "dots"},
                                {"id": secrets.token_hex(16), "name": "other-" + secrets.token_hex(4)}]}
 
 
-def muse_id(world: dict[str, list[dict]]) -> str:
-    return next(row["id"] for row in world["service_tokens"] if row["name"] == "muse")
+def muse_id(world: dict[str, list[dict]], name: str = "muse") -> str:
+    return next(row["id"] for row in world["service_tokens"] if row["name"] == name)
 
 
 # The inventories the entry reads whole, by the path each is read at.
@@ -310,9 +311,11 @@ def test_apply() -> None:
         for _, stdin, env in tofu:
             assert stdin is None and set(env) - {"TMPDIR", "LANG", "LC_ALL", "CI"} == {
                 "PATH", "HOME", "CLOUDFLARE_API_TOKEN", "TF_ENCRYPTION", "TF_VAR_account_id", "TF_VAR_zone_id",
-                "TF_VAR_access_emails", "TF_VAR_service_token_duration", "TF_VAR_muse_token_id", "TF_IN_AUTOMATION",
+                "TF_VAR_access_emails", "TF_VAR_service_token_duration", "TF_VAR_muse_token_id", "TF_VAR_dots_token_id",
+                "TF_IN_AUTOMATION",
                 "TF_INPUT"}, sorted(env)
             assert env["TF_VAR_muse_token_id"] == muse_id(api.world)
+            assert env["TF_VAR_dots_token_id"] == muse_id(api.world, "dots")
             assert env["TF_ENCRYPTION"] == jev.encryption_config("k0", VALUES["VERSA_STATE_PASSPHRASE"])
             assert env["CLOUDFLARE_API_TOKEN"] == FLEET_TOKEN
             assert env["TF_VAR_access_emails"] == json.dumps([OWNER])
@@ -467,7 +470,8 @@ def test_actions() -> None:
     assert update["kinds"] == {"config.ingress[1].service": "changed"}, update
     ids = re.findall(r'"(?:id|tunnel_id)": "([0-9a-f]{32})"', show.decode())
     for text in (json.dumps(result), json.dumps(progress)):
-        assert not any(value in text for value in (*ids, muse_id(api.world), VALUES["CLOUDFLARE_ACCOUNT_ID"],
+        assert not any(value in text for value in (*ids, muse_id(api.world), muse_id(api.world, "dots"),
+                                                   VALUES["CLOUDFLARE_ACCOUNT_ID"],
                                                    VALUES["CLOUDFLARE_ZONE_ID"]))
     # A create is one of VERSA_ACTIONS.
     create = {"address": "cloudflare_dns_record.versa[\"x.roccho.com\"]",
@@ -489,20 +493,22 @@ def test_actions() -> None:
         assert snapshot(root) == before
         result, _ = root_run(retained_root(), Children(ref=0, show=current_plan([change])), FleetApi(), plan=True)
         assert result is not None and result["status"] == "RED" and result["refused"] == [address], result
-    # muse's token, found by name for its id: none, one only containing the name, two, or a malformed id stop at muse
-    # before any scratch backend, init or plan, in both modes.
+    # muse's and dots' tokens, found by name for their ids: none, one only containing the name, two, or a malformed id
+    # stop at that name's stage before any scratch backend, init or plan, in both modes.
     def changed(edit) -> dict[str, list[dict]]:
         value = world_rows()
         edit(value)
         return value
-    for edit, reason in ((lambda w: w["service_tokens"].clear(), "missing"),
-                         (lambda w: w["service_tokens"].__setitem__(0, {**w["service_tokens"][0], "name": "muse-old"}), "missing"),
-                         (lambda w: w["service_tokens"].append({"id": secrets.token_hex(16), "name": "muse"}), "ambiguous"),
-                         (lambda w: w["service_tokens"].__setitem__(0, {**w["service_tokens"][0], "id": "not/an id"}), "identifier")):
+    cases = [(lambda w: w["service_tokens"].clear(), "muse", "missing")]
+    for at, name in enumerate(("muse", "dots")):
+        cases += [(lambda w, at=at, name=name: w["service_tokens"].__setitem__(at, {**w["service_tokens"][at], "name": name + "-old"}), name, "missing"),
+                  (lambda w, name=name: w["service_tokens"].append({"id": secrets.token_hex(16), "name": name}), name, "ambiguous"),
+                  (lambda w, at=at: w["service_tokens"].__setitem__(at, {**w["service_tokens"][at], "id": "not/an id"}), name, "identifier")]
+    for edit, stage, reason in cases:
         for plan in (False, True):
             children = Children(ref=0)
             result, progress = root_run(retained_root(), children, FleetApi(world=changed(edit)), plan=plan)
-            assert result is None and (progress["stage"], progress["reason"]) == ("muse", reason), (reason, progress)
+            assert result is None and (progress["stage"], progress["reason"]) == (stage, reason), (reason, progress)
             assert children.steps() == [*TOOK], children.steps()
 
 
@@ -1220,7 +1226,7 @@ def real_versa_root(tools: dict[str, str], work: Path, home: Path) -> None:
         "TF_ENCRYPTION": jev.encryption_config(jev.ROOT_KEY_NAME, secrets.token_hex(32)),
         "CLOUDFLARE_API_TOKEN": "cf-" + secrets.token_urlsafe(30), "TF_VAR_account_id": secrets.token_hex(16),
         "TF_VAR_zone_id": secrets.token_hex(16), "TF_VAR_service_token_duration": "8760h",
-        "TF_VAR_muse_token_id": secrets.token_hex(16)})
+        "TF_VAR_muse_token_id": secrets.token_hex(16), "TF_VAR_dots_token_id": secrets.token_hex(16)})
     jev.tofu(tools, root, env, jev.default_runner, "init", "-input=false", "-no-color")
     jev.tofu(tools, root, env, jev.default_runner, "validate", "-no-color")
     lock = (root / ".terraform.lock.hcl").read_text(encoding="utf-8")
@@ -1234,6 +1240,12 @@ def real_versa_root(tools: dict[str, str], work: Path, home: Path) -> None:
         http, = [change["change"] for change in shown["resource_changes"]
                  if change["address"] == "cloudflare_zero_trust_access_policy.http"]
         assert http["actions"] == ["create"] and http["after"]["decision"] == "allow", label
+        # The Dots VM's policy: non_identity, exactly its one service token.
+        dots, = [change["change"] for change in shown["resource_changes"]
+                 if change["address"] == "cloudflare_zero_trust_access_policy.dots"]
+        assert dots["actions"] == ["create"] and dots["after"]["decision"] == "non_identity", label
+        assert [kind for rule in dots["after"]["include"] for kind, value in rule.items() if value is not None] == [
+            "service_token"], label
         # The provider schema lists every rule kind and keeps include as a set: exactly the email kind is set, one rule
         # per listed address (order is the provider's own).
         include = http["after"]["include"]

@@ -851,7 +851,10 @@ with ingress `versa-ssh.roccho.com` → `ssh://127.0.0.1:22` and `versa-base.roc
 CNAME for each name; a self-hosted Access application for each; a Service Auth (`non_identity`) policy for exactly the
 one `muse` service token on `versa-ssh`; and an `allow` policy on `versa-base` (the HTTP Access application and its
 policy are both named `versa-base`) with one email include rule per entry of the `access_emails` list (the owner and
-the people they invite, each admitted through SSO for read/write; Access ORs the rules). Names, origins and the team
+the people they invite, each admitted through SSO for read/write; Access ORs the rules), and beside it, at precedence
+2, a Service Auth (`non_identity`) policy `versa-base-dots` for exactly the one `dots` service token (the Dots VM's,
+#924 ②). The User made that token in the dashboard and placed its secret on the VM; like muse's, it is an input and
+never managed, so its secret is in no state, envelope or log. Names, origins and the team
 are source literals; the account, zone, email list and token lifetime are inputs. The root pins the same provider
 (5.21.1) and is checked like the rent root: partial `backend "http" {}`, enforced state and plan encryption, a
 sensitive `credentials` output and a token lifetime that is an input; `access_emails` is a sensitive `list(string)`
@@ -879,7 +882,8 @@ dev-projection shared coordinate Variables: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_ZO
 → the fleet's apply token from its token root's state (state/dev-fleet-token.json: tofu init and output only, no
    issuer), then GET verify and each route the fleet's resources use; a missing or refused token stops here
 → refs/heads/tofu-state created once if missing (one empty orphan commit, create-only push)
-→ GET the account's service tokens: muse's id (exactly one), as TF_VAR_muse_token_id
+→ GET the account's service tokens: muse's and dots' ids (exactly one each), as TF_VAR_muse_token_id and
+   TF_VAR_dots_token_id
 → loopback terraform-backend-git (only it gets GITHUB_TOKEN) → tofu init -lock=true → tofu plan -out → tofu show -json
    → refuse a delete or a replace → tofu apply <that plan>
    state/dev-versa-cloudflare-v2.json on that ref, encrypted by TF_ENCRYPTION from VERSA_STATE_PASSPHRASE (k0);
@@ -926,7 +930,7 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
   written in source. The whole Secret and each of its emails on its own are RED before any child if they appear in a
   tracked file. Every Variable value is RED likewise; the account may equal the Workers target account already in
   source.
-- Failure prints `VERSA_ROOT=RED: <kind> at <stage>` only (`gate`, `muse`, `state_ref`, `backend`, `init`,
+- Failure prints `VERSA_ROOT=RED: <kind> at <stage>` only (`gate`, `muse`, `dots`, `state_ref`, `backend`, `init`,
   `plan`, `show`, `refuse`, `apply`, `output`, `seal`, `write`). A plan is admitted only when every change's actions are
   `no-op`, `read`, `create` or `update` (`VERSA_ACTIONS`): a delete or a replace is RED at `refuse`, and a refused plan
   prints its receipt (`refused` names the addresses) and `VERSA_ROOT_PLAN=RED: refused`, and exits 1. Before `write` no file changes. A held lock refuses at `apply`; nothing is unlocked, destroyed,
