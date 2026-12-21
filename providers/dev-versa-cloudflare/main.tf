@@ -5,8 +5,9 @@
 # LAN relays through versa; rent itself runs no connector.
 #
 # Applied only by the effect entry `versa-root` from the manual project-dev-versa-tunnel workflow; CI only validates it.
-# Its state holds the Tunnel token and the service-token secret, encrypted. Nothing here adopts, imports or moves an
-# existing resource.
+# Its state holds the Tunnel token and the service-token secret, encrypted. The first state of this root was sealed
+# under a passphrase nobody holds; it is retained, never read, and the entry adopts the objects it recorded into a new
+# state with import blocks written in its own scratch (adapters/jev_api.py VERSA_ADOPT). Nothing here moves a resource.
 
 terraform {
   required_providers {

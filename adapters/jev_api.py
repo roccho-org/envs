@@ -217,8 +217,11 @@ VERSA_EMAIL = re.compile(r"(?=[^@]{1,64}@)[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A
                          r"@(?=.{4,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
                          r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 VERSA_RECIPIENT = "VERSA_HANDOFF_AGE_RECIPIENT"
-VERSA_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-versa-cloudflare.json",
-                       "lock_ref": "refs/heads/locks/state/dev-versa-cloudflare.json"}
+# The versa root's state starts again on its second path (VERSA_ADOPT below): the first one, VERSA_RETAINED_STATE, was
+# sealed under a passphrase nobody holds. It stays on the ref as it is, and nothing here reads, moves or removes it.
+VERSA_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-versa-cloudflare-v2.json",
+                       "lock_ref": "refs/heads/locks/state/dev-versa-cloudflare-v2.json"}
+VERSA_RETAINED_STATE = "state/dev-versa-cloudflare.json"
 STATE_GIT_HOST = "https://github.com"
 # Upstream v0.1.12 answers 500 for a missing ref, so a first run creates the ref as one empty orphan commit, named as
 # the handoff commits are.
@@ -2572,7 +2575,10 @@ def versa_plan_changes(data: bytes) -> list[dict[str, Any]]:
         actions = change.get("actions")
         require(isinstance(actions, list) and bool(actions) and all(action in VERSA_PLAN_ACTIONS for action in actions),
                 "a planned action is not one of the closed actions")
-        if actions in (["no-op"], ["read"]):
+        # An import is a change of the state even where the object stays as it is, so it is kept; whether it is one is
+        # all the receipt says of it (the id it names carries the account's or the zone's, and is never kept).
+        importing = isinstance(change.get("importing"), dict)
+        if actions in (["no-op"], ["read"]) and not importing:
             continue
         address = item.get("address")
         require(isinstance(address, str) and PLAN_ADDRESS.fullmatch(address) is not None and "@" not in address,
@@ -2581,16 +2587,174 @@ def versa_plan_changes(data: bytes) -> list[dict[str, Any]]:
                                   for key in ("before", "after", "after_unknown"))
         # Sensitive leaves (before_sensitive, after_sensitive) need nothing of their own: no leaf's value is ever kept.
         names = sorted(plan_leaves(before, after, unknown))
-        rows.append({"address": address, "actions": list(actions), "attributes": names})
+        rows.append({"address": address, "actions": list(actions), "attributes": names, "import": importing})
     return rows
+
+
+# (versa root adopt) The root's first state, VERSA_RETAINED_STATE, was written by a hand-run apply and sealed under a
+# passphrase nobody holds, so it cannot be opened. Its state starts again on VERSA_STATE_BACKEND's path by adopting the
+# objects that apply made. While VERSA_ADOPT is not empty, every run finds each declared object in the world by what the
+# root declares of it (GET only, through the ingress read's own paged inventory; exactly one each, else RED with the
+# address and `missing` or `ambiguous`), and writes an import block into its scratch for each one the state does not hold
+# yet: the ids reach OpenTofu there and nowhere else (not source, not a log, not the receipt). An object the state holds
+# under another id than the world's is `moved` and RED, never imported twice. The plan is then refused unless every
+# change is an import that changes nothing, or one of VERSA_ADOPT_LEAVES: the leaves the declaration moved since that
+# apply (versa-base's origin, envs#244). Anything else — a create, a delete, a replace, another leaf, a provider's own
+# normalisation after the import — is read by a person before anything is applied. Once the plan after the adopting
+# apply is empty, a change removes VERSA_ADOPT and these leaves.
+# Each row: the address, the inventory it is found in, the name and the host it is found by ("" where the object has
+# none), and its import id.
+VERSA_ADOPT: tuple[tuple[str, str, str, str, str], ...] = (
+    ("cloudflare_zero_trust_tunnel_cloudflared.versa", "tunnel", "versa", "", "{account}/{id}"),
+    ("cloudflare_zero_trust_tunnel_cloudflared_config.versa", "tunnel", "versa", "", "{account}/{id}"),
+    *((f'cloudflare_dns_record.versa["{host}"]', "dns", "", host, "{zone}/{id}")
+      for host in ("versa-ssh.roccho.com", "ssh-relay.roccho.com", "versa-base.roccho.com", "rent-oci.roccho.com",
+                   "rent-sandbox.roccho.com")),
+    ("cloudflare_zero_trust_access_service_token.muse", "service_tokens", "muse", "", "accounts/{account}/{id}"),
+    ("cloudflare_zero_trust_access_policy.ssh", "access_policies", "versa-ssh", "", "{account}/{id}"),
+    ("cloudflare_zero_trust_access_policy.http", "access_policies", "versa-base", "", "{account}/{id}"),
+    ("cloudflare_zero_trust_access_application.ssh", "access_apps", "versa-ssh", "versa-ssh.roccho.com",
+     "accounts/{account}/{id}"),
+    ("cloudflare_zero_trust_access_application.ssh_relay", "access_apps", "versa-ssh-relay", "ssh-relay.roccho.com",
+     "accounts/{account}/{id}"),
+    ('cloudflare_zero_trust_access_application.rent["oci"]', "access_apps", "rent-oci", "rent-oci.roccho.com",
+     "accounts/{account}/{id}"),
+    ('cloudflare_zero_trust_access_application.rent["sandbox"]', "access_apps", "rent-sandbox",
+     "rent-sandbox.roccho.com", "accounts/{account}/{id}"),
+    ("cloudflare_zero_trust_access_application.http", "access_apps", "versa-base", "versa-base.roccho.com",
+     "accounts/{account}/{id}"),
+)
+VERSA_ADOPT_LEAVES = {"cloudflare_zero_trust_tunnel_cloudflared_config.versa": frozenset({"config.ingress[2].service"})}
+# The two account inventories the ingress read does not take; the others are its own routes.
+VERSA_ADOPT_ROUTES = {"access_policies": "/accounts/{account}/access/policies",
+                      "service_tokens": "/accounts/{account}/access/service_tokens"}
+VERSA_IMPORTS_FILE = "imports.tf"
+
+
+def adopt_refused(progress: dict[str, str], reason: str, address: str) -> EnvsError:
+    # The address is the root's own source text; the reason is one of missing, ambiguous, moved, identifier.
+    progress["stage"], progress["reason"] = "adopt", f"{reason} {address}"
+    return EnvsError(f"the versa root cannot adopt {address}: {reason}")
+
+
+def adopt_matches(module: Any, scope: str, row: Any, name: str, host: str) -> bool:
+    if not isinstance(row, dict):
+        return False
+    if scope == "tunnel":
+        return row.get("name") == name and not row.get("deleted_at")
+    if scope == "dns":
+        return (isinstance(row.get("type"), str) and row["type"].upper() == "CNAME"
+                and module.normalized(row.get("name")) == host)
+    if scope == "access_apps":
+        domain = row.get("domain")
+        return (row.get("type") == "self_hosted" and row.get("name") == name and isinstance(domain, str)
+                and module.normalized(domain.split("/", 1)[0]) == host)
+    return row.get("name") == name
+
+
+def versa_adopt_found(token: str, coordinates: Mapping[str, str], api: Api,
+                      progress: dict[str, str]) -> dict[str, str]:
+    """Each VERSA_ADOPT address's object id in the world: one inventory per kind, read whole, exactly one match each."""
+    module = source_module("versa_ingress_read")
+    routes = {"tunnel": module.EDGE_TUNNELS, "dns": module.ROUTES[1][1], "access_apps": module.ROUTES[0][1],
+              **VERSA_ADOPT_ROUTES}
+    inventories: dict[str, list[Any]] = {}
+    found: dict[str, str] = {}
+    for address, scope, name, host, _ in VERSA_ADOPT:
+        if scope not in inventories:
+            progress["stage"] = f"adopt_{scope}"
+            try:
+                inventories[scope] = module.inventory(scope, routes[scope], {**coordinates, "tunnel": "versa"}, token,
+                                                      api, progress)
+            except module.IngressError as exc:
+                raise EnvsError(str(exc)) from None
+        rows = [row for row in inventories[scope] if adopt_matches(module, scope, row, name, host)]
+        if len(rows) != 1:
+            raise adopt_refused(progress, "ambiguous" if rows else "missing", address)
+        value = rows[0].get("id")
+        if not (isinstance(value, str) and module.IDENTIFIER.fullmatch(value)):
+            raise adopt_refused(progress, "identifier", address)
+        found[address] = value
+    return found
+
+
+def versa_state_ids(data: bytes) -> dict[str, Any]:
+    """The managed addresses the state holds and each one's object id (a tunnel's configuration is its tunnel's)."""
+    try:
+        state = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise EnvsError("OpenTofu show of the state is not JSON") from None
+    require(isinstance(state, dict), "OpenTofu show of the state differs")
+    module = (state.get("values") or {}).get("root_module") or {}
+    require(isinstance(module, dict), "OpenTofu show of the state differs")
+    held: dict[str, Any] = {}
+    for item in module.get("resources") or []:
+        require(isinstance(item, dict) and isinstance(item.get("address"), str), "a state resource differs")
+        if item.get("mode") != "managed":
+            continue
+        values = item.get("values") if isinstance(item.get("values"), dict) else {}
+        key = "tunnel_id" if item.get("type") == "cloudflare_zero_trust_tunnel_cloudflared_config" else "id"
+        held[item["address"]] = values.get(key)
+    return held
+
+
+def versa_adopt_imports(found: Mapping[str, str], held: Mapping[str, Any], coordinates: Mapping[str, str],
+                        progress: dict[str, str]) -> str:
+    """The import blocks for the addresses the state does not hold yet; one it holds must hold the world's object."""
+    blocks = []
+    for address, _, _, _, template in VERSA_ADOPT:
+        if address in held:
+            if held[address] != found[address]:
+                raise adopt_refused(progress, "moved", address)
+            continue
+        identity = template.format(account=coordinates["account"], zone=coordinates["zone"], id=found[address])
+        blocks.append(f'import {{\n  to = {address}\n  id = "{identity}"\n}}\n')
+    return "\n".join(blocks)
+
+
+def versa_adopt_refused(changes: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The addresses whose planned change is not an import that changes nothing or one of VERSA_ADOPT_LEAVES."""
+    adopt = {row[0] for row in VERSA_ADOPT}
+    refused = []
+    for change in changes:
+        address, actions = change["address"], change["actions"]
+        leaves = VERSA_ADOPT_LEAVES.get(address, frozenset())
+        allowed = address in adopt and (actions == ["no-op"] or (
+            actions == ["update"] and bool(change["attributes"]) and set(change["attributes"]) <= leaves))
+        if not allowed:
+            refused.append(address)
+    return refused
+
+
+def versa_plan(tools: Mapping[str, str], work: Path, env: Mapping[str, str], runner: Runner, token: str,
+               coordinates: Mapping[str, str], api: Api, progress: dict[str, str], lock: bool,
+               planned: Path) -> tuple[list[dict[str, Any]], list[str], int]:
+    """After init: the adopt's import blocks (while VERSA_ADOPT holds rows), the saved plan, its changes and refusals."""
+    imports = 0
+    if VERSA_ADOPT:
+        progress["stage"] = "state"
+        held = versa_state_ids(tofu(tools, work, env, runner, "show", "-json"))
+        found = versa_adopt_found(token, coordinates, api, progress)
+        progress["stage"] = "adopt"
+        text = versa_adopt_imports(found, held, coordinates, progress)
+        imports = text.count("import {")
+        if text:
+            (work / VERSA_IMPORTS_FILE).write_text(text, encoding="utf-8")
+    progress["stage"] = "plan"
+    tofu_reasoned(tools, work, env, runner, progress, "plan", "-input=false", "-no-color", f"-lock={str(lock).lower()}",
+                  "-refresh=true", f"-out={planned}")
+    progress["stage"] = "show"
+    changes = versa_plan_changes(tofu(tools, work, env, runner, "show", "-json", str(planned)))
+    return changes, versa_adopt_refused(changes) if VERSA_ADOPT else [], imports
 
 
 def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
                local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
                api: "Api | None" = None, progress: dict[str, str] | None = None, plan: bool = False) -> dict[str, Any]:
     # Standard OpenTofu applies the versa root on its encrypted, locked GitHub-ref state and seals the credentials
-    # output for the one handoff recipient. A rerun converges on the same state and reseals; no destroy, import,
-    # unlock or retry. progress["stage"] names how far it got, for a closed failure line.
+    # output for the one handoff recipient. A rerun converges on the same state and reseals; no destroy, `tofu import`,
+    # unlock or retry. While VERSA_ADOPT holds rows its import blocks adopt the objects the first state recorded, and
+    # the plan is applied only as it was read (versa_plan). progress["stage"] names how far it got, for a closed line.
     # With plan, the same inputs and state answer what an apply would change, and nothing is written (VERSA_PLAN_FILE).
     progress = {} if progress is None else progress
     progress["stage"] = "contracts"
@@ -2632,24 +2796,28 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
         "TF_VAR_service_token_duration": inputs["VERSA_SERVICE_TOKEN_DURATION"],
         "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
     })
+    coordinates = {"account": inputs["CLOUDFLARE_ACCOUNT_ID"], "zone": inputs["CLOUDFLARE_ZONE_ID"]}
+    api = default_api if api is None else api
+    planned = work / VERSA_PLAN_FILE
     if plan:
         # No state ref is made here (a plan on a ref that is not there fails at init), and no lock is taken.
         progress["stage"] = "backend"
         process, url, _ = start_root_backend(tools, home, token, spawn, local_get, sleep, VERSA_STATE_BACKEND)
-        planned = work / VERSA_PLAN_FILE
         try:
             progress["stage"] = "init"
             tofu_reasoned(tools, work, env, runner, progress, "init", "-input=false", "-no-color", "-lock=false",
                           *root_backend_config(url))
-            progress["stage"] = "plan"
-            tofu_reasoned(tools, work, env, runner, progress, "plan", "-input=false", "-no-color", "-lock=false",
-                          "-refresh=true", f"-out={planned}")
-            progress["stage"] = "show"
-            changes = versa_plan_changes(tofu(tools, work, env, runner, "show", "-json", str(planned)))
+            changes, refused, imports = versa_plan(tools, work, env, runner, cloudflare, coordinates, api, progress,
+                                                   False, planned)
         finally:
             stop(process)
             planned.unlink(missing_ok=True)
-        return {"kind": "envs.versaRootPlan.v1", "status": "PASS", "writes": "NONE", "changes": changes}
+            (work / VERSA_IMPORTS_FILE).unlink(missing_ok=True)
+        result = {"kind": "envs.versaRootPlan.v1", "status": "RED" if refused else "PASS", "writes": "NONE",
+                  "changes": changes}
+        if VERSA_ADOPT:
+            result["adopt"] = {"imports": imports, "refused": refused}
+        return result
     progress["stage"] = "state_ref"
     ensure_state_ref(root, tools, runner, home, VERSA_STATE_BACKEND)
     progress["stage"] = "backend"
@@ -2658,13 +2826,26 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
         progress["stage"] = "init"
         tofu_reasoned(tools, work, env, runner, progress, "init", "-input=false", "-no-color", "-lock=true",
                       *root_backend_config(url))
+        # The apply applies the plan this run read and refused or let through, never a second one it did not read.
+        _, refused, _ = versa_plan(tools, work, env, runner, cloudflare, coordinates, api, progress, True, planned)
+        if refused:
+            progress["stage"], progress["reason"] = "refuse", f"change {refused[0]}"
+            raise EnvsError("the versa root's plan holds a change the adopt does not admit")
         progress["stage"] = "apply"
-        tofu_reasoned(tools, work, env, runner, progress, "apply", "-input=false", "-auto-approve", "-no-color",
-                      "-lock=true")
+        tofu_reasoned(tools, work, env, runner, progress, "apply", "-input=false", "-no-color", "-lock=true",
+                      str(planned))
         progress["stage"] = "output"
         value = output(tools, work, env, runner, "credentials", PROBE_CREDENTIALS)
     finally:
         stop(process)
+        planned.unlink(missing_ok=True)
+        (work / VERSA_IMPORTS_FILE).unlink(missing_ok=True)
+    # An adopted service token has no secret in the state (the API shows it once, when it is created), so there is
+    # nothing to seal: the handoff that carried it stays as it is, and nothing is written. Rotating it is its own gate.
+    if isinstance(value, dict) and value.get("service_token_value") in (None, ""):
+        progress["stage"] = "kept"
+        return {"kind": "envs.versaRootResult.v1", "status": "PASS", "ciphertext": "KEPT", "recipient_count": 0,
+                "target_apply": "NOT_RUN", "client_access": "UNPROVED"}
     progress["stage"] = "seal"
     return seal_versa_output(root, tools, value, inputs[VERSA_RECIPIENT], str(home), runner, progress)
 
