@@ -927,7 +927,9 @@ def test_tofu_reason() -> None:
     for plan, step in ((True, "init"), (True, "plan"), (False, "init"), (False, "apply")):
         for stderr, word in words:
             root, backend = retained_root(), Backend()
-            children = Children(ref=0, fail=step, nth=2 if step == "init" else 1, stderr=stderr)
+            # A plan step answers by plan_exit (a plan with changes exits 0 here), so its refusal is set there.
+            children = Children(ref=0, fail=step, nth=2 if step == "init" else 1, stderr=stderr,
+                                plan_exit=1 if step == "plan" else 0)
             progress: dict[str, str] = {}
             with fixtures.environment(VALUES):
                 try:
@@ -1256,7 +1258,7 @@ def main() -> None:
         test_zone_read_token_gate_names_the_input()
         test_zone_read_token_gate_second_issue()
         test_tofu_reason()
-    test_main()
+        test_main()
         if args.tools is None:
             print("real versa roundtrip: NOT RUN (the check workflow runs it with --tools and --age-keygen)")
         else:
