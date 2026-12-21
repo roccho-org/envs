@@ -2818,7 +2818,7 @@ def versa_include_words(shown: bytes, muse: str, tokens: Sequence[Any], rent_nam
             words.append("gone")
         else:
             name = names[identity]
-            words.append("rent" if name == rent_name else "fleet" if isinstance(name, str)
+            words.append("rent" if rent_name and name == rent_name else "fleet" if isinstance(name, str)
                          and name.startswith("fleet-") else "other")
     return words
 
