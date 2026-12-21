@@ -170,7 +170,7 @@ class Children:
                  recipient: str | None = None, plan_exit: int = 0,
                  zone_outputs: list[bytes] | None = None, show: bytes = b"{}", fleet: bytes | None = None,
                  nth: int = 1, stderr: bytes = b"synthetic", state: bytes = b'{"format_version":"1.0"}') -> None:
-        # state: what `tofu show -json` of the state answers (none held by default).
+        # state: what a bare `tofu show -json` would answer; the root no longer runs one, so nothing reads it now.
         self.stderr, self.state = stderr, state
         self.ref, self.fail, self.output, self.recipient = ref, fail, credentials() if output is None else output, recipient
         self.plan_exit, self.show, self.fleet, self.nth = plan_exit, show, held() if fleet is None else fleet, nth
@@ -555,8 +555,8 @@ def test_emails() -> None:
                 raise AssertionError("an invited email stored in Git was accepted")
 
 
-# What every run takes first: the fleet token root's init and output. After the versa root's init: its state read, the
-# saved plan and that plan read back.
+# What every run takes first: the fleet token root's init and output. After the versa root's init: the saved plan and
+# that plan read back.
 TOOK = ["init", "output"]
 PLANNED = ["plan", "show"]
 

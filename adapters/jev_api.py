@@ -2802,8 +2802,9 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     finally:
         stop(process)
         planned.unlink(missing_ok=True)
-    # An adopted service token has no secret in the state (the API shows it once, when it is created), so there is
-    # nothing to seal: the handoff that carried it stays as it is, and nothing is written. Rotating it is its own gate.
+    # The root manages no service token (its tokens are found by name and only their ids passed in), so its output
+    # holds no secret and there is nothing to seal: the handoff stays as it is, and nothing is written. Rotating a
+    # token is its own gate.
     if isinstance(value, dict) and value.get("service_token_value") in (None, ""):
         progress["stage"] = "kept"
         return {"kind": "envs.versaRootResult.v1", "status": "PASS", "ciphertext": "KEPT", "recipient_count": 0,
