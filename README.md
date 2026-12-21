@@ -946,10 +946,14 @@ apply, lock, ref or seal) and by the job's `contents: read`, not by the token's 
   stays as it is and no handoff branch is pushed. Rotating the muse token and the Tunnel token, whose old values are
   in the retained state of this public repository, encrypted, is a gate of its own. Once a plan after the adopting
   apply is empty, a change removes `VERSA_ADOPT`.
-- muse's service token is read by name (`data`, exactly one, else the plan fails), never managed or imported:
-  provider 5.21.1 plans a secret version (schema default 1) on an adopted token that has none in state, which
-  rotates its secret. The credentials carry no service-token secret, so the apply is `KEPT`. The adopt still finds
-  it (`VERSA_ADOPT_READ`). The muse rotation gate declares it again, with `service_token_duration` (kept bound).
+- muse's service token is neither managed nor read by the root: provider 5.21.1 plans a secret version (schema
+  default 1) on an adopted token that has none in state, which rotates its secret, and its data source failed the
+  plan. The entry finds the token by name in the account's inventory (stage `muse`: exactly one, else `missing`,
+  `ambiguous` or `identifier`) and passes its id as `TF_VAR_muse_token_id` (sensitive; never source, a log or the
+  receipt). The credentials carry neither its client id nor its secret, so the apply is `KEPT`. The muse rotation
+  gate declares it again, with `service_token_duration` (kept bound), and removes the input.
+- A failed `tofu` step whose cause is otherwise `unknown` is named `diagnostic_<word>` when an error summary is
+  one of `DIAGNOSTIC_WORDS` (matched whole, never printed).
 - What the adopt keeps as the world has it (`lifecycle { ignore_changes }`, and nothing else, checked by
   `checks/repository.py`): the ssh policy's `include` list, which in the world also admits one undeclared service
   token (`includes: [other, muse]`). The adopt admits that list only as read (`VERSA_ADOPT_INCLUDES`); the receipt
