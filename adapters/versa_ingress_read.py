@@ -64,7 +64,7 @@ Api = Callable[[str, str, str, Any], "tuple[int, Any]"]
 
 # A refusal's stage is `<scope>_<reason>`, both from these closed sets: the run's line and the receipt carry the pair and
 # nothing about what was read. A reason is never a value, a name, a part of either or a length.
-# `service_tokens` is the versa root's adopt's (adapters/jev_api.py VERSA_ADOPT), which reads its inventories here.
+# `service_tokens` is the versa root's (adapters/jev_api.py versa_token_ids), which reads muse's and dots' ids here.
 SCOPES = ("declaration", "token", "access_apps", "dns", "tunnel", "tunnel_config", "access_policies", "service_tokens")
 
 # versa-base's edge (the gate's [edge_drift] ③): the named tunnel, its configuration, and the policies of one Access
@@ -74,16 +74,18 @@ EDGE_CONFIG = "/accounts/{account}/cfd_tunnel/{tunnel_id}/configurations"
 EDGE_POLICIES = "/accounts/{account}/access/apps/{app_id}/policies"
 # What can differ at the edge, each one closed word; the receipt carries these and never a value read from the world.
 EDGE_DIFFERENCES = ("tunnel_not_one", "ingress_not_one", "service", "service_shared", "access_required", "team_name",
-                    "aud_tag", "application_not_one", "policy_not_one", "policy_decision", "policy_include",
+                    "aud_tag", "application_not_one", "policy_count", "policy_decision", "policy_include",
                     "policy_rules")
 # An identifier the read puts in a path: the API's own ids are UUIDs, and nothing else is let into a path.
 IDENTIFIER = re.compile(r"^[0-9A-Za-z-]{1,64}$")
 # The versa root's declaration of versa-base's policy and application, as the root writes them.
 EDGE_POLICY_INCLUDE = re.compile(r"(?m)^\s*include\s*=\s*\[for e in var\.access_emails : \{ email = \{ email = e \} \}\]\s*$")
+EDGE_DOTS_INCLUDE = re.compile(r"(?m)^\s*include\s*=\s*\[\{ service_token = \{ token_id = var\.dots_token_id \} \}\]\s*$")
 EDGE_APP_LINES = (re.compile(r"(?m)^\s*domain\s*=\s*local\.http\s*$"),
                   re.compile(r'(?m)^\s*type\s*=\s*"self_hosted"\s*$'),
-                  re.compile(r"(?m)^\s*policies\s*=\s*\[\{ id = cloudflare_zero_trust_access_policy\.http\.id, "
-                             r"precedence = 1 \}\]\s*$"))
+                  re.compile(r"(?m)^\s*policies\s*=\s*\[\n\s*\{ id = cloudflare_zero_trust_access_policy\.http\.id, "
+                             r"precedence = 1 \},\n\s*\{ id = cloudflare_zero_trust_access_policy\.dots\.id, "
+                             r"precedence = 2 \},\n\s*\]\s*$"))
 REASONS = ("http_auth", "http_not_found", "http_rate", "http_other", "response", "page_shape", "moving", "bound",
            "row", "shape", "locals", "derivation", "missing", "zone")
 
@@ -450,12 +452,14 @@ def one(pattern: str, text: str) -> str | None:
 
 
 def edge_declared(source: str, progress: dict[str, str] | None = None) -> dict[str, Any]:
-    """versa-base's edge as the versa root declares it: the name, its tunnel, its ingress rule, its application, its policy.
+    """versa-base's edge as the versa root declares it: the name, its tunnel, its ingress rule, its application, its
+    two policies.
 
     Every part is read from the place the root writes it, and a root that writes one of them twice, not at all or in
     another shape is refused (`declaration_derivation`), never guessed: this read holds the world to that declaration.
     The policy's emails are bound at deployment from a Secret and are not in source, so what is declared, and compared, is
-    that the policy admits by email alone.
+    that the policy admits by email alone; dots' token id is an input as well, so its policy is held to admitting one
+    service token alone.
     """
     blocks = LOCALS.findall(source)
     http = one(r'(?m)^\s*http\s*=\s*"([^"\n]+)"\s*$', blocks[0]) if len(blocks) == 1 else None
@@ -472,12 +476,15 @@ def edge_declared(source: str, progress: dict[str, str] | None = None) -> dict[s
     team = one(r'\bteam_name\s*=\s*"([^"\n]+)"', rule)
     audience = one(r"\baud_tag\s*=\s*\[\s*(cloudflare_zero_trust_access_application\.http\.aud)\s*\]", rule)
     policy = resource(source, "cloudflare_zero_trust_access_policy", "http", progress)
+    dots = resource(source, "cloudflare_zero_trust_access_policy", "dots", progress)
     application = resource(source, "cloudflare_zero_trust_access_application", "http", progress)
     if not (http and DNS_NAME.fullmatch(http) and tunnel and service and required and team and audience):
         raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's ingress rule")
     if not (one(r'(?m)^\s*decision\s*=\s*"(allow)"\s*$', policy) and EDGE_POLICY_INCLUDE.search(policy)
-            and re.search(r"(?m)^\s*(exclude|require)\s*=", policy) is None):
-        raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's policy")
+            and re.search(r"(?m)^\s*(exclude|require)\s*=", policy) is None
+            and one(r'(?m)^\s*decision\s*=\s*"(non_identity)"\s*$', dots) and EDGE_DOTS_INCLUDE.search(dots)
+            and re.search(r"(?m)^\s*(exclude|require)\s*=", dots) is None):
+        raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's policies")
     if not all(line.search(application) for line in EDGE_APP_LINES):
         raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's application")
     return {"name": http, "tunnel": tunnel, "service": service, "required": required == "true", "team": team}
@@ -540,17 +547,25 @@ def edge_compare(declared_edge: dict[str, Any], applications: list[Any], tunnel_
             if audience is not None and access.get("audTag") != [audience]:
                 found.add("aud_tag")
     if policies is not None:
-        if len(policies) != 1 or not isinstance(policies[0], dict):
-            found.add("policy_not_one")
+        # Two: the people's (allow, emails alone) and the Dots VM's (non_identity, one service token alone).
+        if len(policies) != 2 or not all(isinstance(policy, dict) for policy in policies):
+            found.add("policy_count")
         else:
-            policy = policies[0]
-            include = policy.get("include")
-            if policy.get("decision") != "allow":
+            people = [policy for policy in policies if policy.get("decision") == "allow"]
+            machines = [policy for policy in policies if policy.get("decision") == "non_identity"]
+            if len(people) != 1 or len(machines) != 1:
                 found.add("policy_decision")
-            if not (isinstance(include, list) and include
-                    and all(isinstance(rule, dict) and set(rule) == {"email"} for rule in include)):
-                found.add("policy_include")
-            if policy.get("exclude") or policy.get("require"):
+            for policy in people[:1]:
+                include = policy.get("include")
+                if not (isinstance(include, list) and include
+                        and all(isinstance(rule, dict) and set(rule) == {"email"} for rule in include)):
+                    found.add("policy_include")
+            for policy in machines[:1]:
+                include = policy.get("include")
+                if not (isinstance(include, list) and len(include) == 1 and isinstance(include[0], dict)
+                        and set(include[0]) == {"service_token"}):
+                    found.add("policy_include")
+            if any(policy.get("exclude") or policy.get("require") for policy in policies):
                 found.add("policy_rules")
     return sorted(found)
 
@@ -594,7 +609,9 @@ def edge_read(root: Path, api: Api, coordinates: dict[str, str], token: str,
     state["stage"] = "complete"
     return {"name": declared_edge["name"], "status": "RED" if difference else "GREEN", "difference": difference,
             "not_read": ["the emails versa-base's policy admits: they are bound at deployment from a Secret and are not "
-                         "in source, so the read compares that the policy admits by email alone, not which emails"]}
+                         "in source, so the read compares that the policy admits by email alone, not which emails",
+                         "the token versa-base's dots policy admits: its id is found by name at deployment and is not "
+                         "in source, so the read compares that the policy admits one service token alone, not which"]}
 
 
 def write(value: dict[str, Any], output: Path) -> None:

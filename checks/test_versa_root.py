@@ -87,50 +87,23 @@ def held(token: str | None = FLEET_TOKEN, declared: list[str] | None = None) -> 
 
 
 def world_rows() -> dict[str, list[dict]]:
-    # The objects the first apply made, one per VERSA_ADOPT row, each under its own generated id, per inventory.
-    tunnel = secrets.token_hex(16)
-    rows: dict[str, list[dict]] = {"tunnel": [{"id": tunnel, "name": "versa"}], "dns": [], "access_apps": [],
-                                   "access_policies": [], "service_tokens": []}
-    for _, scope, name, host, _ in jev.VERSA_ADOPT:
-        if scope == "dns":
-            rows["dns"].append({"id": secrets.token_hex(16), "name": host, "type": "CNAME",
-                                "content": f"{tunnel}.cfargotunnel.com"})
-        elif scope == "access_apps":
-            rows["access_apps"].append({"id": secrets.token_hex(16), "name": name, "domain": host, "type": "self_hosted",
-                                        "aud": secrets.token_hex(32)})
-        elif scope != "tunnel":
-            rows[scope].append({"id": secrets.token_hex(16), "name": name})
-    # The undeclared token the world's ssh policy also admits (the second adopt plan's `other`).
-    rows["service_tokens"].append({"id": secrets.token_hex(16), "name": "other-" + secrets.token_hex(4)})
-    return rows
+    # The account's service tokens as the entry reads them: muse's, dots', and one of another name.
+    return {"service_tokens": [{"id": secrets.token_hex(16), "name": "muse"},
+                               {"id": secrets.token_hex(16), "name": "dots"},
+                               {"id": secrets.token_hex(16), "name": "other-" + secrets.token_hex(4)}]}
 
 
-def ssh_includes(world: dict[str, list[dict]], *names: str) -> list[dict]:
-    # The ssh policy's include list as the world has it: one service-token rule per token, by name.
-    ids = {row["name"]: row["id"] for row in world["service_tokens"]}
-    other = next(name for name in ids if name.startswith("other-"))
-    return [{"service_token": {"token_id": ids[other if name == "other" else name]}, "email": None} for name in names]
+def muse_id(world: dict[str, list[dict]], name: str = "muse") -> str:
+    return next(row["id"] for row in world["service_tokens"] if row["name"] == name)
 
 
-def world_ids(world: dict[str, list[dict]]) -> dict[str, str]:
-    # What each VERSA_ADOPT address is in that world, found as the entry finds it.
-    found = {}
-    for address, scope, name, host, _ in jev.VERSA_ADOPT:
-        found[address], = [row["id"] for row in world[scope]
-                           if (row.get("name") == name if scope in ("tunnel", "service_tokens", "access_policies")
-                               else row["name"] == host if scope == "dns"
-                               else row["name"] == name and row["domain"] == host)]
-    return found
-
-
-# The adopt's inventories, by the path each is read at.
-ADOPT_PATHS = (("tunnel", "/cfd_tunnel?"), ("dns", "/dns_records?"), ("access_apps", "/access/apps?"),
-               ("access_policies", "/access/policies?"), ("service_tokens", "/access/service_tokens?"))
+# The inventories the entry reads whole, by the path each is read at.
+INVENTORY_PATHS = (("service_tokens", "/access/service_tokens?"),)
 
 
 class FleetApi:
     # The fleet token's own GETs (verify, then each route): one status for every route, or one route refused. A paged
-    # read (the adopt's inventories) answers that inventory of world, whole, on one page.
+    # read (the token inventory) answers that inventory of world, whole, on one page.
     def __init__(self, status: int = 200, refuse: str | None = None, world: dict[str, list[dict]] | None = None) -> None:
         self.status, self.refuse, self.calls = status, refuse, []
         self.world = world_rows() if world is None else world
@@ -141,7 +114,7 @@ class FleetApi:
         if self.refuse is not None and self.refuse in path:
             return self.status, {}
         if "&page=" in path or "?page=" in path:
-            scope, = [scope for scope, part in ADOPT_PATHS if part in path]
+            scope, = [scope for scope, part in INVENTORY_PATHS if part in path]
             rows = self.world[scope]
             return 200, {"success": True, "result": rows,
                          "result_info": {"page": 1, "count": len(rows), "total_count": len(rows)}}
@@ -197,9 +170,8 @@ class Children:
                  recipient: str | None = None, plan_exit: int = 0,
                  zone_outputs: list[bytes] | None = None, show: bytes = b"{}", fleet: bytes | None = None,
                  nth: int = 1, stderr: bytes = b"synthetic", state: bytes = b'{"format_version":"1.0"}') -> None:
-        # state: what `tofu show -json` of the state answers (none held by default); imports: the import blocks the
-        # root's scratch held when each plan ran.
-        self.stderr, self.state, self.imports = stderr, state, []
+        # state: what a bare `tofu show -json` would answer; the root no longer runs one, so nothing reads it now.
+        self.stderr, self.state = stderr, state
         self.ref, self.fail, self.output, self.recipient = ref, fail, credentials() if output is None else output, recipient
         self.plan_exit, self.show, self.fleet, self.nth = plan_exit, show, held() if fleet is None else fleet, nth
         self.zone_outputs = [] if zone_outputs is None else list(zone_outputs)
@@ -219,8 +191,6 @@ class Children:
         code = self.ref if step == "ls-remote" else 1 if step == self.fail and seen == self.nth else 0
         if step == "plan":
             code = self.plan_exit
-            imports = Path(argv[1][len("-chdir="):]) / jev.VERSA_IMPORTS_FILE
-            self.imports.append(imports.read_text(encoding="utf-8") if imports.is_file() else "")
         name = argv[4] if argv[0] == TOOLS["tofu"] and argv[2] == "output" and len(argv) > 4 else ""
         if step == "output" and len(argv) == 4:
             zone = self.fleet
@@ -295,7 +265,7 @@ def test_apply() -> None:
                           "target_apply": "NOT_RUN", "client_access": "UNPROVED"}, result
         assert stage == "write"
         created = ["commit-tree", "push"] if ref == 2 else []
-        assert children.steps() == ["init", "output", "ls-remote", *created, "init", "show", "plan", "show", "apply",
+        assert children.steps() == ["init", "output", "ls-remote", *created, "init", "plan", "show", "apply",
                                     "output", "sops"], children.steps()
         git = [call for call in children.calls if call[0][0] == TOOLS["git"]]
         url = "https://github.com/roccho-org/envs.git"
@@ -328,27 +298,24 @@ def test_apply() -> None:
         assert [path for _, path, _ in api.calls[:routes]] == ["/user/tokens/verify", *(
             path.format(account=VALUES["CLOUDFLARE_ACCOUNT_ID"], zone=VALUES["CLOUDFLARE_ZONE_ID"])
             for _, path in jev.FLEET_TOKEN_ROUTES)], api.calls
-        # Then the adopt's inventories, one each, read whole.
-        assert len(api.calls) == routes + len(ADOPT_PATHS) and all("&page=1" in path for _, path, _ in api.calls[routes:])
+        # Then the token inventory, read whole, for muse's id.
+        assert len(api.calls) == routes + len(INVENTORY_PATHS) and all("&page=1" in path for _, path, _ in api.calls[routes:])
         assert tofu[0][0][3:] == ["-input=false", "-no-color", "-lock=true", *jev.root_backend_config(backend.gets[0])]
-        assert tofu[1][0][2:] == ["show", "-json"]
-        planned = tofu[2][0][-1][len("-out="):]
-        assert tofu[2][0][2:] == ["plan", "-input=false", "-no-color", "-lock=true", "-refresh=true", f"-out={planned}"]
-        assert tofu[3][0][2:] == ["show", "-json", planned]
+        planned = tofu[1][0][-1][len("-out="):]
+        assert tofu[1][0][2:] == ["plan", "-input=false", "-no-color", "-lock=true", "-refresh=true", f"-out={planned}"]
+        assert tofu[2][0][2:] == ["show", "-json", planned]
         # The apply applies the plan it read, and nothing else.
-        assert tofu[4][0][2:] == ["apply", "-input=false", "-no-color", "-lock=true", planned]
-        assert tofu[5][0][3:] == ["-json", "credentials"]
-        assert not Path(planned).exists() and not (Path(planned).parent / jev.VERSA_IMPORTS_FILE).exists()
-        # An empty state: every declared object is imported, each by the id the world has it under.
-        ids = world_ids(api.world)
-        coordinates = {"account": VALUES["CLOUDFLARE_ACCOUNT_ID"], "zone": VALUES["CLOUDFLARE_ZONE_ID"]}
-        assert children.imports == ["\n".join(
-            f'import {{\n  to = {address}\n  id = "{template.format(**coordinates, id=ids[address])}"\n}}\n'
-            for address, _, _, _, template in jev.VERSA_ADOPT)], children.imports
+        assert tofu[3][0][2:] == ["apply", "-input=false", "-no-color", "-lock=true", planned]
+        assert tofu[4][0][3:] == ["-json", "credentials"]
+        assert not Path(planned).exists()
         for _, stdin, env in tofu:
             assert stdin is None and set(env) - {"TMPDIR", "LANG", "LC_ALL", "CI"} == {
                 "PATH", "HOME", "CLOUDFLARE_API_TOKEN", "TF_ENCRYPTION", "TF_VAR_account_id", "TF_VAR_zone_id",
-                "TF_VAR_access_emails", "TF_VAR_service_token_duration", "TF_IN_AUTOMATION", "TF_INPUT"}, sorted(env)
+                "TF_VAR_access_emails", "TF_VAR_service_token_duration", "TF_VAR_muse_token_id", "TF_VAR_dots_token_id",
+                "TF_IN_AUTOMATION",
+                "TF_INPUT"}, sorted(env)
+            assert env["TF_VAR_muse_token_id"] == muse_id(api.world)
+            assert env["TF_VAR_dots_token_id"] == muse_id(api.world, "dots")
             assert env["TF_ENCRYPTION"] == jev.encryption_config("k0", VALUES["VERSA_STATE_PASSPHRASE"])
             assert env["CLOUDFLARE_API_TOKEN"] == FLEET_TOKEN
             assert env["TF_VAR_access_emails"] == json.dumps([OWNER])
@@ -402,10 +369,9 @@ def test_plan() -> None:
         with fixtures.environment(VALUES):
             result = jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
                                     sleep=lambda _: None, api=FleetApi(), progress=progress, plan=True)
-        # While the adopt runs, none of these three is a change it admits (another leaf, a secret's, a replace), so the
-        # receipt is RED and names them; the plan still says everything it found.
-        refused = ["cloudflare_zero_trust_tunnel_cloudflared_config.versa", "cloudflare_zero_trust_tunnel_cloudflared.versa",
-                   "cloudflare_zero_trust_access_service_token.muse"]
+        # An update is one of VERSA_ACTIONS; the replace is not, so the receipt is RED and names it; the plan still says
+        # everything it found.
+        refused = ["cloudflare_zero_trust_access_service_token.muse"]
         assert result == {"kind": "envs.versaRootPlan.v1", "status": "RED", "writes": "NONE", "changes": [
             {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "actions": ["update"],
              "attributes": ["config.ingress[1].service", "config.ingress[2].id"], "import": False,
@@ -414,21 +380,17 @@ def test_plan() -> None:
              "import": False, "kinds": {"secret.value": "changed"}},
             {"address": "cloudflare_zero_trust_access_service_token.muse", "actions": ["delete", "create"],
              "attributes": ["client_secret"], "import": False, "kinds": {"client_secret": "computed"}}],
-            "adopt": {"imports": len(jev.VERSA_ADOPT), "refused": refused}}, result
-        assert children.steps() == ["init", "output", "init", "show", "plan", "show"], children.steps()
+            "refused": refused}, result
+        assert children.steps() == ["init", "output", "init", "plan", "show"], children.steps()
         tofu = [argv[2:] for argv, _, _ in children.calls]
         # The fleet token root's init takes no lock either, and its output is the whole state's, read and not planned.
         assert tofu[0][:4] == ["init", "-input=false", "-no-color", "-lock=false"] and tofu[1] == ["output", "-json"], tofu
         assert children.calls[2][2]["CLOUDFLARE_API_TOKEN"] == FLEET_TOKEN
         tofu = tofu[2:]
         assert tofu[0][:4] == ["init", "-input=false", "-no-color", "-lock=false"], tofu[0]
-        assert tofu[1] == ["show", "-json"], tofu[1]
-        tofu = [tofu[0], *tofu[2:]]
         assert tofu[1][:5] == ["plan", "-input=false", "-no-color", "-lock=false", "-refresh=true"] and len(tofu[1]) == 6
         assert tofu[1][5].startswith("-out=") and tofu[2] == ["show", "-json", tofu[1][5][len("-out="):]]
         assert not Path(tofu[1][5][len("-out="):]).exists(), "the plan file outlived the entry"
-        assert not (Path(tofu[1][5][len("-out="):]).parent / jev.VERSA_IMPORTS_FILE).exists()
-        assert len(children.imports) == 1 and children.imports[0].count("import {") == len(jev.VERSA_ADOPT)
         assert not any("-auto-approve" in argv or "apply" in argv for argv in tofu), tofu
         assert backend.stopped and snapshot(root) == before, "a plan wrote to the tree"
         assert not any(value in json.dumps(result) for value in (*PRIVATE, CLIENT_SECRET, TOKEN, "7824", "tunnel.sock"))
@@ -453,45 +415,23 @@ def test_plan() -> None:
         assert progress["stage"] == "show" and backend.stopped, progress
 
 
-def adopted_plan(world: dict[str, list[dict]], extra: list[dict] | None = None, leaf: str = "service") -> bytes:
-    # The plan of a first adopting run: every address imported and unchanged, but the tunnel's configuration, whose
-    # versa-base rule (ingress[1], in the order the world serves) moves its origin, and the provider fills in the three
-    # leaves it computes; the import ids are the world's, so a receipt that kept one would show.
-    ids = world_ids(world)
-    changes = []
-    for address, *_ in jev.VERSA_ADOPT:
-        change = {"actions": ["no-op"], "before": {"id": ids[address]}, "after": {"id": ids[address]},
-                  "importing": {"id": f"{VALUES['CLOUDFLARE_ACCOUNT_ID']}/{ids[address]}"}}
-        if address == "cloudflare_zero_trust_tunnel_cloudflared_config.versa":
-            rules = [{"service": "ssh://127.0.0.1:22"}, {"service": "x"}, {"service": "http://127.0.0.1:2280"}]
-            moved = [dict(rule) for rule in rules]
-            moved[1][leaf] = "unix:/run/atlas-tunnel/tunnel.sock"
-            before = {"config": {"ingress": rules}, "created_at": "t", "source": "cloudflare", "version": 3}
-            change.update(actions=["update"], before=before, after={"config": {"ingress": moved}},
-                          after_unknown={"created_at": True, "source": True, "version": True})
-        if address == "cloudflare_zero_trust_access_policy.ssh":
-            # Kept as the world has it (ignore_changes): the undeclared token, then muse.
-            include = ssh_includes(world, "other", "muse")
-            change.update(before={"id": ids[address], "include": include}, after={"id": ids[address], "include": include})
-        changes.append({"address": address, "change": change})
+def current_plan(extra: list[dict] | None = None) -> bytes:
+    # A plan of the adopted root: versa-base's tunnel rule moves its origin (an update), the rest is unchanged; ids are
+    # random, so a receipt that kept one would show.
+    ids = [secrets.token_hex(16) for _ in range(2)]
+    changes = [
+        {"address": "cloudflare_zero_trust_tunnel_cloudflared_config.versa", "change": {
+            "actions": ["update"], "before": {"config": {"ingress": [{"service": "ssh://127.0.0.1:22"}, {"service": "x"}]},
+                                              "tunnel_id": ids[0]},
+            "after": {"config": {"ingress": [{"service": "ssh://127.0.0.1:22"},
+                                             {"service": "unix:/run/atlas-tunnel/tunnel.sock"}]}, "tunnel_id": ids[0]}}},
+        {"address": "cloudflare_zero_trust_access_policy.http", "change": {
+            "actions": ["no-op"], "before": {"id": ids[1]}, "after": {"id": ids[1]}}},
+    ]
     return json.dumps({"resource_changes": [*changes, *(extra or [])]}).encode()
 
 
-def held_state(world: dict[str, list[dict]], addresses: list[str], moved: str | None = None) -> bytes:
-    # `tofu show -json` of a state that holds these addresses; `moved` holds its object under another id.
-    ids = world_ids(world)
-    resources = []
-    for address in addresses:
-        kind = address.split(".", 1)[0]
-        value = secrets.token_hex(16) if address == moved else ids[address]
-        values = {"tunnel_id": value} if kind == "cloudflare_zero_trust_tunnel_cloudflared_config" else {"id": value}
-        resources.append({"address": address, "mode": "managed", "type": kind, "values": values})
-    resources.append({"address": "data.cloudflare_zero_trust_tunnel_cloudflared_token.versa", "mode": "data",
-                      "type": "cloudflare_zero_trust_tunnel_cloudflared_token", "values": {"token": TOKEN}})
-    return json.dumps({"format_version": "1.0", "values": {"root_module": {"resources": resources}}}).encode()
-
-
-def adopt_run(root: Path, children: Children, api: FleetApi, plan: bool = False) -> tuple[dict | None, dict[str, str]]:
+def root_run(root: Path, children: Children, api: FleetApi, plan: bool = False) -> tuple[dict | None, dict[str, str]]:
     backend, progress, result = Backend(), {}, None
     with fixtures.environment(VALUES):
         try:
@@ -503,178 +443,73 @@ def adopt_run(root: Path, children: Children, api: FleetApi, plan: bool = False)
     return result, progress
 
 
-def test_adopt() -> None:
-    addresses = [row[0] for row in jev.VERSA_ADOPT]
-    # The adopt's addresses are exactly what the root declares: each resource block, each record's name from its locals
-    # and each rent application's key.
-    module = jev.source_module("versa_ingress_read")
+def test_actions() -> None:
+    # The root declares no service token and no import: muse's token is an input the entry finds, and the adopt's
+    # import blocks are gone with it.
     source = (ROOT / jev.VERSA_CONFIG).read_text(encoding="utf-8")
-    blocks = re.findall(r'(?m)^resource "([a-z_]+)" "([a-z_]+)" \{', source)
-    hosts = module.ingress_names(source)
-    expected = []
-    for kind, name in blocks:
-        if (kind, name) == ("cloudflare_dns_record", "versa"):
-            expected += [f'{kind}.{name}["{host}"]' for host in hosts]
-        elif (kind, name) == ("cloudflare_zero_trust_access_application", "rent"):
-            expected += [f'{kind}.{name}["{key}"]' for key in ("oci", "sandbox")]
-        else:
-            expected.append(f"{kind}.{name}")
-    assert sorted(addresses) == sorted(expected) and len(addresses) == len(set(addresses)), (addresses, expected)
-    for _, scope, name, host, _ in jev.VERSA_ADOPT:
-        assert host == "" or host in hosts, host
-        assert name == "" or f'"{name}"' in source or (name.startswith("rent-") and '"rent-${each.key}"' in source), name
-    # The admitted plan: every import unchanged, versa-base's origin moved. The apply applies that plan; the muse token,
-    # adopted, has no secret in the state, so nothing is sealed and the envelope a handoff left stays byte for byte.
+    assert "cloudflare_zero_trust_access_service_token" not in source and 'variable "muse_token_id"' in source
+    assert re.search(r"(?m)^import\s*\{", source) is None
+    # A plan of updates and no-ops is applied as it was read; muse's token is never managed, so no secret is in the
+    # state, nothing is sealed and the envelope a handoff left stays byte for byte.
     for secret in (None, ""):
         root, api = retained_root(), FleetApi()
         before = snapshot(root)
-        output = json.dumps({"tunnel_token": TOKEN, "service_token_id": CLIENT_ID, "service_token_value": secret}).encode()
-        children = Children(ref=0, show=adopted_plan(api.world), output=output)
-        result, progress = adopt_run(root, children, api)
+        output = json.dumps({"tunnel_token": TOKEN, "service_token_id": None, "service_token_value": secret}).encode()
+        children = Children(ref=0, show=current_plan(), output=output)
+        result, progress = root_run(root, children, api)
         assert result == {"kind": "envs.versaRootResult.v1", "status": "PASS", "ciphertext": "KEPT", "recipient_count": 0,
                           "target_apply": "NOT_RUN", "client_access": "UNPROVED"}, (result, progress)
-        assert progress["stage"] == "kept" and snapshot(root) == before, "an adopt resealed or wrote"
+        assert progress["stage"] == "kept" and snapshot(root) == before, "a run that keeps resealed or wrote"
         assert children.steps() == [*TOOK, "ls-remote", "init", *PLANNED, "apply", "output"], children.steps()
-    # The same plan, read: PASS, each import named as one, and no id anywhere in the receipt.
+    # The same plan, read: PASS, nothing refused, and no id, account or zone anywhere in the receipt or the progress.
     root, api = retained_root(), FleetApi()
-    children = Children(ref=0, show=adopted_plan(api.world))
-    result, progress = adopt_run(root, children, api, plan=True)
-    assert result is not None and result["status"] == "PASS" and result["adopt"] == {
-        "imports": len(addresses), "refused": []}, result
-    assert [row["import"] for row in result["changes"]] == [True] * len(addresses)
-    assert [row["attributes"] for row in result["changes"]
-            if row["actions"] == ["update"]] == [["config.ingress[1].service", "created_at", "source", "version"]], result
+    show = current_plan()
+    result, progress = root_run(root, Children(ref=0, show=show), api, plan=True)
+    assert result is not None and result["status"] == "PASS" and result["refused"] == [] and "adopt" not in result, result
     update, = [row for row in result["changes"] if row["actions"] == ["update"]]
-    assert update["kinds"] == {"config.ingress[1].service": "changed", "created_at": "computed", "source": "computed",
-                               "version": "computed"}, update
-    ids = list(world_ids(api.world).values())
+    assert update["kinds"] == {"config.ingress[1].service": "changed"}, update
+    ids = re.findall(r'"(?:id|tunnel_id)": "([0-9a-f]{32})"', show.decode())
     for text in (json.dumps(result), json.dumps(progress)):
-        assert not any(value in text for value in (*ids, VALUES["CLOUDFLARE_ACCOUNT_ID"], VALUES["CLOUDFLARE_ZONE_ID"]))
-    # A plan with anything else is refused before the apply: a leaf other than the origin, a create, a replace, an
-    # address the adopt does not know. Nothing is applied, sealed or written.
-    extra = {"address": "cloudflare_zero_trust_access_application.extra",
-             "change": {"actions": ["create"], "before": None, "after": {"name": "x"}}}
-    replace = {"address": "cloudflare_zero_trust_access_service_token.muse",
-               "change": {"actions": ["delete", "create"], "before": {"name": "muse"}, "after": {"name": "muse"}}}
-    for show, address in ((adopted_plan(world_rows(), leaf="hostname"), "cloudflare_zero_trust_tunnel_cloudflared_config.versa"),
-                          (None, "cloudflare_zero_trust_access_application.extra"),
-                          (None, "cloudflare_zero_trust_access_service_token.muse")):
-        root, api = retained_root(), FleetApi()
+        assert not any(value in text for value in (*ids, muse_id(api.world), muse_id(api.world, "dots"),
+                                                   VALUES["CLOUDFLARE_ACCOUNT_ID"],
+                                                   VALUES["CLOUDFLARE_ZONE_ID"]))
+    # A create is one of VERSA_ACTIONS.
+    create = {"address": "cloudflare_dns_record.versa[\"x.roccho.com\"]",
+              "change": {"actions": ["create"], "before": None, "after": {"name": "x"}}}
+    result, _ = root_run(retained_root(), Children(ref=0, show=current_plan([create])), FleetApi(), plan=True)
+    assert result is not None and result["status"] == "PASS", result
+    # A delete or a replace (either order) is refused before the apply: nothing applied, sealed or written, and the plan
+    # receipt is RED naming the address.
+    for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
+        address = "cloudflare_zero_trust_access_application.ssh"
+        change = {"address": address, "change": {"actions": actions, "before": {"name": "x"},
+                                                 "after": None if actions == ["delete"] else {"name": "x"}}}
+        root = retained_root()
         before = snapshot(root)
-        if show is None:
-            show = adopted_plan(api.world, [extra] if address.endswith("extra") else [])
-            if address.endswith("muse"):
-                plan = json.loads(show)
-                plan["resource_changes"] = [replace if item["address"] == address else item
-                                            for item in plan["resource_changes"]]
-                show = json.dumps(plan).encode()
-        children = Children(ref=0, show=show)
-        result, progress = adopt_run(root, children, api)
-        assert result is None and progress["stage"] == "refuse" and progress["reason"] == f"change {address}", progress
+        children = Children(ref=0, show=current_plan([change]))
+        result, progress = root_run(root, children, FleetApi())
+        assert result is None and (progress["stage"], progress["reason"]) == ("refuse", f"change {address}"), progress
         assert children.steps() == [*TOOK, "ls-remote", "init", *PLANNED], children.steps()
         assert snapshot(root) == before
-        result, _ = adopt_run(retained_root(), Children(ref=0, show=show), FleetApi(world=api.world), plan=True)
-        assert result is not None and result["status"] == "RED" and address in result["adopt"]["refused"], result
-    # A leaf the adopt lets the provider compute is refused when it is a change instead: `source` moving to another value
-    # is not `source` filled in after the import.
-    world = world_rows()
-    plan = json.loads(adopted_plan(world))
-    config, = [item for item in plan["resource_changes"]
-               if item["address"] == "cloudflare_zero_trust_tunnel_cloudflared_config.versa"]
-    config["change"]["after"]["source"] = "local"
-    del config["change"]["after_unknown"]["source"]
-    result, _ = adopt_run(retained_root(), Children(ref=0, show=json.dumps(plan).encode()), FleetApi(world=world),
-                          plan=True)
-    assert result is not None and result["adopt"]["refused"] == [config["address"]], result
-    row, = [row for row in result["changes"] if row["address"] == config["address"]]
-    assert row["kinds"]["source"] == "changed", row
-    # The ssh policy's includes as the world has them, one closed word each and never a name or an id: muse, rent's own
-    # token (its root's locals name), a fleet terminal's, one of another name, one the account no longer has, and a rule
-    # that is not a service token. The policy is refused all the same: the adopt drops nothing.
-    world = world_rows()
-    muse = world_ids(world)["cloudflare_zero_trust_access_service_token.muse"]
-    rent, fleet, other, gone = (secrets.token_hex(16) for _ in range(4))
-    # Of another name: expired a day ago, last seen an hour ago (two closed facts, never the times).
-    hour = 3600
-    stamp = lambda seconds: datetime.fromtimestamp(time.time() + seconds, timezone.utc).isoformat().replace("+00:00", "Z")
-    world["service_tokens"] += [{"id": rent, "name": "windows-rent-ssh"}, {"id": fleet, "name": "fleet-a1"},
-                                {"id": other, "name": "someone-" + secrets.token_hex(4),
-                                 "expires_at": stamp(-24 * hour), "last_seen_at": stamp(-hour)}]
-    include = [{"service_token": {"token_id": value}, "email": None} for value in (rent, muse, fleet, other, gone)]
-    policy = {"address": "cloudflare_zero_trust_access_policy.ssh", "change": {
-        "actions": ["update"], "before": {"include": [*include, {"service_token": None, "email": {"email": "x"}}]},
-        "after": {"include": [{"service_token": {"token_id": muse}, "email": None}]},
-        "importing": {"id": "x"}}}
-    plan = json.loads(adopted_plan(world))
-    plan["resource_changes"] = [policy if item["address"] == policy["address"] else item
-                                for item in plan["resource_changes"]]
-    result, _ = adopt_run(retained_root(), Children(ref=0, show=json.dumps(plan).encode()), FleetApi(world=world),
-                          plan=True)
-    row, = [row for row in result["changes"] if row["address"] == policy["address"]]
-    assert row["includes"] == ["rent", "muse", "fleet", "other", "gone", "not_token"], row
-    assert row["include_facts"] == [{"expired": None, "seen_recently": None}, None,
-                                    {"expired": None, "seen_recently": None},
-                                    {"expired": True, "seen_recently": True}, None, None], row
-    assert result["adopt"]["refused"] == [policy["address"]], result
-    assert not any(value in json.dumps(result) for value in (rent, muse, fleet, other, gone, "windows-rent-ssh", "fleet-a1",
-                                                              world["service_tokens"][-1]["expires_at"][:10]))
-    # The ssh policy is kept as the world has it only while that is the list the adopt read: the undeclared token, then
-    # muse. Any other list (one more, one less, another order) is refused, so nothing is adopted unread.
-    world = world_rows()
-    for names, admitted in ((("other", "muse"), True), (("muse",), False), (("muse", "other"), False),
-                            (("other", "other", "muse"), False)):
-        plan = json.loads(adopted_plan(world))
-        for item in plan["resource_changes"]:
-            if item["address"] == "cloudflare_zero_trust_access_policy.ssh":
-                item["change"]["before"]["include"] = item["change"]["after"]["include"] = ssh_includes(world, *names)
-        result, _ = adopt_run(retained_root(), Children(ref=0, show=json.dumps(plan).encode()), FleetApi(world=world),
-                              plan=True)
-        assert result is not None and (result["adopt"]["refused"] == []) == admitted, (names, result["adopt"])
-        assert result["status"] == ("PASS" if admitted else "RED"), (names, result["status"])
-    # A state that holds some of the objects already (an adopt that stopped half way): only the others get a block, and
-    # one the state holds under another id than the world's is refused before any plan.
-    world = world_rows()
-    for count in (1, 7, len(addresses)):
-        children = Children(ref=0, state=held_state(world, addresses[:count]), show=b"{}")
-        result, progress = adopt_run(retained_root(), children, FleetApi(world=world), plan=True)
-        assert result is not None and result["adopt"] == {"imports": len(addresses) - count, "refused": []}, result
-        assert children.imports[0].count("import {") == len(addresses) - count
-        assert not any(f"to = {address}\n" in children.imports[0] for address in addresses[:count])
-    for address in (addresses[0], addresses[5], addresses[-1]):
-        children = Children(ref=0, state=held_state(world, addresses, moved=address))
-        result, progress = adopt_run(retained_root(), children, FleetApi(world=world))
-        assert result is None and (progress["stage"], progress["reason"]) == ("adopt", f"moved {address}"), progress
-        assert children.steps() == [*TOOK, "ls-remote", "init", "show"], children.steps()
-    # The world: a declared object it lacks is missing, two that answer to it are ambiguous (a fleet policy of the same
-    # name among them), and a name that only contains the declared one is not it. Each stops before any plan.
+        result, _ = root_run(retained_root(), Children(ref=0, show=current_plan([change])), FleetApi(), plan=True)
+        assert result is not None and result["status"] == "RED" and result["refused"] == [address], result
+    # muse's and dots' tokens, found by name for their ids: none, one only containing the name, two, or a malformed id
+    # stop at that name's stage before any scratch backend, init or plan, in both modes.
     def changed(edit) -> dict[str, list[dict]]:
         value = world_rows()
         edit(value)
         return value
-    cases = (
-        (lambda w: w["dns"].pop(1), "missing", 'cloudflare_dns_record.versa["ssh-relay.roccho.com"]'),
-        (lambda w: w["service_tokens"].clear(), "missing", "cloudflare_zero_trust_access_service_token.muse"),
-        (lambda w: w["service_tokens"].__setitem__(0, {**w["service_tokens"][0], "name": "muse-old"}), "missing",
-         "cloudflare_zero_trust_access_service_token.muse"),
-        (lambda w: w["tunnel"].append({"id": secrets.token_hex(16), "name": "versa"}), "ambiguous",
-         "cloudflare_zero_trust_tunnel_cloudflared.versa"),
-        (lambda w: w["tunnel"].__setitem__(0, {**w["tunnel"][0], "deleted_at": "2026-01-01T00:00:00Z"}), "missing",
-         "cloudflare_zero_trust_tunnel_cloudflared.versa"),
-        (lambda w: w["access_policies"].append({"id": secrets.token_hex(16), "name": "versa-ssh"}), "ambiguous",
-         "cloudflare_zero_trust_access_policy.ssh"),
-        (lambda w: w["access_apps"].append({**w["access_apps"][-1], "id": secrets.token_hex(16)}), "ambiguous",
-         "cloudflare_zero_trust_access_application.http"),
-        (lambda w: w["access_apps"].__setitem__(0, {**w["access_apps"][0], "id": "not/an id"}), "identifier",
-         "cloudflare_zero_trust_access_application.ssh"),
-    )
-    for edit, reason, address in cases:
+    cases = [(lambda w: w["service_tokens"].clear(), "muse", "missing")]
+    for at, name in enumerate(("muse", "dots")):
+        cases += [(lambda w, at=at, name=name: w["service_tokens"].__setitem__(at, {**w["service_tokens"][at], "name": name + "-old"}), name, "missing"),
+                  (lambda w, name=name: w["service_tokens"].append({"id": secrets.token_hex(16), "name": name}), name, "ambiguous"),
+                  (lambda w, at=at: w["service_tokens"].__setitem__(at, {**w["service_tokens"][at], "id": "not/an id"}), name, "identifier")]
+    for edit, stage, reason in cases:
         for plan in (False, True):
             children = Children(ref=0)
-            result, progress = adopt_run(retained_root(), children, FleetApi(world=changed(edit)), plan=plan)
-            assert result is None and (progress["stage"], progress["reason"]) == ("adopt", f"{reason} {address}"), \
-                (reason, address, progress)
-            assert children.steps() == [*TOOK, *([] if plan else ["ls-remote"]), "init", "show"], children.steps()
-            assert not children.imports
+            result, progress = root_run(retained_root(), children, FleetApi(world=changed(edit)), plan=plan)
+            assert result is None and (progress["stage"], progress["reason"]) == (stage, reason), (reason, progress)
+            assert children.steps() == [*TOOK], children.steps()
 
 
 def test_emails() -> None:
@@ -684,7 +519,7 @@ def test_emails() -> None:
         result, stage = operate(root, children, backend, {**VALUES, "VERSA_ACCESS_EMAILS": raw})
         assert result is not None and result["status"] == "PASS" and stage == "write", (label, stage)
         tofu = [env for argv, _, env in children.calls if argv[0] == TOOLS["tofu"] and "TF_VAR_access_emails" in env]
-        assert len(tofu) == 6 and all(env["TF_VAR_access_emails"] == json.dumps(expected) for env in tofu), label
+        assert len(tofu) == 5 and all(env["TF_VAR_access_emails"] == json.dumps(expected) for env in tofu), label
         assert json.loads(tofu[0]["TF_VAR_access_emails"]) == expected, label
         assert not any(value.encode() in data for value in [raw, *expected] for data in snapshot(root).values()), label
     # Empty lists, empty entries (a stray comma, a blank line, a trailing newline), invalid addresses and duplicates
@@ -720,10 +555,10 @@ def test_emails() -> None:
                 raise AssertionError("an invited email stored in Git was accepted")
 
 
-# What every run takes first: the fleet token root's init and output. After the versa root's init: its state read, the
-# saved plan and that plan read back.
+# What every run takes first: the fleet token root's init and output. After the versa root's init: the saved plan and
+# that plan read back.
 TOOK = ["init", "output"]
-PLANNED = ["show", "plan", "show"]
+PLANNED = ["plan", "show"]
 
 
 def test_red() -> None:
@@ -748,9 +583,8 @@ def test_red() -> None:
         ({}, Children(), Backend((500, b""), skip=1), "backend", [*TOOK, "ls-remote", "commit-tree", "push"]),
         ({}, Children(ref=0, fail="init", nth=2), Backend(), "init", [*TOOK, "ls-remote", "init"]),
         # A held lock (or any apply failure) refuses; nothing is unlocked or retried.
-        ({}, Children(ref=0, fail="show"), Backend(), "state", [*TOOK, "ls-remote", "init", "show"]),
-        ({}, Children(ref=0, plan_exit=1), Backend(), "plan", [*TOOK, "ls-remote", "init", "show", "plan"]),
-        ({}, Children(ref=0, fail="show", nth=2), Backend(), "show", [*TOOK, "ls-remote", "init", "show", "plan", "show"]),
+        ({}, Children(ref=0, plan_exit=1), Backend(), "plan", [*TOOK, "ls-remote", "init", "plan"]),
+        ({}, Children(ref=0, fail="show"), Backend(), "show", [*TOOK, "ls-remote", "init", "plan", "show"]),
         ({}, Children(ref=0, fail="apply"), Backend(), "apply", [*TOOK, "ls-remote", "init", *PLANNED, "apply"]),
         ({}, Children(ref=0, output=b'{"tunnel_token":"x"}'), Backend(), "output",
          [*TOOK, "ls-remote", "init", *PLANNED, "apply", "output"]),
@@ -1251,6 +1085,26 @@ def test_tofu_reason() -> None:
                     raise AssertionError(f"a refused {step} was accepted")
             assert (progress["stage"], progress["reason"]) == (step, word), (plan, step, progress)
             assert "input" not in progress and backend.stopped, progress
+    # An unknown failure that ends in one of the known error summaries (with or without the diagnostic box) is named by
+    # it; the attribute, the value and any other summary never leave.
+    secret = secrets.token_hex(16)
+    for stderr, word in (
+            ("│ Error: Provider produced invalid object\n│\n│ .service_token_id: was null, but now "
+             f'cty.StringVal("{secret}").\n'.encode(), "diagnostic_invalid_object"),
+            (f"Error: failed to find exactly one result\n\n  with data.x.muse,\n2 found {secret}\n".encode(),
+             "diagnostic_not_one"),
+            (f"Error: Provider produced invalid object {secret}\n".encode(), "unknown")):
+        root, backend = retained_root(), Backend()
+        children = Children(ref=0, fail="plan", nth=1, stderr=stderr, plan_exit=1)
+        progress = {}
+        with fixtures.environment(VALUES):
+            try:
+                jev.versa_root(root, runner=children, spawn=backend.spawn, local_get=backend.get,
+                               sleep=lambda _: None, api=FleetApi(), progress=progress, plan=True)
+            except jev.EnvsError:
+                pass
+        assert (progress["stage"], progress["reason"]) == ("plan", word), progress
+        assert secret not in json.dumps(progress) and "service_token_id" not in json.dumps(progress), progress
 
 
 
@@ -1273,11 +1127,11 @@ def test_main() -> None:
             assert (code, out.getvalue(), err.getvalue()) == (1, "", expected), (code, err.getvalue(), expected)
             assert not raw or raw not in err.getvalue()
     note.unlink()
-    # A plan receipt the adopt refuses is printed whole and the run is red: the addresses are read from it.
+    # A plan receipt that refuses is printed whole and the run is red: the addresses are read from it.
     original = jev.versa_root
     for status, code in (("RED", 1), ("PASS", 0)):
         receipt = {"kind": "envs.versaRootPlan.v1", "status": status, "writes": "NONE", "changes": [],
-                   "adopt": {"imports": 0, "refused": ["a.b"] if status == "RED" else []}}
+                   "refused": ["a.b"] if status == "RED" else []}
         jev.versa_root = lambda root, progress, plan, receipt=receipt: receipt
         try:
             out, err = io.StringIO(), io.StringIO()
@@ -1286,7 +1140,7 @@ def test_main() -> None:
         finally:
             jev.versa_root = original
         assert (actual, json.loads(out.getvalue())) == (code, receipt), (actual, out.getvalue())
-        assert err.getvalue() == ("VERSA_ROOT_PLAN=RED: refused at adopt\n" if code else ""), err.getvalue()
+        assert err.getvalue() == ("VERSA_ROOT_PLAN=RED: refused\n" if code else ""), err.getvalue()
 
 
 class GitServer(http.server.BaseHTTPRequestHandler):
@@ -1371,16 +1225,10 @@ def real_versa_root(tools: dict[str, str], work: Path, home: Path) -> None:
         **closed, "HOME": str(home), "TF_IN_AUTOMATION": "1", "TF_INPUT": "0",
         "TF_ENCRYPTION": jev.encryption_config(jev.ROOT_KEY_NAME, secrets.token_hex(32)),
         "CLOUDFLARE_API_TOKEN": "cf-" + secrets.token_urlsafe(30), "TF_VAR_account_id": secrets.token_hex(16),
-        "TF_VAR_zone_id": secrets.token_hex(16), "TF_VAR_service_token_duration": "8760h"})
+        "TF_VAR_zone_id": secrets.token_hex(16), "TF_VAR_service_token_duration": "8760h",
+        "TF_VAR_muse_token_id": secrets.token_hex(16), "TF_VAR_dots_token_id": secrets.token_hex(16)})
     jev.tofu(tools, root, env, jev.default_runner, "init", "-input=false", "-no-color")
     jev.tofu(tools, root, env, jev.default_runner, "validate", "-no-color")
-    # The adopt's import blocks, as the entry writes them, are blocks this tofu reads against this root: every `to` is
-    # an address the root declares. They are removed before the closed plans, which could not import offline.
-    coordinates = {"account": env["TF_VAR_account_id"], "zone": env["TF_VAR_zone_id"]}
-    found = {row[0]: secrets.token_hex(16) for row in jev.VERSA_ADOPT}
-    (root / jev.VERSA_IMPORTS_FILE).write_text(jev.versa_adopt_imports(found, {}, coordinates, {}), encoding="utf-8")
-    jev.tofu(tools, root, env, jev.default_runner, "validate", "-no-color")
-    (root / jev.VERSA_IMPORTS_FILE).unlink()
     lock = (root / ".terraform.lock.hcl").read_text(encoding="utf-8")
     assert 'provider "registry.opentofu.org/cloudflare/cloudflare" {\n  version     = "5.21.1"' in lock, "provider is not 5.21.1"
     for label, (_, expected) in LISTS.items():
@@ -1392,6 +1240,12 @@ def real_versa_root(tools: dict[str, str], work: Path, home: Path) -> None:
         http, = [change["change"] for change in shown["resource_changes"]
                  if change["address"] == "cloudflare_zero_trust_access_policy.http"]
         assert http["actions"] == ["create"] and http["after"]["decision"] == "allow", label
+        # The Dots VM's policy: non_identity, exactly its one service token.
+        dots, = [change["change"] for change in shown["resource_changes"]
+                 if change["address"] == "cloudflare_zero_trust_access_policy.dots"]
+        assert dots["actions"] == ["create"] and dots["after"]["decision"] == "non_identity", label
+        assert [kind for rule in dots["after"]["include"] for kind, value in rule.items() if value is not None] == [
+            "service_token"], label
         # The provider schema lists every rule kind and keeps include as a set: exactly the email kind is set, one rule
         # per listed address (order is the provider's own).
         include = http["after"]["include"]
@@ -1575,7 +1429,7 @@ def main() -> None:
         jev.validate_contracts(ROOT)
         test_apply()
         test_plan()
-        test_adopt()
+        test_actions()
         test_emails()
         test_red()
         test_contract()
