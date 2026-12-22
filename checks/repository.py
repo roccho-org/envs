@@ -350,8 +350,10 @@ CIPHERTEXTS = {
     "ciphertexts/dev-command-code-api.versapro-own-oci.sops.yaml",
     "ciphertexts/dev-opendesign.versa-pi-w.sops.yaml",
     "ciphertexts/dev-commandcode.versa-pi-w.sops.yaml",
+    "ciphertexts/dev-fireworks.versa-pi-w.sops.yaml",
     "ciphertexts/dev-opendesign.rent-sandbox.sops.yaml",
     "ciphertexts/dev-commandcode.rent-sandbox.sops.yaml",
+    "ciphertexts/dev-fireworks.rent-sandbox.sops.yaml",
 }
 # The real SOPS roundtrip runs the locked sops with a check-only age that never enters the effect toolchain; the
 # closure tofu joins it so a real root output reaches the production sealing path.
@@ -726,7 +728,8 @@ def author_target_inputs(adapter, contracts: dict[str, dict[str, dict[str, Any]]
     # Each author target's Environment inputs as the adapter reads them, in (namespace, name) form.
     result = {}
     for target in adapter.AUTHOR_TARGETS:
-        plane_id = (adapter.CC_PI_W_PLANE if target in adapter.CC_PI_W_CIPHERTEXTS
+        plane_id = (adapter.FIREWORKS_PLANE if target in adapter.FIREWORKS_CIPHERTEXTS
+                    else adapter.CC_PI_W_PLANE if target in adapter.CC_PI_W_CIPHERTEXTS
                     else adapter.OPENDESIGN_PLANE if target in adapter.OPENDESIGN_CIPHERTEXTS
                     else adapter.COMMAND_CODE_PLANE if target in adapter.COMMAND_CODE_CIPHERTEXTS
                     else adapter.TYPELLM_PLANE if target in adapter.TYPELLM_CIPHERTEXTS

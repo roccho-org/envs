@@ -553,6 +553,17 @@ dev-authoring/COMMAND_CODE_API_KEY + dev-authoring/RENT_SANDBOX_AGENTS_AGE_RECIP
 Both targets are exactly `{"repository":"roccho-dev/resources","host":"rent-sandbox","kind":"pi_auth_command"}`.
 Each ciphertext holds its one source field and SOPS metadata for the one recipient; no other recipient is a
 fallback, and declared is not usable until the ciphertext is authored and accepted at an exact envs revision.
+## Fireworks Nexus for agents
+
+Select one target per authoring run. Both use `dev-authoring/FIREWORKS_API_KEY`.
+
+| Target | Recipient variable in dev-authoring | Handoff |
+| --- | --- | --- |
+| fireworks.versa-pi-w | VERSA_PI_W_AGE_RECIPIENT | ciphertexts/dev-fireworks.versa-pi-w.sops.yaml |
+| fireworks.rent-sandbox | RENT_SANDBOX_AGENTS_AGE_RECIPIENT | ciphertexts/dev-fireworks.rent-sandbox.sops.yaml |
+
+Each target receives only its own ciphertext. Pin the accepted envs revision on each consumer before enabling the seat.
+
 ## Dev OpenCode Go pi pair authoring
 
 `opencode-go.versa-pi-w` and `opencode-go.versa-pi-r` are the same Go source capability for a pi pair's two

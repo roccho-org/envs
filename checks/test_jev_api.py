@@ -529,6 +529,8 @@ def test_targets_are_separate() -> None:
         jev.CC_PI_W_BINDING: [jev.CC_PI_W_KEY, jev.CC_PI_W_RECIPIENT],
         jev.OPENDESIGN_SANDBOX_BINDING: [jev.OPENDESIGN_KEY, jev.RENT_SANDBOX_GO_RECIPIENT],
         jev.CC_SANDBOX_BINDING: [jev.CC_PI_W_KEY, jev.RENT_SANDBOX_GO_RECIPIENT],
+        "fireworks.versa-pi-w": ["FIREWORKS_API_KEY", jev.PI_W_GO_RECIPIENT],
+        "fireworks.rent-sandbox": ["FIREWORKS_API_KEY", jev.RENT_SANDBOX_GO_RECIPIENT],
     }
     try:
         jev.authoring_inputs(contracts, "rent-tunnel")
@@ -1166,6 +1168,14 @@ def real_oci_roundtrip(sops_bin: str, keygen_bin: str) -> None:
             encoding="utf-8")
         type_rejected = decrypt(type_tampered, key)
         assert type_rejected.returncode != 0 and TYPELLM_KEY.encode() not in type_rejected.stdout + type_rejected.stderr
+        for own, public, wrong in ((key, recipient, other_key), (other_key, other, key)):
+            payload = jev.encrypt_oci_key(OCI_KEY, public, tools, runner, key=jev.FIREWORKS_KEY)
+            cipher = work / "fireworks.sops.yaml"
+            cipher.write_bytes(payload)
+            opened = decrypt(cipher, own)
+            assert opened.returncode == 0 and json.loads(opened.stdout) == {"FIREWORKS_API_KEY": OCI_KEY}
+            assert decrypt(cipher, wrong).returncode != 0
+        print("real Nexus dummy SOPS roundtrip: PASS (two independent recipients)")
         print("real TypeLLM dummy SOPS roundtrip: PASS (single target recipient; wrong identity/tamper RED)")
         print("real Go dummy SOPS roundtrip: PASS (single target recipient; wrong identity/tamper RED)")
         print(f"real OCI SOPS roundtrip: PASS (sops={sops_path}, age-keygen={keygen})")
