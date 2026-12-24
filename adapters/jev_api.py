@@ -737,7 +737,7 @@ def expected_root_boundary() -> dict[str, Any]:
 
 
 def expected_windows_consumer(source: str) -> dict[str, Any]:
-    # The exact resources source whose published Windows Release (windows-<source>) the placement gate binds.
+    # The exact resources source whose published Windows Release (windows-<source>) holds the client slot's writer.
     return {
         "id": WINDOWS_CONSUMER,
         "kind": "envs.providerConsumerBoundary.v1",

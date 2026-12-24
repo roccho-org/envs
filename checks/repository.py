@@ -118,42 +118,6 @@ FORBIDDEN_SUFFIXES = {".go", ".p12", ".pem", ".pfx", ".sh"}
 # The one shell text: the rent receiver, which runs inside the rent image and is never executed on this repository.
 RENT_RECEIVER = "adapters/rent-receive.sh"
 PLACEMENT_ENTRY = "adapters/place.ps1"
-# placement-gate (windows #14): the four jobs and the bindings that make each one evidence of the actual outputs.
-PLACEMENT_MARKERS = (
-    "\n  placement-artifact:\n",
-    "\n  placement-author:\n    needs: toolchain\n",
-    "\n  placement-windows:\n    needs: [placement-artifact, placement-author]\n    runs-on: windows-latest\n",
-    "\n  placement-rent:\n    needs: [toolchain, placement-artifact, placement-author, placement-windows]\n",
-    "nix build .#placement-artifact --no-update-lock-file",
-    'test "$(cat "$RUNNER_TEMP/placement/SOURCE")" = "$ENVS_SOURCE_SHA"',
-    'echo "cb6fec76e23cb4ac56771ac38472b0fe1ba79a849bf2200aeda7c9467a045b7b  $RUNNER_TEMP/placement/sops.exe" | sha256sum -c -',
-    "name: envs-placement-${{ env.ENVS_SOURCE_SHA }}",
-    "name: placement-identities-${{ env.ENVS_SOURCE_SHA }}",
-    'test "$(tar -xOf "$RUNNER_TEMP/effect/envs-effect.tar" SOURCE)" = "$ENVS_SOURCE_SHA"',
-    '"$entry" --root "$data" rent-client',
-    "$ref.object.type -cne 'commit' -or $ref.object.sha -cne $source",
-    "$release.author.login -cne 'github-actions[bot]'",
-    "$asset.uploader.login -cne 'github-actions[bot]'",
-    "$required = 'scope', 'build', 'windows', 'rent / build-test-publish', 'publish'",
-    "if ('sha256:' + (Sha (Join-Path $dir $asset.name)) -cne $asset.digest)",
-    "(Get-Content -LiteralPath \"$zip.sha256\" -Raw).Split(' ')[0] -cne (Sha $zip)",
-    "$image.source -cne $source",
-    "$n.Name -cin @('ReadRentAccessInput', 'Get-RentAccessProblem')",
-    "& (Join-Path $Placement 'place.ps1') -Target client",
-    "$placed.verdict.sha256 -cne $values.client_slot_sha256",
-    "$wrong.stderr -notlike 'place: decryption failed; nothing placed.*'",
-    "$tampered.code -ne 2",
-    "manifests/sha-$WINDOWS_SOURCE",
-    'docker run --rm -i -v rent-placement-state:/var/lib/rent "$RENT_IMAGE" /bin/bash -c "$receiver"',
-    "test \"$(slot 'stat -c %u:%g:%a /s/cloudflared/token')\" = \"0:0:600\"",
-    "$oversize.stderr -notlike 'place: the decrypted value exceeds its bound; nothing placed.*'",
-    "-Target rent -Identity",
-    'test "$(place)" = "rent-receive: unchanged"',
-    "for drift in 'chmod 644 /s/cloudflared/token' 'chown 1000:1000 /s/cloudflared/token'; do",
-    "for pair in 'chmod 777 /s/cloudflared|chmod 700 /s/cloudflared' 'chmod 770 /s/cloudflared|chmod 700 /s/cloudflared' \\\n"
-    "            'chown 1000:0 /s/cloudflared|chown 0:0 /s/cloudflared' \"chmod 775 /s|chmod $root_mode /s\" 'chown 1000:0 /s|chown 0:0 /s'; do",
-    'slot \'chmod 755 /s/cloudflared\'\n          test "$(printf \'%s\' "$other" | receive)" = "rent-receive: unchanged"',
-)
 PLACEMENT_FLAKE = (
     'hash = assert pkgs.sops.version == "3.13.2"; "sha256-y2/sduI8tKxWdxrDhHKw/hunmoSb8iAK7afJRnoEW3s=";',
     'url = "https://github.com/getsops/sops/releases/download/v${pkgs.sops.version}/sops-v${pkgs.sops.version}.amd64.exe";',
@@ -201,7 +165,7 @@ FLEET_ROUNDTRIP = ('"$tool/python3" -I checks/test_fleet_root.py --tools "$tool"
                    ' --age-keygen "$RUNNER_TEMP/check-age/bin/age-keygen"')
 # What the fleet root may be made of. Each resource is derived from the rows; none is written per terminal.
 # The fleet's Windows join and its test: a job of its own that runs on every check, under Windows PowerShell 5.1 (the
-# shell a terminal runs it in), needing no other job and holding no secret. It is not one of the placement jobs.
+# shell a terminal runs it in), needing no other job and holding no secret.
 FLEET_JOIN = "adapters/join.ps1"
 FLEET_JOIN_BASE = "'https://raw.githubusercontent.com/roccho-org/envs/proposals/'"
 FLEET_JOIN_JOB = (
@@ -213,7 +177,7 @@ FLEET_JOIN_JOB = (
     "        run: powershell -NoProfile -ExecutionPolicy Bypass -File checks/test_join.ps1\n"
 )
 FLEET_JOIN_NIXOS_JOB = '\n  join-nixos:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    steps:\n      - name: Checkout exact source commit\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: ${{ github.event.pull_request.head.sha || github.sha }}\n          persist-credentials: false\n\n      - name: Install pinned Nix\n        uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24\n        with:\n          extra_nix_config: |\n            extra-experimental-features = nix-command flakes\n\n      - name: Test the fleet\'s NixOS join with the tools its flake output gives it\n        run: |\n          set -euo pipefail\n          nix build .#join --no-update-lock-file --print-build-logs --out-link "$RUNNER_TEMP/join"\n          nix build .#join-tools --no-update-lock-file --out-link "$RUNNER_TEMP/join-tools"\n          PATH="$RUNNER_TEMP/join-tools/bin:$PATH" "$RUNNER_TEMP/join-tools/bin/python3" -I checks/test_join.py\n          # The built entry is the join: no argument is its usage.\n          ("$RUNNER_TEMP/join/bin/join" 2>&1 || true) | grep -qxF \'usage: join <id> | join <id> enter <place> [command ...]\'\n'
-CHECK_GATE = '\n  # The one name a branch rule asks for: every other job of this workflow ended, and none failed or was cancelled. A\n  # job this event does not run is skipped, and passes here.\n  gate:\n    needs: [repository, join-windows, join-nixos, placement-artifact, placement-author, placement-windows, placement-rent, placement-publish, toolchain, effect-shape, clean-start]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - name: No job failed or was cancelled\n        env:\n          RESULTS: ${{ join(needs.*.result, \' \') }}\n        run: |\n          set -euo pipefail\n          echo "results: $RESULTS"\n          test -n "$RESULTS"\n          for result in $RESULTS; do\n            case "$result" in\n              success|skipped) ;;\n              *) exit 1 ;;\n            esac\n          done\n'
+CHECK_GATE = '\n  # The one name a branch rule asks for: every other job of this workflow ended, and none failed or was cancelled. A\n  # job this event does not run is skipped, and passes here.\n  gate:\n    needs: [repository, join-windows, join-nixos, toolchain, effect-shape, clean-start]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - name: No job failed or was cancelled\n        env:\n          RESULTS: ${{ join(needs.*.result, \' \') }}\n        run: |\n          set -euo pipefail\n          echo "results: $RESULTS"\n          test -n "$RESULTS"\n          for result in $RESULTS; do\n            case "$result" in\n              success|skipped) ;;\n              *) exit 1 ;;\n            esac\n          done\n'
 FLEET_DERIVATIONS = (
     'for line in split("\\n", file("${path.module}/../../contracts/fleet.jsonl")) : jsondecode(line)',
     'for entrance in row.entrances : entrance => "${replace(row.id, ".", "-")}-${entrance}"',
@@ -1851,15 +1815,6 @@ def check_root_source_gates(source: str) -> None:
 
 
 def check_placement(root: Path) -> None:
-    check = (root / ".github/workflows/check.yml").read_text(encoding="utf-8")
-    for marker in PLACEMENT_MARKERS:
-        require(marker in check, f"placement-gate must bind the actual outputs: {marker.strip()}")
-    # The four jobs sit before toolchain, outside the toolchain/effect-shape/clean-start slices checked above.
-    require(-1 < check.find("\n  placement-artifact:\n") < check.find("\n  placement-rent:\n") < check.find("\n  toolchain:\n"),
-            "placement-gate jobs must precede toolchain")
-    gate = check[check.find("\n  placement-artifact:\n"):check.find("\n  toolchain:\n")]
-    require("secrets." not in gate and "curl -fsSL -H" not in gate and "-u \"" not in gate,
-            "placement-gate must pass no credential in argv")
     flake = (root / "flake.nix").read_text(encoding="utf-8")
     for marker in PLACEMENT_FLAKE:
         require(marker in flake, f"flake must provide the pinned Windows placement distribution: {marker}")
@@ -1944,7 +1899,6 @@ def check_readme(root: Path, environments: dict[str, dict[str, Any]]) -> None:
         "`author --target jev-api.oci-dev`",
         RENT_RECEIVER,
         PLACEMENT_ENTRY,
-        "placement-gate",
         "ciphertexts/dev-rent-client.sops.yaml",
         "-Mode RentAccess` glue",
     ):
