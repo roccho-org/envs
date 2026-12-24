@@ -341,6 +341,7 @@ stateDiagram-v2
 | `dev-authoring/TYPELLM_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/COMMAND_CODE_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/OPENDESIGN_API_KEY` | secret | opaque | one_shot_ingress |
+| `dev-authoring/RECORD_COPY_CONF` | secret | opaque | one_shot_ingress |
 | `dev-authoring/SOPS_AGE_RECIPIENTS` | variable | age_recipient_list | persistent |
 | `dev-authoring/OCI_DEV_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-authoring/VERSAPRO_OWN_OCI_AGE_RECIPIENT` | variable | age_recipient | persistent |
@@ -672,6 +673,25 @@ The selected literal workflow step receives only those two inputs. The envelope
 contains exactly `COMMAND_CODE_API_KEY` plus SOPS metadata for one recipient. The
 closed consumer target is
 `{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
+Authoring records target application and application runtime as `NOT_RUN`.
+
+## Record copy (versa) authoring (roccho-dev/mono#998)
+
+`record-copy.versa-pi-w` opens versa's daily copy of the agents base's record to Google Drive. The copy runs as
+versa's uid `pi`, so it uses the pi pair's existing w recipient; it is not a seat.
+
+```text
+dev-authoring/RECORD_COPY_CONF + dev-authoring/VERSA_PI_W_AGE_RECIPIENT
+→ author-dev-jev-api, `author --target record-copy.versa-pi-w`
+→ ciphertexts/dev-record-copy.versa-pi-w.sops.yaml
+→ ciphertext-only PR → accepted exact proposals revision
+```
+
+`RECORD_COPY_CONF` is the base64 text of one file: its first line is the restic password and the rest is `rclone.conf`.
+Register it as one line without wrapping (`base64 -w0`), at most 4096 characters (a 3072-byte file): the resolver
+refuses a wrapped or longer value, and authoring does not check either.
+
+The closed consumer target is `{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
 Authoring records target application and application runtime as `NOT_RUN`.
 
 ## Jev VersaPro own OCI authoring
