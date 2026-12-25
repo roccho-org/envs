@@ -351,6 +351,9 @@ RECORD_COPY_CONFIG = Path("providers/dev-record-copy/main.tf")
 RECORD_COPY_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-record-copy.json",
                              "lock_ref": "refs/heads/locks/state/dev-record-copy.json"}
 RECORD_COPY_ROOT_KEY = "kc"
+RECORD_COPY_MAKER = "cloudflare_api_token.bucket"
+# How long a token just made may take before Cloudflare lets it in: tries, five seconds apart.
+RECORD_COPY_KEY_TRIES = 12
 RECORD_COPY_BINDING = "record-copy.versa-pi-w"
 RECORD_COPY_CIPHERTEXT = Path("ciphertexts/dev-record-copy.versa-pi-w.sops.yaml")
 OCI_CIPHERTEXTS = {**JEV_CIPHERTEXTS, **GO_CIPHERTEXTS, **TYPELLM_CIPHERTEXTS, **COMMAND_CODE_CIPHERTEXTS, **OPENDESIGN_CIPHERTEXTS, **CC_PI_W_CIPHERTEXTS, **FIREWORKS_CIPHERTEXTS}
@@ -3130,7 +3133,7 @@ def fleet_token(root: Path = ROOT, *, api: Api | None = None, runner: Runner = d
             "state_ref": FLEET_TOKEN_STATE_BACKEND["ref"]}
 
 
-def record_copy(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
+def record_copy(root: Path = ROOT, *, api: Api | None = None, runner: Runner = default_runner, spawn: Spawn = default_spawn,
                 local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
                 progress: dict[str, str] | None = None) -> dict[str, Any]:
     """Applies the record copy's root and seals what versa needs to reach its bucket and to open its copies.
@@ -3138,7 +3141,7 @@ def record_copy(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Sp
     Run by the issuing dispatch alone, as the read's token is: every input is refused at `gate`, before anything is
     issued. The envelope holds one field, the base64 of three lines: the password, the S3 access key id (the objects
     token's id) and the S3 secret (the SHA-256 of its value, Cloudflare's own derivation). A second run changes nothing
-    on Cloudflare and seals the same three lines again.
+    on Cloudflare and seals the same three lines again. A key Cloudflare refuses is never sealed.
     """
     progress = {} if progress is None else progress
     progress["stage"] = "contracts"
@@ -3167,6 +3170,10 @@ def record_copy(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Sp
     try:
         progress["stage"] = "init"
         tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=true", *root_backend_config(url))
+        # The bucket is read with the token that makes it, so that one is there first: a run after its deletion too.
+        progress["stage"] = "maker"
+        tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true",
+             f"-target={RECORD_COPY_MAKER}")
         progress["stage"] = "apply"
         tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true")
         progress["stage"] = "output"
@@ -3177,10 +3184,23 @@ def record_copy(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Sp
              "-detailed-exitcode")
     finally:
         stop(process)
-    progress["stage"] = "seal"
     require(isinstance(issued["id"], str) and CLOUDFLARE_TOKEN_ID.fullmatch(issued["id"]) is not None
             and isinstance(issued["token"], str) and BEARER.fullmatch(issued["token"]) is not None,
             "root output has no valid objects token")
+    # The API shows a value once, so a token rolled by hand keeps its id and its policies while the state holds a dead
+    # value: only the value itself answers whether it is still the key.
+    progress["stage"] = "key"
+    for attempt in range(RECORD_COPY_KEY_TRIES):
+        if attempt:
+            sleep(5)
+        status, reply = (default_api if api is None else api)("GET", "/user/tokens/verify", issued["token"], None)
+        held = reply.get("result") if isinstance(reply, dict) else None
+        if status == 200 and isinstance(held, dict) and (held.get("id"), held.get("status")) == (issued["id"], "active"):
+            break
+    else:
+        progress["reason"] = "refused"
+        raise EnvsError("Cloudflare refuses the value the state holds for the objects token")
+    progress["stage"] = "seal"
     secret = hashlib.sha256(issued["token"].encode()).hexdigest()
     reject_live_values(root, "record copy token", [issued["token"], secret])
     lines = f"{inputs[RECORD_COPY_PASSWORD]}\n{issued['id']}\n{secret}\n"

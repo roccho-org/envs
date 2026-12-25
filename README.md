@@ -688,8 +688,9 @@ dev-projection/CLOUDFLARE_TOKEN_ISSUER + VERSA_STATE_PASSPHRASE + RECORD_COPY_PA
 → ciphertexts/dev-record-copy.versa-pi-w.sops.yaml on a handoff branch → its PR → accepted exact proposals revision
 ```
 
-The root makes the bucket `versa-record-copy` and a token that reads, writes and lists that bucket's objects and nothing
-else. The issuer can only make tokens, so the root also makes the token that makes the bucket: R2 has that permission for
+The root makes the bucket `versa-record-copy` and a token that reads, writes, lists and deletes that bucket's objects and
+reaches nothing else. It has to delete, because old copies are forgotten; so whoever acts as versa's `pi` can also erase
+every copy. The issuer can only make tokens, so the root also makes the token that makes the bucket: R2 has that permission for
 a whole account only, so this one stays in the root's encrypted state and is given to nobody. No apply removes or
 replaces the bucket (`prevent_destroy`).
 
@@ -700,8 +701,21 @@ key id (the token's id) and the S3 secret (the SHA-256 of its value). The S3 end
 `RECORD_COPY_PASSWORD` is the User's own, 16 to 200 printable characters without a space. The User also keeps it outside
 versa and GitHub: without it nobody opens the copies, and another one does not open what is already there. A missing or
 misshapen input stops the run at `gate`, before anything is made. A second run changes nothing on Cloudflare and seals the
-same values again. To change the key, delete the token `versa-record-copy` in Cloudflare and dispatch again: the root
-makes a new one and the envelope holds it.
+same values again.
+
+To change or repair a key, delete its token in Cloudflare (`versa-record-copy`, or `versa-record-copy-bucket` for the one
+that makes the bucket) and dispatch again: the root makes a new one, and the envelope holds the first. Do not roll or
+disable one: Cloudflare then refuses the value the state holds, and the run stops (`RECORD_COPY=RED: envs at key: refused`
+for the first, RED at `apply` for the other) until the token is deleted. If the root's state is lost while the bucket is
+there, the run stops at `apply`, for the name is taken: add this block to the root for one dispatch, and delete the two
+tokens of the lost state by hand.
+
+```hcl
+import {
+  to = cloudflare_r2_bucket.record_copy
+  id = "${var.account_id}/versa-record-copy/default"
+}
+```
 
 The closed consumer target is `{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
 

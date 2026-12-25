@@ -17,6 +17,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1316,6 +1318,9 @@ class Cloudflare(http.server.BaseHTTPRequestHandler):
         bearer, path = self.headers.get("Authorization", "").removeprefix("Bearer "), self.path.split("?")[0]
         if self.command != "GET":
             self.writes.append((self.command, path.split("/")[1], body.get("name")))
+        if path == "/user/tokens/verify":
+            held = next((token for token in self.tokens.values() if token["value"] == bearer), None)
+            return self.answer(200, {"id": held["id"], "status": held["status"]}) if held else self.answer(401, None)
         if path == "/user/tokens/permission_groups" and bearer == self.issuer:
             return self.answer(200, self.groups)
         if path.startswith("/user/tokens") and bearer == self.issuer:
@@ -1327,6 +1332,8 @@ class Cloudflare(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {key: item for key, item in held.items() if key != "value"}) if held else self.answer(404, None)
         if "/r2/buckets" in path and any(token["value"] == bearer and token["policies"][0]["permission_groups"][0]["id"] == "1" * 32
                                          for token in self.tokens.values()):
+            if self.command == "POST" and body["name"] in self.buckets:
+                return self.answer(409, None)
             if self.command == "POST":
                 self.buckets[body["name"]] = {"name": body["name"], "location": body["locationHint"].upper(),
                                               "storage_class": body["storageClass"], "creation_date": "2026-01-01T00:00:00Z"}
@@ -1340,7 +1347,7 @@ class Cloudflare(http.server.BaseHTTPRequestHandler):
 def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[str, str], bare: Path) -> None:
     # The whole entry with the closure's own tofu, provider, state backend, git and sops against the loopback API: one
     # bucket, two tokens, and an envelope that only versa's identity opens. A second run makes nothing; a token deleted
-    # on Cloudflare is made anew and sealed.
+    # on Cloudflare is made anew; a key that was rolled there is never sealed; and a lost state takes its bucket back.
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Cloudflare)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     address = f"http://127.0.0.1:{server.server_address[1]}"
@@ -1355,10 +1362,37 @@ def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[
     def runner(argv, input_data, env):
         return jev.default_runner(argv, input_data, {**env, "CLOUDFLARE_BASE_URL": address} if argv[0] == tools["tofu"] else env)
 
+    waits: list[float] = []
+
+    def api(method: str, path: str, token: str, body: object) -> tuple[int, object]:
+        request = urllib.request.Request(address + path, method=method, headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(request) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def refused() -> dict[str, str]:
+        progress: dict[str, str] = {}
+        before = (root / jev.RECORD_COPY_CIPHERTEXT).read_bytes()
+        with fixtures.environment(values):
+            try:
+                jev.record_copy(root, api=api, runner=runner, sleep=pause, progress=progress)
+            except jev.EnvsError:
+                assert (root / jev.RECORD_COPY_CIPHERTEXT).read_bytes() == before, "a refused run wrote the envelope"
+                return progress
+        raise AssertionError("the run was not refused")
+
+    def pause(seconds: float) -> None:
+        # The state backend's start waits by the same clock in short steps; the key's own waits are the five seconds.
+        waits.append(seconds)
+        time.sleep(0 if seconds == 5 else seconds)
+
     def issue() -> list[str]:
         progress: dict[str, str] = {}
         with fixtures.environment(values):
-            assert jev.record_copy(root, runner=runner, progress=progress)["status"] == "PASS" and progress["stage"] == "done"
+            result = jev.record_copy(root, api=api, runner=runner, sleep=pause, progress=progress)
+        assert result["status"] == "PASS" and progress == {"stage": "done"}, progress
         opened = run([tools["sops"], "--decrypt", "--input-type", "yaml", "--output-type", "json",
                       str(root / jev.RECORD_COPY_CIPHERTEXT)], {**base, "SOPS_AGE_KEY_FILE": str(identity)})
         fields = json.loads(opened.stdout)
@@ -1379,13 +1413,32 @@ def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[
         again = issue()
         assert again[0] == first[0] and again[1] != first[1] and again[2] != first[2], "a deleted token was not made anew"
         assert Cloudflare.writes[len(made):] == [("POST", "user", "versa-record-copy")], Cloudflare.writes
+        maker = next(token for token in Cloudflare.tokens.values() if token["name"] == "versa-record-copy-bucket")
+        del Cloudflare.tokens[maker["id"]]
+        made = list(Cloudflare.writes)
+        assert issue() == again and Cloudflare.writes[len(made):] == [("POST", "user", "versa-record-copy-bucket")], \
+            Cloudflare.writes[len(made):]
+        held = Cloudflare.tokens[again[1]]
+        value, held["value"] = held["value"], "cf-" + secrets.token_urlsafe(30)
+        waits.clear()
+        assert refused() == {"stage": "key", "reason": "refused"} and waits.count(5) == jev.RECORD_COPY_KEY_TRIES - 1, waits
+        held["value"] = value
         history = run([tools["git"], "--git-dir", str(bare), "log", "-p", "--all"], base).stdout
         assert not any(value.encode() in history for value in (first[0], first[2], *(token["value"] for token in Cloudflare.tokens.values())))
+        # The state is lost and the name is taken: refused until the README's import block, which takes the bucket back.
+        assert run([tools["git"], "--git-dir", str(bare), "update-ref", "-d", jev.RECORD_COPY_STATE_BACKEND["ref"]], base).returncode == 0
+        Cloudflare.tokens.clear()
+        bucket = dict(Cloudflare.buckets)
+        assert refused()["stage"] == "apply"
+        block = re.search(r"(?s)```hcl\n(import \{.*?\n\})\n```", (ROOT / "README.md").read_text(encoding="utf-8"))
+        with (root / jev.RECORD_COPY_CONFIG).open("a", encoding="utf-8") as config:
+            config.write("\n" + block[1] + "\n")
+        assert issue()[0] == first[0] and Cloudflare.buckets == bucket, "the bucket was not taken back as it was"
     finally:
         jev.toolchain = toolchain
         server.shutdown()
         identity.unlink()
-    print("real record copy root: one bucket, its objects' key, the envelope, a second run and a new key: PASS")
+    print("real record copy root: the bucket, its key, the envelope, a second run, a deleted, a rolled and a lost one: PASS")
 
 
 def real_zone_read_token(tools: dict[str, str], work: Path) -> None:
