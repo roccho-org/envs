@@ -342,6 +342,7 @@ stateDiagram-v2
 | `dev-authoring/COMMAND_CODE_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/OPENDESIGN_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/RECORD_COPY_CONF` | secret | opaque | one_shot_ingress |
+| `dev-authoring/OPENKODO_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/SOPS_AGE_RECIPIENTS` | variable | age_recipient_list | persistent |
 | `dev-authoring/OCI_DEV_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-authoring/VERSAPRO_OWN_OCI_AGE_RECIPIENT` | variable | age_recipient | persistent |
@@ -673,6 +674,20 @@ The selected literal workflow step receives only those two inputs. The envelope
 contains exactly `COMMAND_CODE_API_KEY` plus SOPS metadata for one recipient. The
 closed consumer target is
 `{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
+Authoring records target application and application runtime as `NOT_RUN`.
+
+## OpenKodo (versa) authoring
+
+`openkodo.versa-pi-w` is the key of one seat of versa's agents base. Only versa's w recipient opens it.
+
+```text
+dev-authoring/OPENKODO_API_KEY + dev-authoring/VERSA_PI_W_AGE_RECIPIENT
+→ author-dev-jev-api, `author --target openkodo.versa-pi-w`
+→ ciphertexts/dev-openkodo.versa-pi-w.sops.yaml
+→ ciphertext-only PR → accepted exact proposals revision
+```
+
+The closed consumer target is `{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
 Authoring records target application and application runtime as `NOT_RUN`.
 
 ## Record copy (versa) authoring (roccho-dev/mono#998)

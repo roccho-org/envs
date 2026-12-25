@@ -352,6 +352,7 @@ CIPHERTEXTS = {
     "ciphertexts/dev-commandcode.versa-pi-w.sops.yaml",
     "ciphertexts/dev-fireworks.versa-pi-w.sops.yaml",
     "ciphertexts/dev-record-copy.versa-pi-w.sops.yaml",
+    "ciphertexts/dev-openkodo.versa-pi-w.sops.yaml",
     "ciphertexts/dev-opendesign.rent-sandbox.sops.yaml",
     "ciphertexts/dev-commandcode.rent-sandbox.sops.yaml",
     "ciphertexts/dev-fireworks.rent-sandbox.sops.yaml",
@@ -730,6 +731,7 @@ def author_target_inputs(adapter, contracts: dict[str, dict[str, dict[str, Any]]
     result = {}
     for target in adapter.AUTHOR_TARGETS:
         plane_id = (adapter.RECORD_COPY_PLANE if target in adapter.RECORD_COPY_CIPHERTEXTS
+                    else adapter.OPENKODO_PLANE if target in adapter.OPENKODO_CIPHERTEXTS
                     else adapter.FIREWORKS_PLANE if target in adapter.FIREWORKS_CIPHERTEXTS
                     else adapter.CC_PI_W_PLANE if target in adapter.CC_PI_W_CIPHERTEXTS
                     else adapter.OPENDESIGN_PLANE if target in adapter.OPENDESIGN_CIPHERTEXTS
@@ -1920,6 +1922,8 @@ def check_readme(root: Path, environments: dict[str, dict[str, Any]]) -> None:
         "`author --target commandcode.versa-pi-w`",
         "ciphertexts/dev-record-copy.versa-pi-w.sops.yaml",
         "`author --target record-copy.versa-pi-w`",
+        "ciphertexts/dev-openkodo.versa-pi-w.sops.yaml",
+        "`author --target openkodo.versa-pi-w`",
         "ciphertexts/dev-opendesign.rent-sandbox.sops.yaml",
         "`author --target opendesign.rent-sandbox`",
         "ciphertexts/dev-commandcode.rent-sandbox.sops.yaml",
