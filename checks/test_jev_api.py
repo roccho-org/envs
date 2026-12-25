@@ -530,6 +530,7 @@ def test_targets_are_separate() -> None:
         jev.OPENDESIGN_SANDBOX_BINDING: [jev.OPENDESIGN_KEY, jev.RENT_SANDBOX_GO_RECIPIENT],
         jev.CC_SANDBOX_BINDING: [jev.CC_PI_W_KEY, jev.RENT_SANDBOX_GO_RECIPIENT],
         jev.RECORD_COPY_BINDING: ["RECORD_COPY_CONF", jev.PI_W_GO_RECIPIENT],
+        jev.OPENKODO_BINDING: ["OPENKODO_API_KEY", jev.PI_W_GO_RECIPIENT],
         "fireworks.versa-pi-w": ["FIREWORKS_API_KEY", jev.PI_W_GO_RECIPIENT],
         "fireworks.rent-sandbox": ["FIREWORKS_API_KEY", jev.RENT_SANDBOX_GO_RECIPIENT],
     }
@@ -754,7 +755,7 @@ def test_opendesign_binding_red() -> None:
 
 
 def test_cc_pi_w_binding_red() -> None:
-    # The Command Code and record copy capabilities are closed to the pi pair's w receiver and its recipient.
+    # The Command Code, record copy and OpenKodo capabilities are closed to the pi pair's w receiver and its recipient.
     mutations = [
         lambda row: row["target"].update({"host": "versa-pi-r"}),
         lambda row: row["target"].update({"repository": "roccho-dev/windows"}),
@@ -764,7 +765,7 @@ def test_cc_pi_w_binding_red() -> None:
         lambda row: row.update({"ciphertext": jev.OWN_GO_CIPHERTEXT.as_posix()}),
         lambda row: row["required_variables"][0].update({"name": jev.OCI_RECIPIENT}),
     ]
-    for binding, change in [(b, m) for b in (jev.CC_PI_W_BINDING, jev.RECORD_COPY_BINDING) for m in mutations]:
+    for binding, change in [(b, m) for b in (jev.CC_PI_W_BINDING, jev.RECORD_COPY_BINDING, jev.OPENKODO_BINDING) for m in mutations]:
         root = copy_root()
         try:
             path = root / jev.BINDINGS
