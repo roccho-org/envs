@@ -141,11 +141,12 @@ def envelope(recipients: tuple[str, ...] = (RECIPIENT,), keys: tuple[str, ...] =
 
 
 def fresh_root() -> Path:
-    # Both planes before their first handoff, whatever the checkout holds: the envelopes arrive with their handoffs, so a
+    # Every envelope of these entries before its first handoff, whatever the checkout holds: the envelopes arrive with their handoffs, so a
     # test that models "nothing sealed yet" removes them from its copy rather than assuming a branch without them.
     root = fixtures.copy_root()
     (root / jev.VERSA_CIPHERTEXT).unlink(missing_ok=True)
     (root / jev.ZONE_READ_CIPHERTEXT).unlink(missing_ok=True)
+    (root / jev.RECORD_COPY_CIPHERTEXT).unlink(missing_ok=True)
     jev.set_dev_active(root, False, (jev.VERSA_PLANE,))
     jev.validate_contracts(root)
     return root
@@ -1356,6 +1357,10 @@ def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[
     values = {**record_copy_values(), jev.PI_W_GO_RECIPIENT: run([keygen, "-y", str(identity)], base).stdout.decode().strip()}
     Cloudflare.issuer, account = values[jev.FLEET_TOKEN_ISSUER], values["CLOUDFLARE_ACCOUNT_ID"]
     root = fresh_root()
+    # The stand-in starts with no bucket, so its root starts without the README's import block, which a checkout holds for
+    # the one dispatch that takes a bucket back.
+    config = root / jev.RECORD_COPY_CONFIG
+    config.write_text(re.sub(r"(?ms)^import \{.*?^\}\n", "", config.read_text(encoding="utf-8")), encoding="utf-8")
     assert run([tools["git"], "init", "-q", str(root)], base).returncode == 0
     toolchain, jev.toolchain = jev.toolchain, lambda _: tools
 
@@ -1431,8 +1436,7 @@ def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[
         bucket = dict(Cloudflare.buckets)
         assert refused()["stage"] == "apply"
         block = re.search(r"(?s)```hcl\n(import \{.*?\n\})\n```", (ROOT / "README.md").read_text(encoding="utf-8"))
-        with (root / jev.RECORD_COPY_CONFIG).open("a", encoding="utf-8") as config:
-            config.write("\n" + block[1] + "\n")
+        config.write_text(config.read_text(encoding="utf-8") + "\n" + block[1] + "\n", encoding="utf-8")
         assert issue()[0] == first[0] and Cloudflare.buckets == bucket, "the bucket was not taken back as it was"
     finally:
         jev.toolchain = toolchain

@@ -707,8 +707,9 @@ To change or repair a key, delete its token in Cloudflare (`versa-record-copy`, 
 that makes the bucket) and dispatch again: the root makes a new one, and the envelope holds the first. Do not roll or
 disable one: Cloudflare then refuses the value the state holds, and the run stops (`RECORD_COPY=RED: envs at key: refused`
 for the first, RED at `apply` for the other) until the token is deleted. If the root's state is lost while the bucket is
-there, the run stops at `apply`, for the name is taken: add this block to the root for one dispatch, and delete the two
-tokens of the lost state by hand.
+there, the run stops at `apply`, for the name is taken. In Cloudflare, delete every `versa-record-copy-bucket` and rename
+`versa-record-copy` to `versa-record-copy-old` (versa goes on with it); add this block to the root for one dispatch, and
+take it out after. Delete the renamed token once versa runs with the new envelope.
 
 ```hcl
 import {
