@@ -356,7 +356,12 @@ RECORD_COPY_MAKER = "cloudflare_api_token.bucket"
 RECORD_COPY_KEY_TRIES = 12
 RECORD_COPY_BINDING = "record-copy.versa-pi-w"
 RECORD_COPY_CIPHERTEXT = Path("ciphertexts/dev-record-copy.versa-pi-w.sops.yaml")
-OCI_CIPHERTEXTS = {**JEV_CIPHERTEXTS, **GO_CIPHERTEXTS, **TYPELLM_CIPHERTEXTS, **COMMAND_CODE_CIPHERTEXTS, **OPENDESIGN_CIPHERTEXTS, **CC_PI_W_CIPHERTEXTS, **FIREWORKS_CIPHERTEXTS}
+# OpenKodo, a seat of versa's agents base alone.
+OPENKODO_KEY = "OPENKODO_API_KEY"
+OPENKODO_PLANE = "dev.openkodo-authoring"
+OPENKODO_BINDING = "openkodo.versa-pi-w"
+OPENKODO_CIPHERTEXTS = {OPENKODO_BINDING: Path("ciphertexts/dev-openkodo.versa-pi-w.sops.yaml")}
+OCI_CIPHERTEXTS = {**JEV_CIPHERTEXTS, **GO_CIPHERTEXTS, **TYPELLM_CIPHERTEXTS, **COMMAND_CODE_CIPHERTEXTS, **OPENDESIGN_CIPHERTEXTS, **CC_PI_W_CIPHERTEXTS, **FIREWORKS_CIPHERTEXTS, **OPENKODO_CIPHERTEXTS}
 # Every binding `author --target` can select; a dispatch names exactly one of them.
 AUTHOR_TARGETS = ("jev-api", *OCI_CIPHERTEXTS, "opencode-go.pi-worker")
 ORG_BINDING = "jev-api.github-actions"
@@ -639,6 +644,13 @@ def expected_bindings(jev_target: dict[str, Any] | None = None) -> dict[str, dic
             "required_variables": [{"name": PI_W_GO_RECIPIENT, "type": "age_recipient", "lifecycle": "persistent"}],
             "target": {"repository": "roccho-dev/resources", "host": "versa-pi-w", "kind": "pi_auth_command"},
         },
+        OPENKODO_BINDING: {
+            "id": OPENKODO_BINDING, "kind": "envs.authCapability.v1", "capability": "openkodo",
+            "ciphertext": OPENKODO_CIPHERTEXTS[OPENKODO_BINDING].as_posix(),
+            "source_key": OPENKODO_KEY, "github_environment": "dev-authoring",
+            "required_variables": [{"name": PI_W_GO_RECIPIENT, "type": "age_recipient", "lifecycle": "persistent"}],
+            "target": {"repository": "roccho-dev/resources", "host": "versa-pi-w", "kind": "pi_auth_command"},
+        },
         CC_PI_W_BINDING: {
             "id": CC_PI_W_BINDING,
             "kind": "envs.authCapability.v1",
@@ -893,6 +905,10 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             "required_variables": entries((PI_W_GO_RECIPIENT, "age_recipient", "persistent"),
                                           (RENT_SANDBOX_GO_RECIPIENT, "age_recipient", "persistent")),
         },
+        OPENKODO_PLANE: {
+            "required_secrets": entries((OPENKODO_KEY, "opaque", "one_shot_ingress")),
+            "required_variables": entries((PI_W_GO_RECIPIENT, "age_recipient", "persistent")),
+        },
         WORKER_GO_PLANE: {
             "required_secrets": entries(("SOPS_AGE_KEY", "age_identity", "persistent"),
                                         ("PI_CLOUDFLARE_API_TOKEN", "opaque", "persistent")),
@@ -1060,13 +1076,13 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     boundary = index(root / BOUNDARY)
 
     require(set(envs) == {
-        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, FIREWORKS_PLANE, CC_PI_W_PLANE, RECORD_COPY_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE, FLEET_TOKEN_PLANE, LINODE_READ_PLANE, INGRESS_READ_PLANE,
+        "dev.authoring", GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, FIREWORKS_PLANE, CC_PI_W_PLANE, RECORD_COPY_PLANE, OPENKODO_PLANE, WORKER_GO_PLANE, "dev.projection", "dev.runtime", RENT_PLANE, CLIENT_PLANE, ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE, FLEET_TOKEN_PLANE, LINODE_READ_PLANE, INGRESS_READ_PLANE,
         "stg.projection", "stg.runtime", "prd.projection", "prd.runtime",
         "voice-ui.dev", "voice-ui.stg", "voice-ui.prd",
     }, "environment set differs")
 
     require(envs["dev.authoring"]["github_environment"] == "dev-authoring", "dev authoring Environment differs")
-    for plane_id in (GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, FIREWORKS_PLANE, CC_PI_W_PLANE):
+    for plane_id in (GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, FIREWORKS_PLANE, CC_PI_W_PLANE, OPENKODO_PLANE):
         plane = envs[plane_id]
         require(plane["github_environment"] == "dev-authoring" and plane["owner"] == "envs"
                 and plane["source_kind"] == "ephemeral_ingress" and plane["target_kind"] == "public_sops"
@@ -1247,6 +1263,9 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
             validate_oci_ciphertext((root / path).read_bytes(), None, None, key=FIREWORKS_KEY)
     if (root / RECORD_COPY_CIPHERTEXT).is_file():
         validate_oci_ciphertext((root / RECORD_COPY_CIPHERTEXT).read_bytes(), None, None, key=RECORD_COPY_KEY)
+    for path in OPENKODO_CIPHERTEXTS.values():
+        if (root / path).is_file():
+            validate_oci_ciphertext((root / path).read_bytes(), None, None, key=OPENKODO_KEY)
     for path in CC_PI_W_CIPHERTEXTS.values():
         if (root / path).is_file():
             validate_oci_ciphertext((root / path).read_bytes(), None, None, key=CC_PI_W_KEY)
@@ -1265,6 +1284,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
         "dev.opendesign-versa-pi-w.provider",
         "dev.fireworks-versa-pi-w.provider", "dev.fireworks-rent-sandbox.provider",
         "dev.commandcode-versa-pi-w.provider", "dev.record-copy-versa-pi-w.provider",
+        "dev.openkodo-versa-pi-w.provider",
         "dev.opendesign-rent-sandbox.provider", "dev.commandcode-rent-sandbox.provider",
     } | set(expected_org_boundaries()), "provider-consumer boundary set differs")
     for identity, expected in expected_org_boundaries().items():
@@ -1314,6 +1334,9 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
             == {**expected_pi_go_boundary(RECORD_COPY_BINDING), "capability": "record-copy", "source_kind": "provider_issued",
                 "owns": ["contract", "root_orchestration_entry", "single_recipient_encryption", "ciphertext_handoff_pr"]},
             "record copy provider boundary differs")
+    require(boundary["dev.openkodo-versa-pi-w.provider"]
+            == {**expected_pi_go_boundary(OPENKODO_BINDING), "capability": "openkodo"},
+            "OpenKodo pi pair provider boundary differs")
     for binding in FIREWORKS_CIPHERTEXTS:
         expected = {**expected_pi_go_boundary(binding), "capability": "fireworks"}
         require(boundary[expected["id"]] == expected, f"{binding} provider boundary differs")
@@ -1404,7 +1427,7 @@ def validate_zone_read_ciphertext(data: bytes, token: bytes | None, recipient: s
 
 def validate_oci_ciphertext(data: bytes, secret: bytes | None, recipient: str | None,
                             key: str = "JEV_API_KEY") -> None:
-    require(key in {"JEV_API_KEY", GO_KEY, TYPELLM_KEY, COMMAND_CODE_KEY, OPENDESIGN_KEY, FIREWORKS_KEY, RECORD_COPY_KEY}, "OCI dev ciphertext key unsupported")
+    require(key in {"JEV_API_KEY", GO_KEY, TYPELLM_KEY, COMMAND_CODE_KEY, OPENDESIGN_KEY, FIREWORKS_KEY, RECORD_COPY_KEY, OPENKODO_KEY}, "OCI dev ciphertext key unsupported")
     validate_ciphertext(data, secret, None if recipient is None else [recipient], key=key)
     text = data.decode("utf-8", errors="strict")
     require(len(RECIPIENT_METADATA.findall(text)) == 1, "OCI dev ciphertext must have exactly one recipient")
@@ -1746,6 +1769,7 @@ def authoring_inputs(contracts: dict[str, dict[str, dict[str, Any]]], target: st
     # can be shared without leaking one source key into another target's process environment.
     require(target in AUTHOR_TARGETS, f"unknown author target: {target}")
     plane_id = next((name for name, targets in (
+        (OPENKODO_PLANE, OPENKODO_CIPHERTEXTS),
         (FIREWORKS_PLANE, FIREWORKS_CIPHERTEXTS), (CC_PI_W_PLANE, CC_PI_W_CIPHERTEXTS),
         (OPENDESIGN_PLANE, OPENDESIGN_CIPHERTEXTS), (COMMAND_CODE_PLANE, COMMAND_CODE_CIPHERTEXTS),
         (TYPELLM_PLANE, TYPELLM_CIPHERTEXTS), (GO_PLANE, (*GO_CIPHERTEXTS, WORKER_GO_BINDING)),
@@ -1763,7 +1787,7 @@ def authoring_inputs(contracts: dict[str, dict[str, dict[str, Any]]], target: st
 def encrypt_oci_key(source: str, recipient: str, tools: Mapping[str, str], runner: Runner = default_runner,
                     key: str = "JEV_API_KEY") -> bytes:
     # The selected key reaches SOPS on stdin only; the ciphertext must name exactly one recipient and source field.
-    require(key in {"JEV_API_KEY", GO_KEY, TYPELLM_KEY, COMMAND_CODE_KEY, OPENDESIGN_KEY, FIREWORKS_KEY, RECORD_COPY_KEY}, "OCI dev source field unsupported")
+    require(key in {"JEV_API_KEY", GO_KEY, TYPELLM_KEY, COMMAND_CODE_KEY, OPENDESIGN_KEY, FIREWORKS_KEY, RECORD_COPY_KEY, OPENKODO_KEY}, "OCI dev source field unsupported")
     require(AGE_RECIPIENT.fullmatch(recipient) is not None, "OCI dev target needs exactly one age recipient")
     require(source != "", "OCI dev source key is empty")
     payload = json.dumps({key: source}, separators=(",", ":")).encode() + b"\n"

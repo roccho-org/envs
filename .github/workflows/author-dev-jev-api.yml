@@ -25,6 +25,7 @@ on:
           - commandcode.rent-sandbox
           - fireworks.versa-pi-w
           - fireworks.rent-sandbox
+          - openkodo.versa-pi-w
           - opencode-go.pi-worker
 
 permissions:
@@ -205,6 +206,13 @@ jobs:
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
           RENT_SANDBOX_AGENTS_AGE_RECIPIENT: ${{ vars.RENT_SANDBOX_AGENTS_AGE_RECIPIENT }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" author --target fireworks.rent-sandbox'
+
+      - name: Author OpenKodo pi pair (w) ciphertext
+        if: inputs.target == 'openkodo.versa-pi-w'
+        env:
+          OPENKODO_API_KEY: ${{ secrets.OPENKODO_API_KEY }}
+          VERSA_PI_W_AGE_RECIPIENT: ${{ vars.VERSA_PI_W_AGE_RECIPIENT }}
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" author --target openkodo.versa-pi-w'
 
       - name: Author OpenCode Go Worker ciphertext
         if: inputs.target == 'opencode-go.pi-worker'
