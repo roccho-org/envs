@@ -529,7 +529,6 @@ def test_targets_are_separate() -> None:
         jev.CC_PI_W_BINDING: [jev.CC_PI_W_KEY, jev.CC_PI_W_RECIPIENT],
         jev.OPENDESIGN_SANDBOX_BINDING: [jev.OPENDESIGN_KEY, jev.RENT_SANDBOX_GO_RECIPIENT],
         jev.CC_SANDBOX_BINDING: [jev.CC_PI_W_KEY, jev.RENT_SANDBOX_GO_RECIPIENT],
-        jev.RECORD_COPY_BINDING: ["RECORD_COPY_CONF", jev.PI_W_GO_RECIPIENT],
         "fireworks.versa-pi-w": ["FIREWORKS_API_KEY", jev.PI_W_GO_RECIPIENT],
         "fireworks.rent-sandbox": ["FIREWORKS_API_KEY", jev.RENT_SANDBOX_GO_RECIPIENT],
     }
@@ -1176,9 +1175,9 @@ def real_oci_roundtrip(sops_bin: str, keygen_bin: str) -> None:
             opened = decrypt(cipher, own)
             assert opened.returncode == 0 and json.loads(opened.stdout) == {"FIREWORKS_API_KEY": OCI_KEY}
             assert decrypt(cipher, wrong).returncode != 0
-        record = "A" * 1400  # the record copy's value is a base64 file, longer than an API key
+        record = "A" * 180  # the record copy's value is the base64 of three lines
         cipher.write_bytes(jev.encrypt_oci_key(record, recipient, tools, runner, key=jev.RECORD_COPY_KEY))
-        assert json.loads(decrypt(cipher, key).stdout) == {"RECORD_COPY_CONF": record}
+        assert json.loads(decrypt(cipher, key).stdout) == {"RECORD_COPY": record}
         print("real Nexus dummy SOPS roundtrip: PASS (two independent recipients)")
         print("real TypeLLM dummy SOPS roundtrip: PASS (single target recipient; wrong identity/tamper RED)")
         print("real Go dummy SOPS roundtrip: PASS (single target recipient; wrong identity/tamper RED)")

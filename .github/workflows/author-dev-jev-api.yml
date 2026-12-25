@@ -25,7 +25,6 @@ on:
           - commandcode.rent-sandbox
           - fireworks.versa-pi-w
           - fireworks.rent-sandbox
-          - record-copy.versa-pi-w
           - opencode-go.pi-worker
 
 permissions:
@@ -206,13 +205,6 @@ jobs:
           FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
           RENT_SANDBOX_AGENTS_AGE_RECIPIENT: ${{ vars.RENT_SANDBOX_AGENTS_AGE_RECIPIENT }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" author --target fireworks.rent-sandbox'
-
-      - name: Author record copy pi pair (w) ciphertext
-        if: inputs.target == 'record-copy.versa-pi-w'
-        env:
-          RECORD_COPY_CONF: ${{ secrets.RECORD_COPY_CONF }}
-          VERSA_PI_W_AGE_RECIPIENT: ${{ vars.VERSA_PI_W_AGE_RECIPIENT }}
-        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" author --target record-copy.versa-pi-w'
 
       - name: Author OpenCode Go Worker ciphertext
         if: inputs.target == 'opencode-go.pi-worker'
