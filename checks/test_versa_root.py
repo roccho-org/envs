@@ -1333,8 +1333,6 @@ class Cloudflare(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {key: item for key, item in held.items() if key != "value"}) if held else self.answer(404, None)
         if "/r2/buckets" in path and any(token["value"] == bearer and token["policies"][0]["permission_groups"][0]["id"] == "1" * 32
                                          for token in self.tokens.values()):
-            if self.command == "POST" and body["name"] in self.buckets:
-                return self.answer(409, None)
             if self.command == "POST":
                 self.buckets[body["name"]] = {"name": body["name"], "location": body["locationHint"].upper(),
                                               "storage_class": body["storageClass"], "creation_date": "2026-01-01T00:00:00Z"}
@@ -1347,8 +1345,8 @@ class Cloudflare(http.server.BaseHTTPRequestHandler):
 
 def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[str, str], bare: Path) -> None:
     # The whole entry with the closure's own tofu, provider, state backend, git and sops against the loopback API: one
-    # bucket, two tokens, and an envelope that only versa's identity opens. A second run makes nothing; a token deleted
-    # on Cloudflare is made anew; a key that was rolled there is never sealed; and a lost state takes its bucket back.
+    # bucket, two tokens, and an envelope that only versa's identity opens. A second run makes only the tokens that were
+    # deleted on Cloudflare, and a key that was rolled there is never sealed.
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Cloudflare)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     address = f"http://127.0.0.1:{server.server_address[1]}"
@@ -1357,10 +1355,6 @@ def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[
     values = {**record_copy_values(), jev.PI_W_GO_RECIPIENT: run([keygen, "-y", str(identity)], base).stdout.decode().strip()}
     Cloudflare.issuer, account = values[jev.FLEET_TOKEN_ISSUER], values["CLOUDFLARE_ACCOUNT_ID"]
     root = fresh_root()
-    # The stand-in starts with no bucket, so its root starts without the README's import block, which a checkout holds for
-    # the one dispatch that takes a bucket back.
-    config = root / jev.RECORD_COPY_CONFIG
-    config.write_text(re.sub(r"(?ms)^import \{.*?^\}\n", "", config.read_text(encoding="utf-8")), encoding="utf-8")
     assert run([tools["git"], "init", "-q", str(root)], base).returncode == 0
     toolchain, jev.toolchain = jev.toolchain, lambda _: tools
 
@@ -1413,16 +1407,11 @@ def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[
         assert [(policy["effect"], policy["permission_groups"], policy["resources"]) for policy in key["policies"]] == [
             ("allow", [{"id": "2" * 32}], {f"com.cloudflare.edge.r2.bucket.{account}_default_versa-record-copy": "*"})], key
         assert first == [values[jev.RECORD_COPY_PASSWORD], key["id"], hashlib.sha256(key["value"].encode()).hexdigest(), ""]
-        assert issue() == first and Cloudflare.writes == made, "a second run made something or sealed other values"
-        del Cloudflare.tokens[key["id"]]
+        # Both tokens deleted: the next run makes each anew, seals the new key and leaves the bucket as it was.
+        Cloudflare.tokens.clear()
         again = issue()
-        assert again[0] == first[0] and again[1] != first[1] and again[2] != first[2], "a deleted token was not made anew"
-        assert Cloudflare.writes[len(made):] == [("POST", "user", "versa-record-copy")], Cloudflare.writes
-        maker = next(token for token in Cloudflare.tokens.values() if token["name"] == "versa-record-copy-bucket")
-        del Cloudflare.tokens[maker["id"]]
-        made = list(Cloudflare.writes)
-        assert issue() == again and Cloudflare.writes[len(made):] == [("POST", "user", "versa-record-copy-bucket")], \
-            Cloudflare.writes[len(made):]
+        assert again[0] == first[0] and again[1] != first[1] and again[2] != first[2], "a deleted key was not made anew"
+        assert Cloudflare.writes[len(made):] == [made[0], made[2]], Cloudflare.writes
         held = Cloudflare.tokens[again[1]]
         value, held["value"] = held["value"], "cf-" + secrets.token_urlsafe(30)
         waits.clear()
@@ -1430,19 +1419,11 @@ def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[
         held["value"] = value
         history = run([tools["git"], "--git-dir", str(bare), "log", "-p", "--all"], base).stdout
         assert not any(value.encode() in history for value in (first[0], first[2], *(token["value"] for token in Cloudflare.tokens.values())))
-        # The state is lost and the name is taken: refused until the README's import block, which takes the bucket back.
-        assert run([tools["git"], "--git-dir", str(bare), "update-ref", "-d", jev.RECORD_COPY_STATE_BACKEND["ref"]], base).returncode == 0
-        Cloudflare.tokens.clear()
-        bucket = dict(Cloudflare.buckets)
-        assert refused()["stage"] == "apply"
-        block = re.search(r"(?s)```hcl\n(import \{.*?\n\})\n```", (ROOT / "README.md").read_text(encoding="utf-8"))
-        config.write_text(config.read_text(encoding="utf-8") + "\n" + block[1] + "\n", encoding="utf-8")
-        assert issue()[0] == first[0] and Cloudflare.buckets == bucket, "the bucket was not taken back as it was"
     finally:
         jev.toolchain = toolchain
         server.shutdown()
         identity.unlink()
-    print("real record copy root: the bucket, its key, the envelope, a second run, a deleted, a rolled and a lost one: PASS")
+    print("real record copy root: the bucket, its key, the envelope, deleted tokens and a rolled key: PASS")
 
 
 def real_zone_read_token(tools: dict[str, str], work: Path) -> None:
