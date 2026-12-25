@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
+import hashlib
 import http.server
 import importlib.util
 import io
@@ -15,6 +17,8 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -137,11 +141,12 @@ def envelope(recipients: tuple[str, ...] = (RECIPIENT,), keys: tuple[str, ...] =
 
 
 def fresh_root() -> Path:
-    # Both planes before their first handoff, whatever the checkout holds: the envelopes arrive with their handoffs, so a
+    # Every envelope of these entries before its first handoff, whatever the checkout holds: the envelopes arrive with their handoffs, so a
     # test that models "nothing sealed yet" removes them from its copy rather than assuming a branch without them.
     root = fixtures.copy_root()
     (root / jev.VERSA_CIPHERTEXT).unlink(missing_ok=True)
     (root / jev.ZONE_READ_CIPHERTEXT).unlink(missing_ok=True)
+    (root / jev.RECORD_COPY_CIPHERTEXT).unlink(missing_ok=True)
     jev.set_dev_active(root, False, (jev.VERSA_PLANE,))
     jev.validate_contracts(root)
     return root
@@ -1263,6 +1268,164 @@ def run(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[byt
     return subprocess.run(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
 
 
+def record_copy_values() -> dict[str, str]:
+    values = {key: ZONE_VALUES[key] for key in ("ENVS_EFFECT_TOOLCHAIN", jev.FLEET_TOKEN_ISSUER, "VERSA_STATE_PASSPHRASE",
+                                                "CLOUDFLARE_ACCOUNT_ID", jev.ROOT_STATE_GIT_TOKEN)}
+    return {**values, jev.RECORD_COPY_PASSWORD: secrets.token_urlsafe(24), jev.PI_W_GO_RECIPIENT: RECIPIENT}
+
+
+def test_record_copy_gate() -> None:
+    # Any input unset, empty or misshapen stops the run by name before a child starts: nothing is made and nothing written.
+    values = record_copy_values()
+    row = jev.validate_contracts(fresh_root())["environments"][jev.RECORD_COPY_PLANE]
+    names = [entry["name"] for entry in row["required_secrets"] + row["required_variables"]]
+    for name, value, reason in (*((name, "", "missing") for name in names),
+                                (jev.RECORD_COPY_PASSWORD, "short", "shape"),
+                                (jev.RECORD_COPY_PASSWORD, "two lines\n" + "a" * 20, "shape")):
+        root, children, backend, progress = fresh_root(), Children(), Backend(), {}
+        with fixtures.environment({**values, name: value}):
+            try:
+                jev.record_copy(root, runner=children, spawn=backend.spawn, local_get=backend.get, progress=progress)
+            except jev.EnvsError:
+                pass
+            else:
+                raise AssertionError(f"{name} {reason} was accepted")
+        assert progress == {"stage": "gate", "input": name, "reason": reason}, progress
+        assert not children.calls and not backend.spawned and not (root / jev.RECORD_COPY_CIPHERTEXT).exists(), name
+
+
+class Cloudflare(http.server.BaseHTTPRequestHandler):
+    # The API as the record copy's root uses it, on loopback: the issuer makes, reads and deletes tokens and nothing else,
+    # and only a token with the account's R2 permission makes a bucket.
+    issuer, tokens, buckets, writes = "", {}, {}, []
+    groups = [{"id": "1" * 32, "name": "Workers R2 Storage Write", "scopes": ["com.cloudflare.api.account"]},
+              {"id": "2" * 32, "name": "Workers R2 Storage Bucket Item Write", "scopes": ["com.cloudflare.edge.r2.bucket"]}]
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+    def answer(self, status: int, result: object) -> None:
+        body = json.dumps({"success": status == 200, "errors": [], "messages": [], "result": result},
+                          separators=(",", ":")).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        size = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(size)) if size else {}
+        bearer, path = self.headers.get("Authorization", "").removeprefix("Bearer "), self.path.split("?")[0]
+        if self.command != "GET":
+            self.writes.append((self.command, path.split("/")[1], body.get("name")))
+        if path == "/user/tokens/verify":
+            held = next((token for token in self.tokens.values() if token["value"] == bearer), None)
+            return self.answer(200, {"id": held["id"], "status": held["status"]}) if held else self.answer(401, None)
+        if path == "/user/tokens/permission_groups" and bearer == self.issuer:
+            return self.answer(200, self.groups)
+        if path.startswith("/user/tokens") and bearer == self.issuer:
+            if self.command == "POST":
+                identity = secrets.token_hex(16)
+                self.tokens[identity] = {**body, "id": identity, "status": "active", "value": "cf-" + secrets.token_urlsafe(30)}
+                return self.answer(200, self.tokens[identity])
+            held = self.tokens.get(path.split("/")[-1])
+            return self.answer(200, {key: item for key, item in held.items() if key != "value"}) if held else self.answer(404, None)
+        if "/r2/buckets" in path and any(token["value"] == bearer and token["policies"][0]["permission_groups"][0]["id"] == "1" * 32
+                                         for token in self.tokens.values()):
+            if self.command == "POST":
+                self.buckets[body["name"]] = {"name": body["name"], "location": body["locationHint"].upper(),
+                                              "storage_class": body["storageClass"], "creation_date": "2026-01-01T00:00:00Z"}
+            held = self.buckets.get(body.get("name") or path.split("/")[-1])
+            return self.answer(200, held) if held else self.answer(404, None)
+        return self.answer(403, None)
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = do_GET
+
+
+def real_record_copy(tools: dict[str, str], keygen: str, work: Path, base: dict[str, str], bare: Path) -> None:
+    # The whole entry with the closure's own tofu, provider, state backend, git and sops against the loopback API: one
+    # bucket, two tokens, and an envelope that only versa's identity opens. A second run makes only the tokens that were
+    # deleted on Cloudflare, and a key that was rolled there is never sealed.
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Cloudflare)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{server.server_address[1]}"
+    identity = work / "record-copy.key"
+    assert run([keygen, "-o", str(identity)], base).returncode == 0
+    values = {**record_copy_values(), jev.PI_W_GO_RECIPIENT: run([keygen, "-y", str(identity)], base).stdout.decode().strip()}
+    Cloudflare.issuer, account = values[jev.FLEET_TOKEN_ISSUER], values["CLOUDFLARE_ACCOUNT_ID"]
+    root = fresh_root()
+    assert run([tools["git"], "init", "-q", str(root)], base).returncode == 0
+    toolchain, jev.toolchain = jev.toolchain, lambda _: tools
+
+    def runner(argv, input_data, env):
+        return jev.default_runner(argv, input_data, {**env, "CLOUDFLARE_BASE_URL": address} if argv[0] == tools["tofu"] else env)
+
+    waits: list[float] = []
+
+    def api(method: str, path: str, token: str, body: object) -> tuple[int, object]:
+        request = urllib.request.Request(address + path, method=method, headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(request) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def refused() -> dict[str, str]:
+        progress: dict[str, str] = {}
+        before = (root / jev.RECORD_COPY_CIPHERTEXT).read_bytes()
+        with fixtures.environment(values):
+            try:
+                jev.record_copy(root, api=api, runner=runner, sleep=pause, progress=progress)
+            except jev.EnvsError:
+                assert (root / jev.RECORD_COPY_CIPHERTEXT).read_bytes() == before, "a refused run wrote the envelope"
+                return progress
+        raise AssertionError("the run was not refused")
+
+    def pause(seconds: float) -> None:
+        # The state backend's start waits by the same clock in short steps; the key's own waits are the five seconds.
+        waits.append(seconds)
+        time.sleep(0 if seconds == 5 else seconds)
+
+    def issue() -> list[str]:
+        progress: dict[str, str] = {}
+        with fixtures.environment(values):
+            result = jev.record_copy(root, api=api, runner=runner, sleep=pause, progress=progress)
+        assert result["status"] == "PASS" and progress == {"stage": "done"}, progress
+        opened = run([tools["sops"], "--decrypt", "--input-type", "yaml", "--output-type", "json",
+                      str(root / jev.RECORD_COPY_CIPHERTEXT)], {**base, "SOPS_AGE_KEY_FILE": str(identity)})
+        fields = json.loads(opened.stdout)
+        assert set(fields) == {jev.RECORD_COPY_KEY} and "\n" not in fields[jev.RECORD_COPY_KEY]
+        return base64.b64decode(fields[jev.RECORD_COPY_KEY], validate=True).decode().split("\n")
+
+    try:
+        first = issue()
+        made = list(Cloudflare.writes)
+        assert made == [("POST", "user", "versa-record-copy-bucket"), ("POST", "accounts", "versa-record-copy"),
+                        ("POST", "user", "versa-record-copy")], made
+        key = next(token for token in Cloudflare.tokens.values() if token["name"] == "versa-record-copy")
+        assert [(policy["effect"], policy["permission_groups"], policy["resources"]) for policy in key["policies"]] == [
+            ("allow", [{"id": "2" * 32}], {f"com.cloudflare.edge.r2.bucket.{account}_default_versa-record-copy": "*"})], key
+        assert first == [values[jev.RECORD_COPY_PASSWORD], key["id"], hashlib.sha256(key["value"].encode()).hexdigest(), ""]
+        # Both tokens deleted: the next run makes each anew, seals the new key and leaves the bucket as it was.
+        Cloudflare.tokens.clear()
+        again = issue()
+        assert again[0] == first[0] and again[1] != first[1] and again[2] != first[2], "a deleted key was not made anew"
+        assert Cloudflare.writes[len(made):] == [made[0], made[2]], Cloudflare.writes
+        held = Cloudflare.tokens[again[1]]
+        value, held["value"] = held["value"], "cf-" + secrets.token_urlsafe(30)
+        waits.clear()
+        assert refused() == {"stage": "key", "reason": "refused"} and waits.count(5) == jev.RECORD_COPY_KEY_TRIES - 1, waits
+        held["value"] = value
+        history = run([tools["git"], "--git-dir", str(bare), "log", "-p", "--all"], base).stdout
+        assert not any(value.encode() in history for value in (first[0], first[2], *(token["value"] for token in Cloudflare.tokens.values())))
+    finally:
+        jev.toolchain = toolchain
+        server.shutdown()
+        identity.unlink()
+    print("real record copy root: the bucket, its key, the envelope, deleted tokens and a rolled key: PASS")
+
+
 def real_zone_read_token(tools: dict[str, str], work: Path) -> None:
     # The token's root under the closure tofu with every network route closed: init and validate as the toolchain job
     # runs them. It is not in the closed plan — its permission groups are a data-source read — and that is asserted as
@@ -1407,6 +1570,7 @@ def real_roundtrip(bin_dir: str, keygen_bin: str) -> None:
                          {**base, "SOPS_AGE_KEY_FILE": str(identities[name][0])})
             assert (opened.returncode == 0) == ok
             assert not ok or json.loads(opened.stdout) == dict(zip(jev.VERSA_KEYS, (TOKEN, CLIENT_ID, CLIENT_SECRET)))
+        real_record_copy(tools, keygen, work, base, bare)
     finally:
         server.shutdown()
         jev.STATE_GIT_HOST = host
@@ -1434,6 +1598,7 @@ def main() -> None:
         test_red()
         test_contract()
         test_shared_variables()
+        test_record_copy_gate()
         test_zone_read_token_root()
         test_zone_read_token()
         test_zone_read_token_replace()

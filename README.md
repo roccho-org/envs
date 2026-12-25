@@ -341,7 +341,6 @@ stateDiagram-v2
 | `dev-authoring/TYPELLM_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/COMMAND_CODE_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/OPENDESIGN_API_KEY` | secret | opaque | one_shot_ingress |
-| `dev-authoring/RECORD_COPY_CONF` | secret | opaque | one_shot_ingress |
 | `dev-authoring/OPENKODO_API_KEY` | secret | opaque | one_shot_ingress |
 | `dev-authoring/SOPS_AGE_RECIPIENTS` | variable | age_recipient_list | persistent |
 | `dev-authoring/OCI_DEV_AGE_RECIPIENT` | variable | age_recipient | persistent |
@@ -370,6 +369,8 @@ stateDiagram-v2
 | `dev-projection/ZONE_READ_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-projection/CLOUDFLARE_TOKEN_ISSUER` | secret | opaque | transient |
 | `dev-projection/VERSA_STATE_PASSPHRASE` | secret | opaque | persistent |
+| `dev-projection/RECORD_COPY_PASSWORD` | secret | opaque | persistent |
+| `dev-projection/VERSA_PI_W_AGE_RECIPIENT` | variable | age_recipient | persistent |
 | `dev-projection/VERSA_ACCESS_EMAILS` | secret | opaque | persistent |
 | `dev-projection/CLOUDFLARE_ZONE_ID` | variable | cloudflare_zone_id | persistent |
 | `dev-projection/VERSA_SERVICE_TOKEN_DURATION` | variable | duration_hours | persistent |
@@ -690,24 +691,39 @@ dev-authoring/OPENKODO_API_KEY + dev-authoring/VERSA_PI_W_AGE_RECIPIENT
 The closed consumer target is `{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
 Authoring records target application and application runtime as `NOT_RUN`.
 
-## Record copy (versa) authoring (roccho-dev/mono#998)
+## Record copy (versa): its bucket and key (roccho-dev/mono#998)
 
-`record-copy.versa-pi-w` opens versa's daily copy of the agents base's record to Google Drive. The copy runs as
-versa's uid `pi`, so it uses the pi pair's existing w recipient; it is not a seat.
+`record-copy.versa-pi-w` lets versa put its daily copy of the agents base's record in one private R2 bucket. The copy
+runs as versa's uid `pi`, so it uses the pi pair's w recipient; it is not a seat.
 
 ```text
-dev-authoring/RECORD_COPY_CONF + dev-authoring/VERSA_PI_W_AGE_RECIPIENT
-→ author-dev-jev-api, `author --target record-copy.versa-pi-w`
-→ ciphertexts/dev-record-copy.versa-pi-w.sops.yaml
-→ ciphertext-only PR → accepted exact proposals revision
+dev-projection/CLOUDFLARE_TOKEN_ISSUER + VERSA_STATE_PASSPHRASE + RECORD_COPY_PASSWORD
+  + CLOUDFLARE_ACCOUNT_ID + VERSA_PI_W_AGE_RECIPIENT
+→ project-dev-versa-tunnel, `issue: record-copy` (`record-copy`) applies providers/dev-record-copy
+→ ciphertexts/dev-record-copy.versa-pi-w.sops.yaml on a handoff branch → its PR → accepted exact proposals revision
 ```
 
-`RECORD_COPY_CONF` is the base64 text of one file: its first line is the restic password and the rest is `rclone.conf`.
-Register it as one line without wrapping (`base64 -w0`), at most 4096 characters (a 3072-byte file): the resolver
-refuses a wrapped or longer value, and authoring does not check either.
+The root makes the bucket `versa-record-copy` and a token that reads, writes, lists and deletes that bucket's objects and
+reaches nothing else. It has to delete, because old copies are forgotten; so whoever acts as versa's `pi` can also erase
+every copy. The issuer can only make tokens, so the root also makes the token that makes the bucket: R2 has that permission for
+a whole account only, so this one stays in the root's encrypted state and is given to nobody. No apply removes or
+replaces the bucket (`prevent_destroy`).
+
+The envelope's one field, `RECORD_COPY`, is the base64, on one line, of three lines: the restic password, the S3 access
+key id (the token's id) and the S3 secret (the SHA-256 of its value). The S3 endpoint is
+`https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`.
+
+`RECORD_COPY_PASSWORD` is the User's own, 16 to 200 printable characters without a space. The User also keeps it outside
+versa and GitHub: without it nobody opens the copies, and another one does not open what is already there. A missing or
+misshapen input stops the run at `gate`, before anything is made. A second run changes nothing on Cloudflare and seals the
+same values again.
+
+To change or repair a key, delete its token in Cloudflare (`versa-record-copy`, or `versa-record-copy-bucket` for the one
+that makes the bucket) and dispatch again: the root makes a new one, and the envelope holds the first. Do not roll or
+disable one: Cloudflare then refuses the value the state holds, and the run stops (`RECORD_COPY=RED: envs at key: refused`
+for the first, RED at `apply` for the other) until the token is deleted.
 
 The closed consumer target is `{"repository":"roccho-dev/resources","host":"versa-pi-w","kind":"pi_auth_command"}`.
-Authoring records target application and application runtime as `NOT_RUN`.
 
 ## Jev VersaPro own OCI authoring
 
@@ -820,7 +836,7 @@ dev-projection/RENT_CLOUDFLARE_API_TOKEN, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_K
   before anything is issued. It is a separate root from the versa root because its permission
   groups are resolved from the provider by name at plan time (a data source read), and the versa root is proved by a plan
   with the network closed; this root is planned and applied online by the issuing dispatch alone (`versa-zone-read-token`,
-  the `issue_zone_read_token` input of `project-dev-versa-tunnel.yml`), and CI only validates it. Its own state path
+  `issue: zone-read` of `project-dev-versa-tunnel.yml`), and CI only validates it. Its own state path
   (`state/dev-zone-read-token.json`) sits on the same encrypted ref and passphrase as the versa root. After the apply, a
   refresh-only plan answers whether the token the API holds still has exactly the declared policies, and the entry seals
   it into `ciphertexts/dev-zone-read.sops.yaml` for the recipient named by `ZONE_READ_AGE_RECIPIENT`: one envelope, one

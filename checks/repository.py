@@ -237,6 +237,7 @@ VERSA_CONFIG = "providers/dev-versa-cloudflare/main.tf"
 # The small root that issues the read's token (design plan §3 段 0, (0b)): a root of its own because its permission
 # groups are a plan-time data source, and the versa root is proved by a plan with the network closed.
 ZONE_READ_CONFIG = "providers/dev-zone-read-token/main.tf"
+RECORD_COPY_CONFIG = "providers/dev-record-copy/main.tf"
 # R1-min: the versa root reads the dev-projection shared Cloudflare coordinates under their one name; the retired
 # VERSA_-prefixed copies of them must not come back, as a slot or as a fallback. The service token lifetime is a
 # per-token security policy: it stays versa's own VERSA_SERVICE_TOKEN_DURATION and must not be promoted to a shared
@@ -291,7 +292,7 @@ RENT_INSPECT_GATE = RELOCATION_GATE
 # versa root the day its token is placed, and an apply would issue a token it never asked for.
 VERSA_APPLY_GATE = RELOCATION_GATE.replace(
     " && github.sha == inputs.expected_source_sha",
-    " && inputs.issue_zone_read_token == 'no' && inputs.versa_root == 'apply' && github.sha == inputs.expected_source_sha")
+    " && inputs.issue == 'none' && inputs.versa_root == 'apply' && github.sha == inputs.expected_source_sha")
 # The versa root's plan is the dispatch's default and the apply its explicit choice: the plan job's gate is the apply's
 # with the other choice, and the job is read-only on the repository, so its state child cannot push a state or a lock.
 VERSA_PLAN_GATE = VERSA_APPLY_GATE.replace("inputs.versa_root == 'apply'", "inputs.versa_root == 'plan'")
@@ -299,7 +300,7 @@ VERSA_PLAN_STEPS = ["Checkout exact canonical revision", "Obtain provided effect
                     "Plan the versa root and write nothing"]
 VERSA_ISSUING_GATE = RELOCATION_GATE.replace(
     " && github.sha == inputs.expected_source_sha",
-    " && inputs.issue_zone_read_token == 'yes' && github.sha == inputs.expected_source_sha")
+    " && (inputs.issue == 'zone-read' || inputs.issue == 'record-copy') && github.sha == inputs.expected_source_sha")
 RENT_INSPECT_STEPS = [
     "Checkout exact canonical revision", "Obtain provided effect artifact", "Record effect toolchain identity",
     "Inspect old S3 state/lock and Cloudflare world",
@@ -522,7 +523,7 @@ def check_shape(root: Path) -> None:
         require(bool(ciphertexts) and set(ciphertexts) <= CIPHERTEXTS, f"unexpected ciphertexts: {ciphertexts}")
 
     providers = sorted(path.relative_to(root).as_posix() for path in (root / "providers").rglob("*") if path.is_file())
-    require(providers == [FLEET_CONFIG, FLEET_TOKEN_CONFIG, RENT_CONFIG, VERSA_CONFIG, ZONE_READ_CONFIG],
+    require(providers == [FLEET_CONFIG, FLEET_TOKEN_CONFIG, RECORD_COPY_CONFIG, RENT_CONFIG, VERSA_CONFIG, ZONE_READ_CONFIG],
             f"unexpected provider files (state or lock files are never committed): {providers}")
     for retired in RETIRED_PATHS:
         require(not (root / retired).exists(), f"retired probe/state-proof path survives: {retired}")
@@ -730,8 +731,7 @@ def author_target_inputs(adapter, contracts: dict[str, dict[str, dict[str, Any]]
     # Each author target's Environment inputs as the adapter reads them, in (namespace, name) form.
     result = {}
     for target in adapter.AUTHOR_TARGETS:
-        plane_id = (adapter.RECORD_COPY_PLANE if target in adapter.RECORD_COPY_CIPHERTEXTS
-                    else adapter.OPENKODO_PLANE if target in adapter.OPENKODO_CIPHERTEXTS
+        plane_id = (adapter.OPENKODO_PLANE if target in adapter.OPENKODO_CIPHERTEXTS
                     else adapter.FIREWORKS_PLANE if target in adapter.FIREWORKS_CIPHERTEXTS
                     else adapter.CC_PI_W_PLANE if target in adapter.CC_PI_W_CIPHERTEXTS
                     else adapter.OPENDESIGN_PLANE if target in adapter.OPENDESIGN_CIPHERTEXTS
@@ -1123,6 +1123,7 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             # the issuing job reads the issuing root's, which is a third plane in the same workflow.
             declared |= declared_inputs(environments["dev.ingress-read"])
             declared |= declared_inputs(environments["dev.zone-read-token"])
+            declared |= declared_inputs(environments["dev.record-copy"])
         if name == FLEET_WORKFLOW:
             # The dispatch's first step is the token root's entry, whose plane is its own.
             declared |= declared_inputs(environments["dev.fleet-token"])
@@ -1254,10 +1255,10 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     # keeps only its closed receipt; the apply job runs the same read after itself, and nothing runs in front of it.
     versa = texts["project-dev-versa-tunnel.yml"]
     versa_jobs = versa[versa.find("\njobs:\n"):]
-    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa_jobs) == ["project", "plan", "issue-zone-read-token", "drift"],
+    require(re.findall(r"(?m)^  ([A-Za-z0-9_-]+):$", versa_jobs) == ["project", "plan", "issue", "drift"],
             "versa workflow must hold the apply job, then its plan, then the issuing job, then the ingress read's job")
     project_job = versa_jobs[versa_jobs.index("\n  project:\n"):versa_jobs.index("\n  plan:\n")]
-    plan_job = versa_jobs[versa_jobs.index("\n  plan:\n"):versa_jobs.index("\n  issue-zone-read-token:\n")]
+    plan_job = versa_jobs[versa_jobs.index("\n  plan:\n"):versa_jobs.index("\n  issue:\n")]
     require("      versa_root:\n" in versa and "        options: ['plan', 'apply']\n        default: 'plan'\n" in versa,
             "the versa dispatch must plan unless it names the apply")
     require(plan_job.count(VERSA_PLAN_GATE) == 1
@@ -1278,13 +1279,13 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
     require(not any(name in job for job in (project_job, plan_job)
                     for name in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_TOKEN_ISSUER")),
             "the versa apply and plan take the fleet's apply token from its state and map no Cloudflare token")
-    issuing_job = versa_jobs[versa_jobs.index("\n  issue-zone-read-token:\n"):versa_jobs.index("\n  drift:\n")]
+    issuing_job = versa_jobs[versa_jobs.index("\n  issue:\n"):versa_jobs.index("\n  drift:\n")]
     drift = versa_jobs[versa_jobs.index("\n  drift:\n"):]
     require(project_job.count(VERSA_APPLY_GATE) == 1
             and project_job.find(VERSA_APPLY_GATE) < project_job.find("    runs-on:")
             < project_job.find("    environment: dev-projection\n")
             and set(re.findall(r"(?<![).\w])inputs\.([A-Za-z0-9_]+)", versa)) == {"expected_source_sha",
-                                                                              "issue_zone_read_token", "versa_root"}
+                                                                              "issue", "versa_root"}
             and versa.count(f"run: '{EFFECT_ENTRY} versa-root'\n") == 1
             and project_job.count("GITHUB_TOKEN") == 1 and "          GITHUB_TOKEN: ${{ github.token }}\n" in project_job
             and project_job.find("GITHUB_TOKEN") < project_job.find(f"{EFFECT_ENTRY} versa-root")
@@ -1318,11 +1319,13 @@ def check_workflows(root: Path, environments: dict[str, dict[str, Any]],
             and issuing_job.find(VERSA_ISSUING_GATE) < issuing_job.find("    runs-on:")
             and f"    environment: {plane_environment}\n" in issuing_job
             and issuing_job.find("    environment:") < issuing_job.find("    permissions:\n")
-            and f"run: '{EFFECT_ENTRY} versa-zone-read-token'\n" in issuing_job
-            and issuing_job.count("${{ secrets.") == 2 and issuing_job.count("${{ vars.") == 3
-            and '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml\n' in issuing_job
+            and all(re.search(rf"        if: inputs\.issue == '{issue}'\n        env:\n(?:          .+\n)+"
+                              rf"        run: '{re.escape(EFFECT_ENTRY)} {entry}'\n", issuing_job)
+                    for issue, entry in (("zone-read", "versa-zone-read-token"), ("record-copy", "record-copy")))
+            and issuing_job.count("${{ secrets.") == 5 and issuing_job.count("${{ vars.") == 5
+            and '"$tool/git" add ciphertexts\n' in issuing_job
             and "ZONE_READ" not in project_job and "CLOUDFLARE_TOKEN_ISSUER" not in project_job,
-            "the issuing job must run the token root alone and hand off its one envelope")
+            "the issuing job must run one token root and hand off its one envelope")
     require("  schedule:\n    - cron: '" in versa, "the ingress read must run on a schedule")
     require(drift.count(INGRESS_GATE) == 1 and drift.find(INGRESS_GATE) < drift.find("    runs-on:")
             < drift.find("    environment: dev-projection\n")
@@ -1921,7 +1924,6 @@ def check_readme(root: Path, environments: dict[str, dict[str, Any]]) -> None:
         "ciphertexts/dev-commandcode.versa-pi-w.sops.yaml",
         "`author --target commandcode.versa-pi-w`",
         "ciphertexts/dev-record-copy.versa-pi-w.sops.yaml",
-        "`author --target record-copy.versa-pi-w`",
         "ciphertexts/dev-openkodo.versa-pi-w.sops.yaml",
         "`author --target openkodo.versa-pi-w`",
         "ciphertexts/dev-opendesign.rent-sandbox.sops.yaml",
@@ -2043,6 +2045,23 @@ def check_zone_read_token(root: Path) -> None:
     require('output "zone_read" {\n  sensitive = true' in source, "the token root's token output is not sensitive")
     require("cloudflare_api_token" not in versa and "DNS Read" not in versa,
             "the versa root declares the read's token: its closed plan cannot resolve the permission groups")
+
+
+def check_record_copy(root: Path) -> None:
+    """What versa is given opens one bucket's objects and no more, and no apply takes the bucket away."""
+    source = (root / RECORD_COPY_CONFIG).read_text(encoding="utf-8")
+    block = lambda head: source.split(head + " {\n")[1].split("\n}\n")[0] if source.count(head + " {\n") == 1 else ""
+    objects = block('resource "cloudflare_api_token" "objects"')
+    require(objects.count("permission_groups") == 1 and "[{ id = local.objects }]" in objects
+            and 'resources         = jsonencode({ "${local.bucket_scope}.${var.account_id}_' in objects
+            and 'group.name == "Workers R2 Storage Bucket Item Write" && contains(group.scopes, local.bucket_scope)' in source
+            and 'bucket_scope  = "com.cloudflare.edge.r2.bucket"\n' in source,
+            "the record copy's token must reach its one bucket's objects and nothing else")
+    require("    prevent_destroy = true\n" in block('resource "cloudflare_r2_bucket" "record_copy"'),
+            "an apply could remove the record's copies")
+    require("  sensitive = true\n" in source.split('output "record_copy" {\n')[1]
+            and source.count('output "') == 1 and "cloudflare_api_token.bucket.value" not in source.split('output "')[1],
+            "the record copy's root must give out the objects token alone, as sensitive")
 
 
 def check_fleet(root: Path, check: str) -> None:
@@ -2320,6 +2339,7 @@ def inspect(root: Path = ROOT, *, verify_main_compatibility_refresh: bool = Fals
     check_ingress_declaration(root)
     check_fleet(root, (root / ".github/workflows/check.yml").read_text(encoding="utf-8"))
     check_zone_read_token(root)
+    check_record_copy(root)
     check_toolchain(root, adapter)
     check_placement(root)
     check_readme(root, environments)

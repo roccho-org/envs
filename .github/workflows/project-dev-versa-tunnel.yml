@@ -7,11 +7,11 @@ on:
         description: Exact accepted canonical source SHA for the one apply run
         type: string
         required: true
-      issue_zone_read_token:
-        description: Issue the read's Cloudflare token from its own root (the issuer token is placed for this run only)
+      issue:
+        description: Apply one token root and seal its envelope, the read's token or the record copy's bucket and key (the issuer token is placed)
         type: choice
-        options: ['no', 'yes']
-        default: 'no'
+        options: ['none', 'zone-read', 'record-copy']
+        default: 'none'
       versa_root:
         description: The versa root's dispatch, plan (writes nothing, the default) or apply
         type: choice
@@ -37,7 +37,7 @@ jobs:
     # run of this job issues nothing there) — each dispatch is exactly one job's.
     # contents: write lets the entry create and update the state ref and its lock ref, and the last step push the
     # handoff branch; the state there is OpenTofu-encrypted before it leaves the runner.
-    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'no' && inputs.versa_root == 'apply' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
+    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue == 'none' && inputs.versa_root == 'apply' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: dev-projection
@@ -150,7 +150,7 @@ jobs:
     # value. It is the dispatch's default and it writes nothing: the repository is read-only to this job (the
     # loopback state child can read the state ref and cannot push it or a lock ref), the entry takes no lock,
     # creates no ref and seals nothing, and there is no handoff. The apply is the other job, by its explicit input.
-    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'no' && inputs.versa_root == 'plan' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
+    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue == 'none' && inputs.versa_root == 'plan' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: dev-projection
@@ -217,14 +217,15 @@ jobs:
           VERSA_HANDOFF_AGE_RECIPIENT: ${{ vars.VERSA_HANDOFF_AGE_RECIPIENT }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-root --plan'
 
-  issue-zone-read-token:
-    # The one dispatch that issues the read's token (design plan §3 段 0, (0b)): the small root
+  issue:
+    # The one dispatch that issues a token to seal, one root a run: the read's (design plan §3 段 0, (0b)) or the record
+    # copy's bucket and its objects' key (roccho-dev/mono#998), each by its own step. For the read, the small root
     # `providers/dev-zone-read-token` is planned and applied online, with the issuer token placed for this run alone —
     # a token whose only permission is the one that creates tokens, read by this job and nothing else. The token it
     # creates is sealed to the read's one recipient and handed off as a PR; CI only validates that root, because its
     # permission groups are a plan-time read of the API and the closed plan cannot make it. This job's gate requires the
     # input and the apply job's excludes it: the issuing dispatch starts no apply, and an apply starts no issuing.
-    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && inputs.issue_zone_read_token == 'yes' && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
+    if: ${{ github.repository == 'roccho-org/envs' && github.repository_id == '1391871347' && github.ref == 'refs/heads/proposals' && github.event_name == 'workflow_dispatch' && (inputs.issue == 'zone-read' || inputs.issue == 'record-copy') && github.sha == inputs.expected_source_sha && github.run_attempt == '1' && github.actor == 'roccho-dev' && github.actor_id == '40359643' && github.triggering_actor == 'roccho-dev' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: dev-projection
@@ -280,6 +281,7 @@ jobs:
       # plan after it answers whether the token the API holds still has exactly the declared policies. The token stays
       # in this process and leaves it only as the sealed envelope for the read's one recipient.
       - name: Issue the read's token and seal its envelope
+        if: inputs.issue == 'zone-read'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}
@@ -289,6 +291,19 @@ jobs:
           ZONE_READ_AGE_RECIPIENT: ${{ vars.ZONE_READ_AGE_RECIPIENT }}
         run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" versa-zone-read-token'
 
+      # The same for the record copy's root: its bucket, the token of that bucket's objects, and one envelope for the pi
+      # pair's w recipient. A missing password stops it before anything is made.
+      - name: Make the record copy's bucket and key and seal its envelope
+        if: inputs.issue == 'record-copy'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDFLARE_TOKEN_ISSUER: ${{ secrets.CLOUDFLARE_TOKEN_ISSUER }}
+          VERSA_STATE_PASSPHRASE: ${{ secrets.VERSA_STATE_PASSPHRASE }}
+          RECORD_COPY_PASSWORD: ${{ secrets.RECORD_COPY_PASSWORD }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          VERSA_PI_W_AGE_RECIPIENT: ${{ vars.VERSA_PI_W_AGE_RECIPIENT }}
+        run: '"$ENVS_EFFECT_BIN/envs-effect" --root "$GITHUB_WORKSPACE" record-copy'
+
       - name: Verify candidate tree
         run: '"$ENVS_EFFECT_BIN/python3" -I checks/repository.py'
 
@@ -296,19 +311,19 @@ jobs:
       # request ("GitHub Actions is not permitted to create or approve pull requests"), so the run's own push reply
       # names the branch and offers the compare URL, and a person opens the pull request from it — the same person who
       # reads and merges it. Words for that pull request:
-      #   title: chore: hand off the dev zone read token ciphertext
-      #   body:  Generated by the manual issuing dispatch. Contains the read's Cloudflare token, sealed for the read's one age recipient, with no plaintext value, API token, state key or private age identity. The token's policies are the declaration in its own root, and placement and the first read are not proven here.
+      #   title: chore: hand off the issued dev ciphertext
+      #   body:  Generated by the manual issuing dispatch. Contains what its one root issued, sealed for its one age recipient, with no plaintext value, API token, state key or private age identity. The token's policies are the declaration in its own root, and placement and the first use are not proven here.
       - name: Push the ciphertext handoff branch
         run: |
           set -euo pipefail
           tool="$ENVS_EFFECT_BIN"
-          branch="handoff/dev-zone-read-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          branch="handoff/dev-issued-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           "$tool/git" switch -c "$branch"
-          "$tool/git" add ciphertexts/dev-zone-read.sops.yaml
+          "$tool/git" add ciphertexts
           "$tool/git" diff --cached --check
           "$tool/git" config user.name "roccho"
           "$tool/git" config user.email "40359643+roccho-dev@users.noreply.github.com"
-          "$tool/git" commit -m "chore: hand off the dev zone read token ciphertext"
+          "$tool/git" commit -m "chore: hand off the issued dev ciphertext"
           "$tool/git" push origin "HEAD:refs/heads/$branch"
           echo "handoff branch: $branch"
 

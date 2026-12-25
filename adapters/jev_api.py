@@ -341,16 +341,27 @@ FIREWORKS_TARGETS = {"versa-pi-w": PI_W_GO_RECIPIENT, "rent-sandbox": RENT_SANDB
 FIREWORKS_CIPHERTEXTS = {f"fireworks.{host}": Path(f"ciphertexts/dev-fireworks.{host}.sops.yaml")
                          for host in FIREWORKS_TARGETS}
 # versa's daily copy of the agents base's record (roccho-dev/mono#998): run as pi's uid, so the pi pair's w recipient.
-RECORD_COPY_KEY = "RECORD_COPY_CONF"
-RECORD_COPY_PLANE = "dev.record-copy-authoring"
+# Its root makes the bucket and the token of that bucket's objects; the entry (`record_copy`) seals the three lines the
+# copy needs. The password is the User's: it opens the copies where neither versa nor GitHub is.
+RECORD_COPY_KEY = "RECORD_COPY"
+RECORD_COPY_PASSWORD = "RECORD_COPY_PASSWORD"
+RECORD_COPY_PASSWORD_SHAPE = re.compile(r"[!-~]{16,200}")
+RECORD_COPY_PLANE = "dev.record-copy"
+RECORD_COPY_CONFIG = Path("providers/dev-record-copy/main.tf")
+RECORD_COPY_STATE_BACKEND = {**ROOT_STATE_BACKEND, "state_path": "state/dev-record-copy.json",
+                             "lock_ref": "refs/heads/locks/state/dev-record-copy.json"}
+RECORD_COPY_ROOT_KEY = "kc"
+RECORD_COPY_MAKER = "cloudflare_api_token.bucket"
+# How long a token just made may take before Cloudflare lets it in: tries, five seconds apart.
+RECORD_COPY_KEY_TRIES = 12
 RECORD_COPY_BINDING = "record-copy.versa-pi-w"
-RECORD_COPY_CIPHERTEXTS = {RECORD_COPY_BINDING: Path("ciphertexts/dev-record-copy.versa-pi-w.sops.yaml")}
+RECORD_COPY_CIPHERTEXT = Path("ciphertexts/dev-record-copy.versa-pi-w.sops.yaml")
 # OpenKodo, a seat of versa's agents base alone.
 OPENKODO_KEY = "OPENKODO_API_KEY"
 OPENKODO_PLANE = "dev.openkodo-authoring"
 OPENKODO_BINDING = "openkodo.versa-pi-w"
 OPENKODO_CIPHERTEXTS = {OPENKODO_BINDING: Path("ciphertexts/dev-openkodo.versa-pi-w.sops.yaml")}
-OCI_CIPHERTEXTS = {**JEV_CIPHERTEXTS, **GO_CIPHERTEXTS, **TYPELLM_CIPHERTEXTS, **COMMAND_CODE_CIPHERTEXTS, **OPENDESIGN_CIPHERTEXTS, **CC_PI_W_CIPHERTEXTS, **FIREWORKS_CIPHERTEXTS, **RECORD_COPY_CIPHERTEXTS, **OPENKODO_CIPHERTEXTS}
+OCI_CIPHERTEXTS = {**JEV_CIPHERTEXTS, **GO_CIPHERTEXTS, **TYPELLM_CIPHERTEXTS, **COMMAND_CODE_CIPHERTEXTS, **OPENDESIGN_CIPHERTEXTS, **CC_PI_W_CIPHERTEXTS, **FIREWORKS_CIPHERTEXTS, **OPENKODO_CIPHERTEXTS}
 # Every binding `author --target` can select; a dispatch names exactly one of them.
 AUTHOR_TARGETS = ("jev-api", *OCI_CIPHERTEXTS, "opencode-go.pi-worker")
 ORG_BINDING = "jev-api.github-actions"
@@ -628,8 +639,8 @@ def expected_bindings(jev_target: dict[str, Any] | None = None) -> dict[str, dic
         } for host, recipient in FIREWORKS_TARGETS.items()},
         RECORD_COPY_BINDING: {
             "id": RECORD_COPY_BINDING, "kind": "envs.authCapability.v1", "capability": "record-copy",
-            "ciphertext": RECORD_COPY_CIPHERTEXTS[RECORD_COPY_BINDING].as_posix(),
-            "source_key": RECORD_COPY_KEY, "github_environment": "dev-authoring",
+            "ciphertext": RECORD_COPY_CIPHERTEXT.as_posix(),
+            "source_key": RECORD_COPY_KEY, "github_environment": "dev-projection",
             "required_variables": [{"name": PI_W_GO_RECIPIENT, "type": "age_recipient", "lifecycle": "persistent"}],
             "target": {"repository": "roccho-dev/resources", "host": "versa-pi-w", "kind": "pi_auth_command"},
         },
@@ -894,10 +905,6 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             "required_variables": entries((PI_W_GO_RECIPIENT, "age_recipient", "persistent"),
                                           (RENT_SANDBOX_GO_RECIPIENT, "age_recipient", "persistent")),
         },
-        RECORD_COPY_PLANE: {
-            "required_secrets": entries((RECORD_COPY_KEY, "opaque", "one_shot_ingress")),
-            "required_variables": entries((PI_W_GO_RECIPIENT, "age_recipient", "persistent")),
-        },
         OPENKODO_PLANE: {
             "required_secrets": entries((OPENKODO_KEY, "opaque", "one_shot_ingress")),
             "required_variables": entries((PI_W_GO_RECIPIENT, "age_recipient", "persistent")),
@@ -998,6 +1005,20 @@ def expected_inputs() -> dict[str, dict[str, list[dict[str, str]]]]:
             ),
             "state_backend": FLEET_TOKEN_STATE_BACKEND,
         },
+        # The record copy's root: the same issuer, ref and passphrase on its own state path, the User's password, and the
+        # recipient of the pi pair's w.
+        RECORD_COPY_PLANE: {
+            "required_secrets": entries(
+                (FLEET_TOKEN_ISSUER, "opaque", "transient"),
+                ("VERSA_STATE_PASSPHRASE", "opaque", "persistent"),
+                (RECORD_COPY_PASSWORD, "opaque", "persistent"),
+            ),
+            "required_variables": entries(
+                ("CLOUDFLARE_ACCOUNT_ID", "cloudflare_account_id", "persistent"),
+                (PI_W_GO_RECIPIENT, "age_recipient", "persistent"),
+            ),
+            "state_backend": RECORD_COPY_STATE_BACKEND,
+        },
         LINODE_READ_PLANE: {
             "required_secrets": entries(("LINODE_API_TOKEN", "opaque", "persistent")),
             "required_variables": entries(),
@@ -1061,7 +1082,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     }, "environment set differs")
 
     require(envs["dev.authoring"]["github_environment"] == "dev-authoring", "dev authoring Environment differs")
-    for plane_id in (GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, FIREWORKS_PLANE, CC_PI_W_PLANE, RECORD_COPY_PLANE, OPENKODO_PLANE):
+    for plane_id in (GO_PLANE, TYPELLM_PLANE, COMMAND_CODE_PLANE, OPENDESIGN_PLANE, FIREWORKS_PLANE, CC_PI_W_PLANE, OPENKODO_PLANE):
         plane = envs[plane_id]
         require(plane["github_environment"] == "dev-authoring" and plane["owner"] == "envs"
                 and plane["source_kind"] == "ephemeral_ingress" and plane["target_kind"] == "public_sops"
@@ -1078,7 +1099,7 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
             continue
         declared = inputs.get(identity, {})
         extra = ({"state_backend"} if identity in (ROOT_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE,
-                                                   FLEET_TOKEN_PLANE) else set())
+                                                   FLEET_TOKEN_PLANE, RECORD_COPY_PLANE) else set())
         require(set(row) == SECRET_PLANE_KEYS | set(declared) | extra, f"{identity} fields differ")
         require((row["github_environment"] is not None) == bool(declared), f"{identity} required inputs differ")
         for group, entries in declared.items():
@@ -1200,6 +1221,13 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
             and fleet_token["state_backend"] == FLEET_TOKEN_STATE_BACKEND
             and fleet_token["active_github_environment"] is None and fleet_token["migration_state"] == "NOT_CONFIGURED",
             f"{FLEET_TOKEN_PLANE} plane differs")
+    # The record copy's root: its own state path on the same ref; its envelope is a binding's, valid or RED when present.
+    copy = envs[RECORD_COPY_PLANE]
+    require(copy["github_environment"] == "dev-projection" and copy["owner"] == "envs"
+            and copy["source_kind"] == "provider_issued" and copy["target_kind"] == "public_sops"
+            and copy["state_backend"] == RECORD_COPY_STATE_BACKEND
+            and copy["active_github_environment"] is None and copy["migration_state"] == "NOT_CONFIGURED",
+            f"{RECORD_COPY_PLANE} plane differs")
     paths = [(row["state_backend"]["repository"], row["state_backend"]["ref"], row["state_backend"]["state_path"])
              for row in envs.values() if "state_backend" in row]
     require(len(set(paths)) == len(paths)
@@ -1233,9 +1261,8 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     for path in FIREWORKS_CIPHERTEXTS.values():
         if (root / path).is_file():
             validate_oci_ciphertext((root / path).read_bytes(), None, None, key=FIREWORKS_KEY)
-    for path in RECORD_COPY_CIPHERTEXTS.values():
-        if (root / path).is_file():
-            validate_oci_ciphertext((root / path).read_bytes(), None, None, key=RECORD_COPY_KEY)
+    if (root / RECORD_COPY_CIPHERTEXT).is_file():
+        validate_oci_ciphertext((root / RECORD_COPY_CIPHERTEXT).read_bytes(), None, None, key=RECORD_COPY_KEY)
     for path in OPENKODO_CIPHERTEXTS.values():
         if (root / path).is_file():
             validate_oci_ciphertext((root / path).read_bytes(), None, None, key=OPENKODO_KEY)
@@ -1304,7 +1331,8 @@ def validate_contracts(root: Path = ROOT) -> dict[str, dict[str, dict[str, Any]]
     require(boundary["dev.commandcode-versa-pi-w.provider"] == expected_cc_pi_w_boundary(),
             "Command Code pi pair provider boundary differs")
     require(boundary["dev.record-copy-versa-pi-w.provider"]
-            == {**expected_pi_go_boundary(RECORD_COPY_BINDING), "capability": "record-copy"},
+            == {**expected_pi_go_boundary(RECORD_COPY_BINDING), "capability": "record-copy", "source_kind": "provider_issued",
+                "owns": ["contract", "root_orchestration_entry", "single_recipient_encryption", "ciphertext_handoff_pr"]},
             "record copy provider boundary differs")
     require(boundary["dev.openkodo-versa-pi-w.provider"]
             == {**expected_pi_go_boundary(OPENKODO_BINDING), "capability": "openkodo"},
@@ -1460,7 +1488,7 @@ def reject_live_values(root: Path, name: str, values: list[str],
         relative = path.relative_to(root).as_posix()
         data = path.read_bytes()
         if relative in {WORKER_GO_CIPHER.as_posix(), CIPHERTEXT.as_posix(), RENT_CIPHERTEXT.as_posix(), CLIENT_CIPHERTEXT.as_posix(),
-                        VERSA_CIPHERTEXT.as_posix(), ZONE_READ_CIPHERTEXT.as_posix(),
+                        VERSA_CIPHERTEXT.as_posix(), ZONE_READ_CIPHERTEXT.as_posix(), RECORD_COPY_CIPHERTEXT.as_posix(),
                         *(path.as_posix() for path in OCI_CIPHERTEXTS.values())}:
             data = without_recipient_metadata(data.decode("utf-8", errors="replace")).encode()
         for value in values:
@@ -1505,7 +1533,7 @@ def gate(root: Path, contracts: dict[str, dict[str, dict[str, Any]]], plane: str
         # CLOUDFLARE_ACCOUNT_ID Variable reads that one value. Its home in the tree (the closed binding, the Worker's
         # receipt and the adapter's own declaration of the target) is the value's, not one plane's privilege: a plane
         # that took the shared Variable without this refused the tree the Environment really holds, at gate.
-        if (plane in (WORKER_GO_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE, FLEET_TOKEN_PLANE)
+        if (plane in (WORKER_GO_PLANE, VERSA_PLANE, ZONE_READ_PLANE, FLEET_PLANE, FLEET_TOKEN_PLANE, RECORD_COPY_PLANE)
                 and entry["name"] == "CLOUDFLARE_ACCOUNT_ID"):
             require_input(progress, plane != WORKER_GO_PLANE or value == WORKER_GO_TARGET["account_id"],
                           entry["name"], "target", "OpenCode Worker account differs")
@@ -1741,7 +1769,7 @@ def authoring_inputs(contracts: dict[str, dict[str, dict[str, Any]]], target: st
     # can be shared without leaking one source key into another target's process environment.
     require(target in AUTHOR_TARGETS, f"unknown author target: {target}")
     plane_id = next((name for name, targets in (
-        (RECORD_COPY_PLANE, RECORD_COPY_CIPHERTEXTS), (OPENKODO_PLANE, OPENKODO_CIPHERTEXTS),
+        (OPENKODO_PLANE, OPENKODO_CIPHERTEXTS),
         (FIREWORKS_PLANE, FIREWORKS_CIPHERTEXTS), (CC_PI_W_PLANE, CC_PI_W_CIPHERTEXTS),
         (OPENDESIGN_PLANE, OPENDESIGN_CIPHERTEXTS), (COMMAND_CODE_PLANE, COMMAND_CODE_CIPHERTEXTS),
         (TYPELLM_PLANE, TYPELLM_CIPHERTEXTS), (GO_PLANE, (*GO_CIPHERTEXTS, WORKER_GO_BINDING)),
@@ -3129,6 +3157,87 @@ def fleet_token(root: Path = ROOT, *, api: Api | None = None, runner: Runner = d
             "state_ref": FLEET_TOKEN_STATE_BACKEND["ref"]}
 
 
+def record_copy(root: Path = ROOT, *, api: Api | None = None, runner: Runner = default_runner, spawn: Spawn = default_spawn,
+                local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
+                progress: dict[str, str] | None = None) -> dict[str, Any]:
+    """Applies the record copy's root and seals what versa needs to reach its bucket and to open its copies.
+
+    Run by the issuing dispatch alone, as the read's token is: every input is refused at `gate`, before anything is
+    issued. The envelope holds one field, the base64 of three lines: the password, the S3 access key id (the objects
+    token's id) and the S3 secret (the SHA-256 of its value, Cloudflare's own derivation). A second run changes nothing
+    on Cloudflare and seals the same three lines again. A key Cloudflare refuses is never sealed.
+    """
+    progress = {} if progress is None else progress
+    progress["stage"] = "contracts"
+    contracts = validate_contracts(root)
+    progress["stage"] = "toolchain"
+    tools = toolchain(root)
+    progress["stage"] = "gate"
+    inputs = gate(root, contracts, RECORD_COPY_PLANE, progress=progress)
+    for name, shape in (("VERSA_STATE_PASSPHRASE", ROOT_PASSPHRASE), (FLEET_TOKEN_ISSUER, BEARER),
+                        (RECORD_COPY_PASSWORD, RECORD_COPY_PASSWORD_SHAPE)):
+        require_input(progress, shape.fullmatch(inputs[name]) is not None, name, "shape",
+                      f"{RECORD_COPY_PLANE}: {name} has not its shape")
+        reject_live_values(root, name, [inputs[name]], progress=progress)
+    principal = root_ref_principal(root, progress=progress)
+    home, work = root_scratch("envs-record-copy-")
+    (work / "main.tf").write_bytes((root / RECORD_COPY_CONFIG).read_bytes())
+    env = clean_env(tools, {
+        "CLOUDFLARE_API_TOKEN": inputs[FLEET_TOKEN_ISSUER], "TF_VAR_account_id": inputs["CLOUDFLARE_ACCOUNT_ID"],
+        "TF_ENCRYPTION": encryption_config(RECORD_COPY_ROOT_KEY, inputs["VERSA_STATE_PASSPHRASE"]),
+        "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", "HOME": str(home),
+    })
+    progress["stage"] = "state_ref"
+    ensure_state_ref(root, tools, runner, home, RECORD_COPY_STATE_BACKEND)
+    progress["stage"] = "backend"
+    process, url, _ = start_root_backend(tools, home, principal, spawn, local_get, sleep, RECORD_COPY_STATE_BACKEND)
+    try:
+        progress["stage"] = "init"
+        tofu(tools, work, env, runner, "init", "-input=false", "-no-color", "-lock=true", *root_backend_config(url))
+        # The bucket is read with the token that makes it, so that one is there first: a run after its deletion too.
+        progress["stage"] = "maker"
+        tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true",
+             f"-target={RECORD_COPY_MAKER}")
+        progress["stage"] = "apply"
+        tofu(tools, work, env, runner, "apply", "-input=false", "-auto-approve", "-no-color", "-lock=true")
+        progress["stage"] = "output"
+        issued = output(tools, work, env, runner, "record_copy", ("id", "token"))
+        progress["stage"] = "issued_permissions"
+        # A refresh reads the tokens and the bucket back from the API: nothing to change is the declaration.
+        tofu(tools, work, env, runner, "plan", "-input=false", "-no-color", "-lock=false", "-refresh=true",
+             "-detailed-exitcode")
+    finally:
+        stop(process)
+    require(isinstance(issued["id"], str) and CLOUDFLARE_TOKEN_ID.fullmatch(issued["id"]) is not None
+            and isinstance(issued["token"], str) and BEARER.fullmatch(issued["token"]) is not None,
+            "root output has no valid objects token")
+    # The API shows a value once, so a token rolled by hand keeps its id and its policies while the state holds a dead
+    # value: only the value itself answers whether it is still the key.
+    progress["stage"] = "key"
+    for attempt in range(RECORD_COPY_KEY_TRIES):
+        if attempt:
+            sleep(5)
+        status, reply = (default_api if api is None else api)("GET", "/user/tokens/verify", issued["token"], None)
+        held = reply.get("result") if isinstance(reply, dict) else None
+        if status == 200 and isinstance(held, dict) and (held.get("id"), held.get("status")) == (issued["id"], "active"):
+            break
+    else:
+        progress["reason"] = "refused"
+        raise EnvsError("Cloudflare refuses the value the state holds for the objects token")
+    progress["stage"] = "seal"
+    secret = hashlib.sha256(issued["token"].encode()).hexdigest()
+    reject_live_values(root, "record copy token", [issued["token"], secret])
+    lines = f"{inputs[RECORD_COPY_PASSWORD]}\n{issued['id']}\n{secret}\n"
+    data = encrypt_oci_key(base64.b64encode(lines.encode()).decode(), inputs[PI_W_GO_RECIPIENT], tools, runner,
+                           key=RECORD_COPY_KEY)
+    (root / RECORD_COPY_CIPHERTEXT).parent.mkdir(parents=True, exist_ok=True)
+    (root / RECORD_COPY_CIPHERTEXT).write_bytes(data)
+    progress["stage"] = "done"
+    return {"kind": "envs.recordCopyResult.v1", "status": "PASS", "ciphertext": RECORD_COPY_CIPHERTEXT.as_posix(),
+            "recipient_count": 1, "issued_permissions": "DECLARATION", "target_apply": "NOT_RUN",
+            "state_ref": RECORD_COPY_STATE_BACKEND["ref"]}
+
+
 def fleet_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spawn = default_spawn,
                local_get: LocalGet = default_local_get, sleep: Callable[[float], None] = time.sleep,
                progress: dict[str, str] | None = None) -> dict[str, Any]:
@@ -4033,6 +4142,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Applies the small root that issues the read's token and seals it into its own envelope (design plan §3 段 0, (0b)).
     # Run by the issuing dispatch alone, with the issuer token placed for that dispatch.
     sub.add_parser("versa-zone-read-token")
+    sub.add_parser("record-copy")
     # Issues the fleet's apply token while the issuer is placed, and otherwise proves the one its state holds.
     sub.add_parser("fleet-token")
     # Applies the fleet root for the rows of this revision and publishes one seal per row on the sealed ref.
@@ -4143,12 +4253,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if result.get("status") == "RED":
                 print("VERSA_ROOT_PLAN=RED: refused", file=sys.stderr)
                 return 1
-        elif args.command == "versa-zone-read-token":
+        elif args.command in ("versa-zone-read-token", "record-copy"):
             # Only a closed kind, stage and, when an input is the one that was refused, its declared name and one closed
             # reason leave on failure: never a message, child output, value, part of one or its length.
             progress = {}
             try:
-                result = versa_zone_read_token(root, progress=progress)
+                issue = record_copy if args.command == "record-copy" else versa_zone_read_token
+                result = issue(root, progress=progress)
             except Exception as exc:
                 kind = failure_class(exc) if isinstance(exc, STATE_FAILURES) else "other"
                 if "input" in progress:
@@ -4159,7 +4270,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     refused = f": {progress['reason']}"
                 else:
                     refused = ""
-                print(f"VERSA_ZONE_READ_TOKEN=RED: {kind} at {progress.get('stage', 'gate')}{refused}", file=sys.stderr)
+                label = args.command.upper().replace("-", "_")
+                print(f"{label}=RED: {kind} at {progress.get('stage', 'gate')}{refused}", file=sys.stderr)
                 return 1
             print(json.dumps(result, indent=2, sort_keys=True))
         elif args.command == "fleet-token":

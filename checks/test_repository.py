@@ -1373,10 +1373,17 @@ def main() -> None:
 
     expect_red(rename_apply_handoff)
     # The issuing dispatch starts no apply, and an apply starts no issuing: each gate's own half is RED when dropped.
-    expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'no'", ""))
-    expect_red(replace_text(versa, " && inputs.issue_zone_read_token == 'yes'", ""))
-    expect_red(replace_text(versa, '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml\n',
-                            '"$tool/git" add ciphertexts/dev-zone-read.sops.yaml contracts/environments.jsonl\n'))
+    expect_red(replace_text(versa, " && inputs.issue == 'none'", ""))
+    expect_red(replace_text(versa, " && (inputs.issue == 'zone-read' || inputs.issue == 'record-copy')", ""))
+    expect_red(replace_text(versa, '"$tool/git" add ciphertexts\n', '"$tool/git" add ciphertexts contracts\n'))
+    # The record copy's root: versa's key widened to the account or to every bucket, the bucket left removable, or the
+    # bucket's own token given out is RED; so is its step run in the read's dispatch.
+    record_copy = "providers/dev-record-copy/main.tf"
+    expect_red(replace_text(record_copy, "[{ id = local.objects }]", "[{ id = local.storage }]"))
+    expect_red(replace_text(record_copy, "${local.bucket_scope}.${var.account_id}_", "${local.bucket_scope}.*"))
+    expect_red(replace_text(record_copy, "    prevent_destroy = true\n", ""))
+    expect_red(replace_text(record_copy, "token = cloudflare_api_token.objects.value", "token = cloudflare_api_token.bucket.value"))
+    expect_red(replace_text(versa, "        if: inputs.issue == 'record-copy'\n", "        if: inputs.issue != 'none'\n"))
     # The read's key is the one it opens its envelope with; another secret's slot is RED.
     expect_red(replace_text(versa, "${{ secrets.SOPS_AGE_KEY }}", "${{ secrets.RENT_CLOUDFLARE_API_TOKEN }}"))
     expect_red(replace_text(versa, "          GITHUB_TOKEN: ${{ github.token }}\n", ""))
