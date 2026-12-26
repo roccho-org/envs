@@ -713,8 +713,8 @@ The envelope's one field, `RECORD_COPY`, is the base64, on one line, of three li
 key id (the token's id) and the S3 secret (the SHA-256 of its value). The S3 endpoint is
 `https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`.
 
-`RECORD_COPY_PASSWORD` is the User's own, 16 to 200 printable characters without a space. The User also keeps it outside
-versa and GitHub: without it nobody opens the copies, and another one does not open what is already there. A missing or
+`RECORD_COPY_PASSWORD` is 16 to 200 printable characters without a space, and is kept in `dev-projection` alone (the User,
+2026-12-26). Do not replace or delete it: without it nobody opens the copies, and another one does not open what is already there. A missing or
 misshapen input stops the run at `gate`, before anything is made. A second run changes nothing on Cloudflare and seals the
 same values again.
 
