@@ -610,9 +610,10 @@ def edge_checks(names: list[str]) -> None:
             ("no dots policy", source.replace("cloudflare_zero_trust_access_policy.dots.id, precedence = 2",
                                               "cloudflare_zero_trust_access_policy.http.id, precedence = 2")),
             ("muse everyone", source.replace('  name       = "versa-base-muse"\n  decision   = "non_identity"\n'
-                                             "  include    = [{ service_token = { token_id = var.muse_token_id } }]",
+                                             "  include    = [{ service_token = { token_id = var.tmp_muse_token_id } }]",
                                              '  name       = "versa-base-muse"\n  decision   = "non_identity"\n'
                                              "  include    = [{ everyone = {} }]")),
+            ("muse's other token", source.replace("token_id = var.tmp_muse_token_id", "token_id = var.muse_token_id")),
             ("no muse policy", source.replace("cloudflare_zero_trust_access_policy.muse.id, precedence = 3",
                                               "cloudflare_zero_trust_access_policy.dots.id, precedence = 3")),
             ("application", source.replace("  domain     = local.http\n", "  domain     = \"x.roccho.com\"\n")),

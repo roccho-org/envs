@@ -2,8 +2,8 @@
 # Access application for each name; muse's service token is an input, not managed. versa-ssh and the two rent SSH names
 # (rent-oci, rent-sandbox) share one reusable Service Auth policy that admits that token; versa-base admits
 # the bound email list and, by one policy each, dots' service token (an input as well, made by the User and never
-# managed) and muse's, and cloudflared also requires that application's Access JWT. The rent names reach rent's two
-# LAN relays through versa; rent itself runs no connector.
+# managed) and muse's (named `tmp-muse`), and cloudflared also requires that application's Access JWT. The rent names
+# reach rent's two LAN relays through versa; rent itself runs no connector.
 #
 # Applied only by the effect entry `versa-root` from the manual project-dev-versa-tunnel workflow; CI only validates it.
 # Its state holds the Tunnel token, encrypted (muse's token is not managed, so its secret is not in it). The first state of
@@ -70,6 +70,13 @@ variable "muse_token_id" {
 # dots' service token id (the Dots VM's), found by name (exactly one) by the entry and bound at deployment. The User
 # made it in the dashboard and placed its secret on the VM; it is never managed here, so its secret is in no state.
 variable "dots_token_id" {
+  type      = string
+  sensitive = true
+}
+
+# The id of the token muse uses, named `tmp-muse` in the account (the older `muse` token above is another one), found by
+# name (exactly one) by the entry and bound at deployment. It is never managed here.
+variable "tmp_muse_token_id" {
   type      = string
   sensitive = true
 }
@@ -160,12 +167,12 @@ resource "cloudflare_zero_trust_access_policy" "dots" {
   include    = [{ service_token = { token_id = var.dots_token_id } }]
 }
 
-# versa-base for muse, as for the Dots VM: the same token that opens the SSH names, no identity.
+# versa-base for muse, as for the Dots VM: the one service token it uses (`tmp-muse`), no identity.
 resource "cloudflare_zero_trust_access_policy" "muse" {
   account_id = var.account_id
   name       = "versa-base-muse"
   decision   = "non_identity"
-  include    = [{ service_token = { token_id = var.muse_token_id } }]
+  include    = [{ service_token = { token_id = var.tmp_muse_token_id } }]
 }
 
 resource "cloudflare_zero_trust_access_application" "ssh" {

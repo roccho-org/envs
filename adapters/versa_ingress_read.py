@@ -64,7 +64,7 @@ Api = Callable[[str, str, str, Any], "tuple[int, Any]"]
 
 # A refusal's stage is `<scope>_<reason>`, both from these closed sets: the run's line and the receipt carry the pair and
 # nothing about what was read. A reason is never a value, a name, a part of either or a length.
-# `service_tokens` is the versa root's (adapters/jev_api.py versa_token_ids), which reads muse's and dots' ids here.
+# `service_tokens` is the versa root's (adapters/jev_api.py versa_token_ids), which reads its tokens' ids here.
 SCOPES = ("declaration", "token", "access_apps", "dns", "tunnel", "tunnel_config", "access_policies", "service_tokens")
 
 # versa-base's edge (the gate's [edge_drift] ③): the named tunnel, its configuration, and the policies of one Access
@@ -80,9 +80,10 @@ EDGE_DIFFERENCES = ("tunnel_not_one", "ingress_not_one", "service", "service_sha
 IDENTIFIER = re.compile(r"^[0-9A-Za-z-]{1,64}$")
 # The versa root's declaration of versa-base's policy and application, as the root writes them.
 EDGE_POLICY_INCLUDE = re.compile(r"(?m)^\s*include\s*=\s*\[for e in var\.access_emails : \{ email = \{ email = e \} \}\]\s*$")
-# The machines versa-base admits, one policy each, in the order of precedence after the people's.
-EDGE_MACHINES = ("dots", "muse")
-EDGE_MACHINE_INCLUDE = r"(?m)^\s*include\s*=\s*\[\{{ service_token = \{{ token_id = var\.{}_token_id \}} \}}\]\s*$"
+# The machines versa-base admits, one policy each (its name, and the input that holds its token's id), in the order of
+# precedence after the people's.
+EDGE_MACHINES = {"dots": "dots_token_id", "muse": "tmp_muse_token_id"}
+EDGE_MACHINE_INCLUDE = r"(?m)^\s*include\s*=\s*\[\{{ service_token = \{{ token_id = var\.{} \}} \}}\]\s*$"
 EDGE_APP_LINES = (re.compile(r"(?m)^\s*domain\s*=\s*local\.http\s*$"),
                   re.compile(r'(?m)^\s*type\s*=\s*"self_hosted"\s*$'),
                   re.compile(r"(?m)^\s*policies\s*=\s*\[\n\s*\{ id = cloudflare_zero_trust_access_policy\.http\.id, "
@@ -486,7 +487,7 @@ def edge_declared(source: str, progress: dict[str, str] | None = None) -> dict[s
     if not (one(r'(?m)^\s*decision\s*=\s*"(allow)"\s*$', policy) and EDGE_POLICY_INCLUDE.search(policy)
             and re.search(r"(?m)^\s*(exclude|require)\s*=", policy) is None
             and all(one(r'(?m)^\s*decision\s*=\s*"(non_identity)"\s*$', text)
-                    and re.search(EDGE_MACHINE_INCLUDE.format(name), text)
+                    and re.search(EDGE_MACHINE_INCLUDE.format(EDGE_MACHINES[name]), text)
                     and re.search(r"(?m)^\s*(exclude|require)\s*=", text) is None
                     for name, text in machines.items())):
         raise refused(progress, "declaration", "derivation", "the versa root does not declare versa-base's policies")

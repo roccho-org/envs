@@ -606,9 +606,10 @@ VERSA_DOTS_INPUT = 'variable "dots_token_id" {\n  type      = string\n  sensitiv
 VERSA_DOTS_POLICY = ('resource "cloudflare_zero_trust_access_policy" "dots" {\n  account_id = var.account_id\n'
                      '  name       = "versa-base-dots"\n  decision   = "non_identity"\n'
                      '  include    = [{ service_token = { token_id = var.dots_token_id } }]\n}\n')
-# muse's token opens versa-base as well, by a policy of its own.
+# The token muse uses, `tmp-muse`, likewise: an input that only versa-base's muse policy names.
+VERSA_TMP_MUSE_INPUT = VERSA_DOTS_INPUT.replace("dots_token_id", "tmp_muse_token_id")
 VERSA_MUSE_POLICY = (VERSA_DOTS_POLICY.replace('"dots"', '"muse"').replace("versa-base-dots", "versa-base-muse")
-                     .replace("dots_token_id", "muse_token_id"))
+                     .replace("dots_token_id", "tmp_muse_token_id"))
 VERSA_HTTP_POLICIES = ('  policies = [\n    { id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 },\n'
                        '    { id = cloudflare_zero_trust_access_policy.dots.id, precedence = 2 },\n'
                        '    { id = cloudflare_zero_trust_access_policy.muse.id, precedence = 3 },\n  ]\n')
@@ -644,7 +645,7 @@ def check_versa_routes(source: str) -> None:
     # and nothing else; muse's token is an input, and neither its client id nor its secret reaches the credentials.
     require(text.count("lifecycle {") == 1 and text.count("ignore_changes") == 1 and VERSA_SSH_INCLUDE_KEPT in text,
             "the versa root ignores only the ssh policy's include")
-    require(text.count(VERSA_MUSE_INPUT) == 1 and text.count("var.muse_token_id") == 2
+    require(text.count(VERSA_MUSE_INPUT) == 1 and text.count("var.muse_token_id") == 1
             and "cloudflare_zero_trust_access_service_token" not in text
             and "    service_token_id    = null\n    service_token_value = null\n" in text and "client_secret" not in text,
             "the versa root takes muse's token id as an input and neither manages nor reads a service token")
@@ -655,6 +656,7 @@ def check_versa_routes(source: str) -> None:
     require("  for_each = toset(concat([local.ssh, local.ssh_relay, local.http], values(local.rent)))\n" in text,
             "every versa and rent name must have its DNS record")
     require(text.count(VERSA_DOTS_INPUT) == 1 and text.count("var.dots_token_id") == 1 and VERSA_DOTS_POLICY in text
+            and text.count(VERSA_TMP_MUSE_INPUT) == 1 and text.count("var.tmp_muse_token_id") == 1
             and VERSA_MUSE_POLICY in text
             and VERSA_HTTP_APP + "  type       = \"self_hosted\"\n" + VERSA_HTTP_POLICIES in text,
             "versa-base admits the Dots VM and muse by one non_identity policy each, on its token id, an input, at "
