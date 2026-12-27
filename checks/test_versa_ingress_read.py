@@ -75,8 +75,8 @@ def edge_rule(name: str) -> dict:
 
 
 # An api that answers the two routes this read takes from one fixture per route, page by page, and the edge's three: the
-# named tunnel, its configuration (a rule as the root declares it for every self-hosted application's host) and one
-# email-only policy. `edge` changes one of the three: "tunnels" (the rows), "ingress" (a function of the rules) or
+# named tunnel, its configuration (a rule as the root declares it for every self-hosted application's host) and the
+# policies: one by email alone and two by one service token each. `edge` changes one of the three: "tunnels" (the rows), "ingress" (a function of the rules) or
 # "policies" (the rows).
 def stand_in(applications: list[dict], records: list[dict], calls: list[str] | None = None,
              edge: dict | None = None):
@@ -98,9 +98,9 @@ def stand_in(applications: list[dict], records: list[dict], calls: list[str] | N
         if "/policies?" in path:
             return page_of(edge.get("policies", [{"decision": "allow", "include": [{"email": {"email": "a@example.com"}}],
                                                   "exclude": [], "require": []},
-                                                 {"decision": "non_identity",
-                                                  "include": [{"service_token": {"token_id": "0" * 32}}],
-                                                  "exclude": [], "require": []}]), path)
+                                                 *({"decision": "non_identity",
+                                                    "include": [{"service_token": {"token_id": digit * 32}}],
+                                                    "exclude": [], "require": []} for digit in "01")]), path)
         if "/access/apps" in path:
             return page_of(applications, path)
         return page_of(records, path)
@@ -609,6 +609,13 @@ def edge_checks(names: list[str]) -> None:
                                           '  decision   = "allow"\n  include    = [{ service_token = { token_id = var.dots')),
             ("no dots policy", source.replace("cloudflare_zero_trust_access_policy.dots.id, precedence = 2",
                                               "cloudflare_zero_trust_access_policy.http.id, precedence = 2")),
+            ("muse everyone", source.replace('  name       = "versa-base-muse"\n  decision   = "non_identity"\n'
+                                             "  include    = [{ service_token = { token_id = var.tmp_muse_token_id } }]",
+                                             '  name       = "versa-base-muse"\n  decision   = "non_identity"\n'
+                                             "  include    = [{ everyone = {} }]")),
+            ("muse's other token", source.replace("token_id = var.tmp_muse_token_id", "token_id = var.muse_token_id")),
+            ("no muse policy", source.replace("cloudflare_zero_trust_access_policy.muse.id, precedence = 3",
+                                              "cloudflare_zero_trust_access_policy.dots.id, precedence = 3")),
             ("application", source.replace("  domain     = local.http\n", "  domain     = \"x.roccho.com\"\n")),
             ("two tunnels", source + '\nresource "cloudflare_zero_trust_tunnel_cloudflared" "versa" {\n}\n'),
             # another name that leads to versa-base's origin would reach it without versa-base's Access
@@ -664,8 +671,9 @@ def edge_checks(names: list[str]) -> None:
     other = "unix:/run/other.sock" if EDGE["service"] != "unix:/run/other.sock" else "http://127.0.0.1:1"
     allow = {"decision": "allow", "include": [{"email": {"email": "a@example.com"}}]}
     dots = {"decision": "non_identity", "include": [{"service_token": {"token_id": "0" * 32}}]}
-    # The two policies in either order are the declaration.
-    assert edge_of(world(policies=[dots, allow]))["status"] == "GREEN"
+    muse = {"decision": "non_identity", "include": [{"service_token": {"token_id": "1" * 32}}]}
+    # The three policies in any order are the declaration.
+    assert edge_of(world(policies=[muse, dots, allow]))["status"] == "GREEN"
     for expected, api in (
             (["service"], world(ingress=rule_with(service=other))),
             (["access_required"], world(ingress=rule_with(required=False))),
@@ -684,17 +692,19 @@ def edge_checks(names: list[str]) -> None:
                                                 {"id": secrets.token_hex(16), "name": EDGE["tunnel"]}])),
             (["policy_count"], world(policies=[])),
             (["policy_count"], world(policies=[allow])),
-            (["policy_count"], world(policies=[allow, dots, dots])),
-            (["policy_decision"], world(policies=[allow, allow])),
-            (["policy_decision"], world(policies=[{**allow, "decision": "bypass"}, dots])),
-            (["policy_decision"], world(policies=[allow, {**dots, "decision": "bypass"}])),
-            (["policy_include"], world(policies=[{**allow, "include": [{"everyone": {}}]}, dots])),
-            (["policy_include"], world(policies=[{**allow, "include": []}, dots])),
-            (["policy_include"], world(policies=[allow, {**dots, "include": [{"everyone": {}}]}])),
-            (["policy_include"], world(policies=[allow, {**dots, "include": dots["include"] * 2}])),
-            (["policy_include"], world(policies=[allow, {**dots, "include": []}])),
-            (["policy_rules"], world(policies=[{**allow, "require": [{"email": {"email": "b@example.com"}}]}, dots])),
-            (["policy_rules"], world(policies=[allow, {**dots, "exclude": [{"ip": {"ip": "192.0.2.0/24"}}]}]))):
+            (["policy_count"], world(policies=[allow, dots])),
+            (["policy_count"], world(policies=[allow, dots, muse, muse])),
+            (["policy_include"], world(policies=[allow, dots, dots])),
+            (["policy_decision"], world(policies=[allow, allow, dots])),
+            (["policy_decision"], world(policies=[{**allow, "decision": "bypass"}, dots, muse])),
+            (["policy_decision"], world(policies=[allow, {**dots, "decision": "bypass"}, muse])),
+            (["policy_include"], world(policies=[{**allow, "include": [{"everyone": {}}]}, dots, muse])),
+            (["policy_include"], world(policies=[{**allow, "include": []}, dots, muse])),
+            (["policy_include"], world(policies=[allow, {**dots, "include": [{"everyone": {}}]}, muse])),
+            (["policy_include"], world(policies=[allow, {**dots, "include": dots["include"] * 2}, muse])),
+            (["policy_include"], world(policies=[allow, {**dots, "include": []}, muse])),
+            (["policy_rules"], world(policies=[{**allow, "require": [{"email": {"email": "b@example.com"}}]}, dots, muse])),
+            (["policy_rules"], world(policies=[allow, {**dots, "exclude": [{"ip": {"ip": "192.0.2.0/24"}}]}, muse]))):
         value = edge_of(api)
         assert value["status"] == "RED" and value["difference"] == expected, (expected, value)
         assert set(value["difference"]) <= set(read.EDGE_DIFFERENCES), value

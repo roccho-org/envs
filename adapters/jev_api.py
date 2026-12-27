@@ -2770,7 +2770,7 @@ def versa_plan_changes(data: bytes) -> list[dict[str, Any]]:
 VERSA_ACTIONS = (["no-op"], ["read"], ["create"], ["update"])
 # The token inventory versa_token_ids reads (the ingress read does not take it), and the names it finds there.
 VERSA_TOKEN_ROUTE = "/accounts/{account}/access/service_tokens"
-VERSA_TOKEN_NAMES = ("muse", "dots")
+VERSA_TOKEN_NAMES = ("muse", "dots", "tmp-muse")
 
 
 def versa_token_ids(token: str, coordinates: Mapping[str, str], api: Api, progress: dict[str, str]) -> dict[str, str]:
@@ -2863,11 +2863,12 @@ def versa_root(root: Path = ROOT, *, runner: Runner = default_runner, spawn: Spa
     })
     coordinates = {"account": inputs["CLOUDFLARE_ACCOUNT_ID"], "zone": inputs["CLOUDFLARE_ZONE_ID"]}
     api = default_api if api is None else api
-    # muse's and dots' tokens are never managed here (managing muse's would rotate its secret; dots' secret was shown once,
-    # to the User who placed it on the Dots VM): each is found by name, exactly one, and its id reaches OpenTofu as an
-    # input only, never source, a log or the receipt.
+    # These tokens are never managed here (managing muse's would rotate its secret; dots' secret was shown once, to the
+    # User who placed it on the Dots VM; tmp-muse is the one muse uses): each is found by name, exactly one, and its id
+    # reaches OpenTofu as an input only, never source, a log or the receipt.
     ids = versa_token_ids(cloudflare, coordinates, api, progress)
     env["TF_VAR_muse_token_id"], env["TF_VAR_dots_token_id"] = ids["muse"], ids["dots"]
+    env["TF_VAR_tmp_muse_token_id"] = ids["tmp-muse"]
     planned = work / VERSA_PLAN_FILE
     if plan:
         # No state ref is made here (a plan on a ref that is not there fails at init), and no lock is taken.
