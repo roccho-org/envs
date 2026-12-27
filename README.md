@@ -915,8 +915,9 @@ one `muse` service token on `versa-ssh`; and an `allow` policy on `versa-base` (
 policy are both named `versa-base`) with one email include rule per entry of the `access_emails` list (the owner and
 the people they invite, each admitted through SSO for read/write; Access ORs the rules), and beside it, at precedence
 2, a Service Auth (`non_identity`) policy `versa-base-dots` for exactly the one `dots` service token (the Dots VM's,
-#924 ②). The User made that token in the dashboard and placed its secret on the VM; like muse's, it is an input and
-never managed, so its secret is in no state, envelope or log. Names, origins and the team
+#924 ②), and at precedence 3 the same for the one `muse` token (`versa-base-muse`). The User made dots' token in the
+dashboard and placed its secret on the VM; like muse's, it is an input and never managed, so its secret is in no state,
+envelope or log. Names, origins and the team
 are source literals; the account, zone, email list and token lifetime are inputs. The root pins the same provider
 (5.21.1) and is checked like the rent root: partial `backend "http" {}`, enforced state and plan encryption, a
 sensitive `credentials` output and a token lifetime that is an input; `access_emails` is a sensitive `list(string)`
@@ -925,8 +926,8 @@ that refuses an empty list or entry.
 The same Tunnel also carries rent's two SSH paths, with no connector on rent: `rent-oci.roccho.com` →
 `ssh://rent.home.arpa:2224` and `rent-sandbox.roccho.com` → `ssh://rent.home.arpa:2223` (no `origin_request`),
 each with a proxied CNAME and its own self-hosted Access application (`rent-oci`, `rent-sandbox`) that
-shares the reusable `ssh` Service Auth policy, so the one `muse` token admits all three SSH names. `rent.home.arpa` is
-declared in `/etc/hosts` by mono's `versapro.nix`, so no LAN address is in this repository. The six `dev-projection`
+shares the reusable `ssh` Service Auth policy, so the one `muse` token admits all three SSH names (and versa-base, by
+its own policy). `rent.home.arpa` is declared in `/etc/hosts` by mono's `versapro.nix`, so no LAN address is in this repository. The six `dev-projection`
 inputs below and the three-key handoff envelope are unchanged by these routes.
 
 All four public names are one label directly under `roccho.com` of the form `<端末名>-<論理名>.roccho.com` (host, then

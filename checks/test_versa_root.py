@@ -1245,12 +1245,13 @@ def real_versa_root(tools: dict[str, str], work: Path, home: Path) -> None:
         http, = [change["change"] for change in shown["resource_changes"]
                  if change["address"] == "cloudflare_zero_trust_access_policy.http"]
         assert http["actions"] == ["create"] and http["after"]["decision"] == "allow", label
-        # The Dots VM's policy: non_identity, exactly its one service token.
-        dots, = [change["change"] for change in shown["resource_changes"]
-                 if change["address"] == "cloudflare_zero_trust_access_policy.dots"]
-        assert dots["actions"] == ["create"] and dots["after"]["decision"] == "non_identity", label
-        assert [kind for rule in dots["after"]["include"] for kind, value in rule.items() if value is not None] == [
-            "service_token"], label
+        # The Dots VM's policy and muse's: non_identity, exactly its own one service token.
+        for name in ("dots", "muse"):
+            machine, = [change["change"] for change in shown["resource_changes"]
+                        if change["address"] == f"cloudflare_zero_trust_access_policy.{name}"]
+            assert machine["actions"] == ["create"] and machine["after"]["decision"] == "non_identity", label
+            assert [(kind, value) for rule in machine["after"]["include"] for kind, value in rule.items()
+                    if value is not None] == [("service_token", {"token_id": env[f"TF_VAR_{name}_token_id"]})], label
         # The provider schema lists every rule kind and keeps include as a set: exactly the email kind is set, one rule
         # per listed address (order is the provider's own).
         include = http["after"]["include"]

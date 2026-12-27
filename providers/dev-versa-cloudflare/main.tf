@@ -1,8 +1,8 @@
 # The versa Cloudflare root: one named Tunnel for versa with its four public names, their DNS records, a self-hosted
 # Access application for each name; muse's service token is an input, not managed. versa-ssh and the two rent SSH names
 # (rent-oci, rent-sandbox) share one reusable Service Auth policy that admits that token; versa-base admits
-# the bound email list and, by a second policy, dots' service token (an input as well, made by the User and never
-# managed), and cloudflared also requires that application's Access JWT. The rent names reach rent's two
+# the bound email list and, by one policy each, dots' service token (an input as well, made by the User and never
+# managed) and muse's, and cloudflared also requires that application's Access JWT. The rent names reach rent's two
 # LAN relays through versa; rent itself runs no connector.
 #
 # Applied only by the effect entry `versa-root` from the manual project-dev-versa-tunnel workflow; CI only validates it.
@@ -160,6 +160,14 @@ resource "cloudflare_zero_trust_access_policy" "dots" {
   include    = [{ service_token = { token_id = var.dots_token_id } }]
 }
 
+# versa-base for muse, as for the Dots VM: the same token that opens the SSH names, no identity.
+resource "cloudflare_zero_trust_access_policy" "muse" {
+  account_id = var.account_id
+  name       = "versa-base-muse"
+  decision   = "non_identity"
+  include    = [{ service_token = { token_id = var.muse_token_id } }]
+}
+
 resource "cloudflare_zero_trust_access_application" "ssh" {
   account_id = var.account_id
   name       = "versa-ssh"
@@ -210,6 +218,7 @@ resource "cloudflare_zero_trust_access_application" "http" {
   policies = [
     { id = cloudflare_zero_trust_access_policy.http.id, precedence = 1 },
     { id = cloudflare_zero_trust_access_policy.dots.id, precedence = 2 },
+    { id = cloudflare_zero_trust_access_policy.muse.id, precedence = 3 },
   ]
 
   # Cloudflare's own defaults, declared so an adopted application plans no change.
